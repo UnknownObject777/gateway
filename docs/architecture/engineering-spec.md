@@ -105,7 +105,7 @@ X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 
 ---
 
-## 5. 技术栈、M0 契约面与项目目录蓝图
+## 5. 技术栈、M1 集成契约面与项目目录蓝图
 
 统一采用 **Rust**（`Axum` + `Tokio` + `Tower` + `rmcp` + `Rusqlite` + `keyring` + `aho-corasick` + `casbin-rs`，参见 [`ADR-0004`](../adr/0004-rust-axum-microkernel.md)）构建单二进制双平面微内核网关，伴侣桥接插件采用 TypeScript 编写：
 
@@ -113,25 +113,28 @@ X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 gateway/
 ├── Cargo.toml                            # Rust workspace 根清单（unsafe_code = "forbid"）
 ├── crates/
-│   ├── gw-core/src/lib.rs                # 领域枚举、WorkflowScene 策略映射与 HealthStatus
-│   ├── gw-vault/src/lib.rs               # VaultUri、SecretProvider seam 与 SecretRedactor
-│   ├── gw-proxy/src/lib.rs               # Compute Plane HTTP 路由（/healthz、/、/console）与 ProxyState
-│   ├── gw-mcp/src/lib.rs                 # Control Plane MCP 句柄（ControlPlane::gateway_health）
-│   └── gw-cli/src/main.rs                # 单二进制 gw CLI（共享 SecretRedactor 启动双平面）
-├── configs/                              # [M1+] gateway.example.yaml 与企业版 Casbin 策略表
+│   ├── gw-core/src/lib.rs                # 领域枚举、IR、Config、定价目录、健康注册表与遥测管道
+│   ├── gw-vault/src/lib.rs               # VaultUri、SecretProvider seam、CredentialBroker 与 StreamingRedactor
+│   ├── gw-proxy/src/lib.rs               # Compute Plane（/v1/chat/completions、/v1/models、/healthz、/console）
+│   ├── gw-mcp/src/lib.rs                 # Control Plane（Streamable HTTP /mcp 与 stdio 桥接核心）
+│   └── gw-cli/src/main.rs                # 单二进制 gw CLI（serve / attach / secret / report / mcp-stdio）
+├── configs/                              # gateway.example.yaml、model_prices_trimmed.json 与 [M3] casbin_policy.csv
+├── deploy/
+│   └── docker-compose.dev.yml            # M1 本地可复现一键开发栈（gateway + mock/sandbox profile）
 ├── companion/
-│   └── dsh-plugin-gateway-bridge/        # TypeScript Cordis 伴侣插件（Header 注入与 Tool Guard）
-└── web/                                  # [M1+] @gateway/ui 组件库（packages/ui）与控制台应用（apps/console）
+│   └── dsh-plugin-gateway-bridge/        # TypeScript Cordis 伴侣插件（Header 注入、Fetch 策略捕获与跨平台物理锁）
+└── web/                                  # [M2+] @gateway/ui 组件库与独立控制台（M1 观测面由 gw-proxy 内嵌 /console 承接）
 ```
 
-### 5.1 M0 已落地公开契约面（`cdc638b..HEAD`）
+### 5.1 M1 已落地集成契约面（`HEAD`）
 
-* **`gw-core`（核心领域契约）**：定义 `WorkflowScene`（`ask | tutor | refactor | review | migration` -> `HarnessPolicy`）、`ProjectClassification`（`public_L1 < internal_L2 < secret_L3`）、`RouteTrustLevel`、`ActiveTier` 与 `HealthStatus`。
-* **`gw-vault`（Credential Broker 契约）**：定义 `VaultUri::parse`（严格校验 `vault://^[a-z0-9][a-z0-9_-]{0,63}$`）、`SecretProvider` trait（`get_secret` / `set_secret` / `delete_secret`，含测试替身 `InMemorySecretProvider`）以及锁写无锁读的 `SecretRedactor`（`LeftmostLongest` Aho-Corasick 自动机，统一替换为 `[GATEWAY_REDACTED_SECRET]`）。
-* **`gw-mcp`（Control Plane 契约）**：暴露 `ControlPlane::new(bind_addr, Arc<SecretRedactor>)` 与 `ControlPlane::gateway_health()`，输出经 `SecretRedactor` 擦除后的健康检查 JSON。
-* **`gw-proxy`（Compute Plane 契约）**：暴露 `ProxyState::new(bind_addr, Arc<SecretRedactor>)`、`router(ProxyState)`、`serve(bind_addr, Arc<SecretRedactor>)` 与 `serve_with_state(bind_addr, ProxyState)`；`GET /healthz` 注入 `X-Active-Tier` / `X-Route-Trust-Level` / `X-Harness-Policy` 响应头并对序列化 JSON 执行 `state.redactor.redact(...)`；`GET /` 与 `GET /console` 返回内嵌控制台页面（`<html lang="en" class="light">` 与互斥 `light`/`dark` 主题切换）。
-* **`gw-cli`（双平面宿主入口）**：`gw serve [--bind <addr>] [--config <path>]` 校验配置文件存在性，构建单一共享 `Arc<SecretRedactor>` 注入 `ControlPlane` 与 `gw_proxy::serve`。
-* **`dsh-plugin-gateway-bridge`（Thin Harness 桥接契约）**：暴露 `createGatewayBridge(config)`，提供 `buildRequestHeaders(diagnostics?)` 同步注入 `X-Workflow-*` 与 `X-Local-Diagnostics`，以及 `evaluateToolGuard(toolName, policy, input?)`（在只读 `WorkflowScene` `ask`/`tutor`/`review` 或 `lock_file_edit`/`suspend_thrashing` 策略下物理阻断大小写归一化后的写工具与写文件 Shell 重定向，同时放行 `2>&1`/`>&2`/`1>&2` 等文件描述符复制）。
+Milestone 1 双平面最小闭环与零明文保险箱已全量集成并同步至以下五大子系统专题契约：
+
+* **`gw-core`（[`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)）**：定义 `WorkflowScene`（`ask | tutor | refactor | review | migration` -> `HarnessPolicy`）、严格 Fail-Closed `ProjectClassification`（`public_L1 < internal_L2 < secret_L3`）、`RouteTrustLevel`（`untrusted_relay | verified_3rd | intranet_private`）、`ActiveTier`、`GatewayConfig` / `TrackConfig`、`ChatRequestIr` / `StreamChunkIr`、4 级回退 `ModelPricingCatalog`、`TrackHealthRegistry`、`TelemetrySink`（有界 `try_send` + SQLite WAL `telemetry_events`）与预留 Tower 洋葱圈钩子。
+* **`gw-vault`（[`credential-broker.md`](./credential-broker.md)）**：定义 `VaultUri::parse`、`SecretProvider`（`KeyringSecretProvider` / `InMemorySecretProvider`）、`CredentialBroker`（keyring -> 进程环境变量 -> `.env` 受控回退与启动预注册）以及无锁读 `SecretRedactor` / 原始待扫描 `pending` 缓冲 `StreamingRedactor`（`LeftmostLongest` Aho-Corasick 匹配，原子输出 `[GATEWAY_REDACTED_SECRET]`，无前缀后缀泄露与二次擦除）。
+* **`gw-proxy`（[`compute-plane-proxy.md`](./compute-plane-proxy.md)）**：暴露 `ProxyRuntime`、`ProxyState`、`router(ProxyState)`、`serve` / `serve_with_state`；实现 `POST /v1/chat/completions`（Fail-Closed 请求头校验、**Classification Sluice**、NVIDIA NIM 参数归一化、1 MiB 有界 WHATWG SSE Stream IR、单次 `stream_options` 400/422 剥离重试、熔断故障切换与全链路密钥擦除）、`GET /v1/models`、`GET /healthz` 及内嵌 `/console`（`/`）。
+* **`gw-mcp` & `gw-cli`（[`control-plane-mcp.md`](./control-plane-mcp.md)）**：通过 `ControlPlane` 与 `mcp_router` 暴露 Streamable HTTP `ANY /mcp`（`gateway_health`、`skills_list`、`skills_read` 含路径穿越与 256 KiB 护栏）及 `gw mcp-stdio` 桥接协议；`gw-cli` 提供 `gw serve`、`gw attach`、`gw secret`、`gw report` 与 `gw mcp-stdio`。
+* **`dsh-plugin-gateway-bridge`（[`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)）**：暴露 `name`、`inject`、`Config`（Standard Schema V1）、`apply(ctx, config?)` 与 `createGatewayBridge(config)`；同步 `'llm-pi-ai/request-headers'` 注入、URL 作用域 `globalThis.fetch` 策略头无损捕获、`mcpManager` 非覆盖注册，以及 `'tools/pre-execute'` 跨平台（`bash` / `pwsh`）Fail-Closed 物理读写锁。
 
 ---
 
@@ -147,5 +150,8 @@ gateway/
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
+<!-- code-anchor: configs/gateway.example.yaml -->
+<!-- code-anchor: configs/model_prices_trimmed.json -->
+<!-- code-anchor: deploy/docker-compose.dev.yml -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/src/index.ts -->

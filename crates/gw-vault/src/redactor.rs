@@ -108,22 +108,22 @@ impl SecretRedactor {
         (output, count)
     }
 
-    /// Creates a stateful streaming scrubber holding a bounded overlap tail across arbitrary chunk boundaries.
+    /// Creates a stateful streaming scrubber holding raw pending input across arbitrary chunk boundaries.
     #[must_use]
     pub fn new_stream_scrubber(&self) -> StreamingRedactor {
         StreamingRedactor {
             redactor: self.clone(),
-            tail: String::new(),
+            pending: String::new(),
             redactions_count: 0,
         }
     }
 }
 
-/// Stateful streaming scrubber preserving a bounded overlap tail of `max_secret_len.saturating_sub(1)` bytes.
+/// Stateful streaming scrubber preserving raw unredacted pending input of up to `max_secret_len.saturating_sub(1)` bytes.
 #[derive(Debug, Clone)]
 pub struct StreamingRedactor {
     redactor: SecretRedactor,
-    tail: String,
+    pending: String,
     redactions_count: u64,
 }
 
@@ -131,48 +131,73 @@ impl StreamingRedactor {
     /// Pushes an arbitrary chunk and returns the safe, already-scrubbed UTF-8 prefix.
     pub fn push_str(&mut self, chunk: &str) -> String {
         if !chunk.is_empty() {
-            self.tail.push_str(chunk);
+            self.pending.push_str(chunk);
         }
-        let guard = self.redactor.inner.state.load();
-        let holdback = guard.max_secret_len.saturating_sub(1);
-        if let Some(automaton) = &guard.automaton {
-            let mut scrubbed = String::with_capacity(self.tail.len());
-            automaton.replace_all_with(&self.tail, &mut scrubbed, |_, _, dst| {
+        let state = self.redactor.inner.state.load();
+        let holdback = state.max_secret_len.saturating_sub(1);
+        let safe_limit =
+            floor_char_boundary(&self.pending, self.pending.len().saturating_sub(holdback));
+
+        let Some(automaton) = &state.automaton else {
+            let limit = floor_char_boundary(&self.pending, self.pending.len());
+            if limit == 0 {
+                return String::new();
+            }
+            let emitted = self.pending[..limit].to_string();
+            self.pending.drain(..limit);
+            return emitted;
+        };
+
+        let mut out = String::new();
+        let mut cursor = 0usize;
+        let mut held_at_tentative = false;
+
+        for m in automaton.find_iter(&self.pending) {
+            if m.start() + state.max_secret_len <= self.pending.len() {
+                out.push_str(&self.pending[cursor..m.start()]);
+                out.push_str(REDACTION_MARKER);
                 self.redactions_count += 1;
-                dst.push_str(REDACTION_MARKER);
-                true
-            });
-            self.tail = scrubbed;
+                cursor = m.end();
+            } else {
+                // A longer overlapping prefix secret starting at `m.start()` may arrive in a later chunk.
+                out.push_str(&self.pending[cursor..m.start()]);
+                cursor = m.start();
+                held_at_tentative = true;
+                break;
+            }
         }
 
-        if holdback == 0 {
-            return std::mem::take(&mut self.tail);
-        }
-        if self.tail.len() <= holdback {
-            return String::new();
+        if !held_at_tentative && safe_limit > cursor {
+            out.push_str(&self.pending[cursor..safe_limit]);
+            cursor = safe_limit;
         }
 
-        let mut split_at = self.tail.len().saturating_sub(holdback);
-        split_at = adjust_split_for_utf8_and_marker(&self.tail, split_at);
-
-        if split_at == 0 {
-            return String::new();
+        if cursor > 0 {
+            self.pending.drain(..cursor);
         }
-
-        let emitted = self.tail[..split_at].to_string();
-        self.tail.drain(..split_at);
-        emitted
+        out
     }
 
     /// Flushes and scrubs any remaining buffered tail at stream EOF (`[DONE]` or close).
     #[must_use]
     pub fn finish(mut self) -> (String, u64) {
-        if self.tail.is_empty() {
+        if self.pending.is_empty() {
             return (String::new(), self.redactions_count);
         }
-        let (scrubbed, count) = self.redactor.redact_and_count(&self.tail);
-        self.redactions_count += count;
-        (scrubbed, self.redactions_count)
+        let state = self.redactor.inner.state.load();
+        let Some(automaton) = &state.automaton else {
+            return (self.pending, self.redactions_count);
+        };
+        let mut out = String::with_capacity(self.pending.len());
+        let mut cursor = 0usize;
+        for m in automaton.find_iter(&self.pending) {
+            out.push_str(&self.pending[cursor..m.start()]);
+            out.push_str(REDACTION_MARKER);
+            self.redactions_count += 1;
+            cursor = m.end();
+        }
+        out.push_str(&self.pending[cursor..]);
+        (out, self.redactions_count)
     }
 
     /// Flushes and returns only the scrubbed trailing text (convenience wrapper over [`Self::finish`]).
@@ -188,29 +213,12 @@ impl StreamingRedactor {
     }
 }
 
-fn adjust_split_for_utf8_and_marker(buf: &str, mut split_at: usize) -> usize {
-    while split_at > 0 && !buf.is_char_boundary(split_at) {
-        split_at -= 1;
+fn floor_char_boundary(buf: &str, mut idx: usize) -> usize {
+    if idx >= buf.len() {
+        return buf.len();
     }
-    if split_at == 0 {
-        return 0;
+    while idx > 0 && !buf.is_char_boundary(idx) {
+        idx -= 1;
     }
-    // Never bisect an already-emitted REDACTION_MARKER across a chunk boundary.
-    let marker_len = REDACTION_MARKER.len();
-    let mut search_start = split_at.saturating_sub(marker_len.saturating_sub(1));
-    while search_start > 0 && !buf.is_char_boundary(search_start) {
-        search_start -= 1;
-    }
-    for (rel_idx, _) in buf[search_start..].match_indices(REDACTION_MARKER) {
-        let marker_start = search_start + rel_idx;
-        let marker_end = marker_start + marker_len;
-        if split_at > marker_start && split_at < marker_end {
-            split_at = marker_start;
-            break;
-        }
-        if marker_start >= split_at {
-            break;
-        }
-    }
-    split_at
+    idx
 }

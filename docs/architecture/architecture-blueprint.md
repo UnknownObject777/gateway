@@ -34,7 +34,7 @@
 | **原生订阅通道** | Codex CLI、Gemini CLI、Claude Code | `official_direct` | 前台核心架构推演、疑难 Bug 攻坚；原生直连保主号安全，通过本地网关 MCP 读写记忆与看板。 |
 | **正规第三方 API** | 硅基流动、火山方舟、百炼、OpenRouter (ZDR)、DeepInfra | `verified_3rd` | **高并发吞吐底座**：日常高频询问、多 Worktree 批量迁移、编译自愈微循环；正规结算易报销，优先吃满 Prefix Cache。 |
 | **付费商业中转站** | 支持本地便捷结算的多模型聚合中转节点 | `untrusted_relay` | **弹性补充与异构交叉池**：仅用于 `@reviewer` 异构审查或单轮旗舰破局；网关强制开启出站脱敏、流式脏数据清洗与被动防掺水熔断。 |
-| **私有与弹性算力** | AutoDL / 内网 vLLM & SGLang、Google Colab T4 隧道 | `private_elastic` | **高密级闭环与多模态卸载**：涉密代码不出内网；Colab T4 按需跑 `MinerU 4` / `PaddleOCR-VL` 处理复杂论文与 PDF，断线自动降级至云端多模态。 |
+| **私有与弹性算力** | AutoDL / 内网 vLLM & SGLang、Google Colab T4 隧道 | `intranet_private` | **高密级闭环与多模态卸载**：涉密代码不出内网；Colab T4 按需跑 `MinerU 4` / `PaddleOCR-VL` 处理复杂论文与 PDF，断线自动降级至云端多模态。 |
 
 ### 2.3 前置 System-1 毫秒级决策路由
 网关入口可选挂载非自回归/单次前向传播（Prefill-only）的开源轻量决策模型（如基于 Qwen 底座的 **`Strands Decider 2B`**、**`Kev`**、免训练框架 **`AnyJev`**，或编码器路线的 **`Laya mmBERT`**），配合 Continuous Batching 与 Prefix Caching，在低延迟下一次性输出**任务难度档位、所需 MCP 工具子集、敏感度分流建议**的概率分布，并设计 `Fail-Open` 超时直接放行机制防止单点阻塞。

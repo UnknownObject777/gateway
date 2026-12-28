@@ -207,18 +207,21 @@ mod tests {
         assert_eq!(secret.len(), 25);
         redactor.register_secret(secret).expect("register");
 
-        // Case 1: `split_at - (REDACTION_MARKER.len() - 1)` lands mid-character (byte 2 of 3-byte '界'),
-        // while `split_at` itself (byte 26) lands inside the replaced REDACTION_MARKER at bytes 25..50.
+        // Case 1: `safe_limit` lands mid-character (byte 2 of 3-byte '界'),
+        // while the full secret is already present so REDACTION_MARKER is emitted atomically.
         let mut stream = redactor.new_stream_scrubber();
         let prefix = format!("界{}", "a".repeat(22));
         assert_eq!(prefix.len(), 25);
         let c1 = stream.push_str(&format!("{prefix}{secret}"));
         let (c2, count) = stream.finish();
-        assert_eq!(c1, prefix);
-        assert_eq!(c2, REDACTION_MARKER);
+        assert_eq!(format!("{c1}{c2}"), format!("{prefix}{REDACTION_MARKER}"));
+        assert!(
+            !c1.contains("[GATEWAY_") || c1.contains(REDACTION_MARKER),
+            "redaction marker was bisected in c1: {c1}"
+        );
         assert_eq!(count, 1);
 
-        // Case 2: `split_at - (REDACTION_MARKER.len() - 1)` lands mid-character without a marker,
+        // Case 2: `safe_limit` lands mid-character without a secret match,
         // verifying lossless streaming output across multi-byte UTF-8 boundaries.
         let mut passthrough = redactor.new_stream_scrubber();
         let plain_chunk = format!("界{}尾", "b".repeat(47));
@@ -226,6 +229,73 @@ mod tests {
         let (p2, p_count) = passthrough.finish();
         assert_eq!(format!("{p1}{p2}"), plain_chunk);
         assert_eq!(p_count, 0);
+    }
+
+    #[test]
+    fn streaming_redactor_overlapping_prefix_never_leaks_suffix_at_any_split() {
+        let redactor = SecretRedactor::new();
+        redactor.register_secret("secret_a").expect("short");
+        redactor.register_secret("secret_a_longer").expect("long");
+
+        let input = "before:secret_a_longer:after:secret_a:end";
+        let expected = format!("before:{REDACTION_MARKER}:after:{REDACTION_MARKER}:end");
+
+        // Test every 2-chunk split offset 0..=input.len()
+        for split in 0..=input.len() {
+            if !input.is_char_boundary(split) {
+                continue;
+            }
+            let mut stream = redactor.new_stream_scrubber();
+            let p1 = stream.push_str(&input[..split]);
+            let p2 = stream.push_str(&input[split..]);
+            let (tail, count) = stream.finish();
+            let combined = format!("{p1}{p2}{tail}");
+            assert_eq!(combined, expected, "split={split}");
+            assert!(
+                !combined.contains("_longer"),
+                "leaked suffix at split={split}"
+            );
+            assert_eq!(count, 2, "split={split}");
+        }
+
+        // Test 1-char-at-a-time streaming
+        let mut stream = redactor.new_stream_scrubber();
+        let mut streamed = String::new();
+        for ch in input.chars() {
+            let mut buf = [0_u8; 4];
+            streamed.push_str(&stream.push_str(ch.encode_utf8(&mut buf)));
+        }
+        let (tail, count) = stream.finish();
+        streamed.push_str(&tail);
+        assert_eq!(streamed, expected);
+        assert!(!streamed.contains("_longer"));
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn streaming_redactor_never_double_redacts_marker_overlapping_secret() {
+        let redactor = SecretRedactor::new();
+        redactor
+            .register_secret("ED_SECRET]")
+            .expect("marker overlap");
+        redactor.register_secret("tok_12345678").expect("token");
+        assert!(REDACTION_MARKER.contains("ED_SECRET]"));
+
+        let input = "auth=tok_12345678 trailing_padding_to_trigger_multiple_flushes";
+        let expected =
+            format!("auth={REDACTION_MARKER} trailing_padding_to_trigger_multiple_flushes");
+
+        let mut stream = redactor.new_stream_scrubber();
+        let mut out = String::new();
+        for chunk in input.as_bytes().chunks(3) {
+            let s = std::str::from_utf8(chunk).expect("ascii");
+            out.push_str(&stream.push_str(s));
+        }
+        let (tail, count) = stream.finish();
+        out.push_str(&tail);
+
+        assert_eq!(out, expected);
+        assert_eq!(count, 1, "REDACTION_MARKER must never be double-redacted");
     }
 
     #[test]

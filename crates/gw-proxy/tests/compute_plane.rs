@@ -1272,3 +1272,74 @@ async fn streaming_ignores_null_error_field_on_normal_sse_chunks() {
     assert_eq!(snap.total_requests, 1);
     assert!(snap.completion_tokens >= 1);
 }
+
+#[tokio::test]
+async fn streaming_overlapping_prefix_secrets_do_not_leak_suffix_across_sse_deltas() {
+    let nim = MockServer::start().await;
+    let short_secret = "dummy_prefix_aa";
+    let long_secret = "dummy_prefix_aa_longer_tok";
+
+    let sse = concat!(
+        "data: {\"id\":\"ov-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"key=dummy_prefix_aa\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"ov-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"_longer_tok done\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&nim)
+        .await;
+
+    let (state, _, _, telemetry) = make_test_runtime(
+        vec![nim_track(
+            "nvidia_nim",
+            format!("{}/v1", nim.uri()),
+            1,
+            StreamOptionsMode::Never,
+        )],
+        BTreeMap::new(),
+        vec![("nvidia_nim", short_secret), ("nim_long", long_secret)],
+    );
+    let addr = spawn_proxy(state).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "deepseek-ai/deepseek-v3.2",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .expect("send");
+
+    assert_eq!(resp.status(), 200);
+    let raw = resp.text().await.expect("raw sse");
+    assert!(!raw.contains(short_secret), "short secret leaked: {raw}");
+    assert!(!raw.contains(long_secret), "long secret leaked: {raw}");
+    assert!(
+        !raw.contains("_longer_tok"),
+        "overlapping suffix leaked in SSE stream: {raw}"
+    );
+
+    let frames = parse_sse_frames(&raw);
+    let mut content = String::new();
+    for f in &frames {
+        if f == "[DONE]" {
+            continue;
+        }
+        let val: Value = serde_json::from_str(f).expect("json frame");
+        if let Some(c) = val["choices"][0]["delta"]["content"].as_str() {
+            content.push_str(c);
+        }
+    }
+    assert_eq!(content, format!("key={REDACTION_MARKER} done"));
+
+    telemetry.flush().await.expect("flush");
+    assert_eq!(telemetry.snapshot().redactions_count, 1);
+}

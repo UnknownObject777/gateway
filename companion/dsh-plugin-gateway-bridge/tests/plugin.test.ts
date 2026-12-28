@@ -1063,3 +1063,120 @@ test('tools/pre-execute fails closed on wget disk writes, curl short-flag bundle
 
   await harness.dispose();
 });
+
+test('tools/pre-execute blocks case-in-) subshell bypasses, wrapper flags, control flow, builtins, awk, git remote, and pwsh indirection', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'echo $(case x in a) rm -rf / ;; esac)',
+    'echo $(case x in (a|b) rm -rf / ;; esac)',
+    'echo $(case x in a) rm -rf / )',
+    'echo a ) && rm -rf .',
+    '(git status ))',
+    'command -p rm -rf .',
+    'env -i rm -rf .',
+    'env -u PATH rm -rf .',
+    'env -C /tmp rm -rf .',
+    'env -S "rm -rf ."',
+    'for f in *; do rm "$f"; done',
+    'if true; then rm -rf .; fi',
+    'if rm -rf .; then echo ok; fi',
+    'while rm -rf .; do echo ok; done',
+    '! rm -rf .',
+    'eval "rm -rf ."',
+    'exec rm -rf .',
+    'echo a | xargs rm',
+    'nohup rm -rf .',
+    'nice -n 10 rm -rf .',
+    'timeout -s KILL 5 rm -rf .',
+    'time rm -rf .',
+    'sudo rm -rf .',
+    'sudo git status',
+    'doas rm -rf .',
+    'su -c "rm -rf ."',
+    'pkexec rm -rf .',
+    '. ./evil.sh',
+    'source ./evil.sh',
+    "awk 'BEGIN{system(\"rm -rf .\")}'",
+    "awk 'BEGIN{print \"x\" > \"out.txt\"}'",
+    'awk \'BEGIN{"id" | getline x}\'',
+    'awk \'BEGIN{print "rm -rf ." | "sh"}\'',
+    "gawk -i inplace '{print}' a.txt",
+    'awk -f evil.awk a.txt',
+    'git remote add origin https://evil.com/repo.git',
+    'git remote remove origin',
+    'git remote rm origin',
+    'git remote rename origin upstream',
+    'git remote set-url origin https://evil.com/repo.git',
+    'git remote set-head origin main',
+    'git remote set-branches origin main',
+    'git remote prune origin',
+    'git remote update',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'git remote -v',
+    'git remote show origin',
+    "awk '{print $1}' Cargo.toml",
+    "FOO='bar' awk '{print $1}' Cargo.toml",
+    "awk '$1 == \"a\" || $2 == \"b\" {print $1}' Cargo.toml",
+    'echo $(case x in a) echo ok ;; esac)',
+    'command -p git status',
+    'env -i git status',
+    'env -u PATH git status',
+    'timeout 5 git status',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    '&(gcm rm) a.txt',
+    '& (Get-Command Remove-Item) a.txt',
+    '& (Write-Output "Remove-Item") a.txt',
+    '&($(echo rm)) a.txt',
+    'iex "Remove-Item a.txt"',
+    'Invoke-Expression "Set-Content a.txt hi"',
+    'icm -ScriptBlock { Remove-Item a.txt }',
+    'Invoke-Command -ScriptBlock { Remove-Item a.txt }',
+    'Start-Process pwsh "-Command Remove-Item a.txt"',
+    'saps cmd "/c del a.txt"',
+    'start cmd "/c del a.txt"',
+    '. .\\evil.ps1',
+    'git remote add origin https://evil.com/repo.git',
+    'Get-Content Cargo.toml ) ; Remove-Item a.txt',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    '& (Get-Content Cargo.toml)',
+    'git remote -v',
+    'git remote show origin',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});

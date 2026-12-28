@@ -2,8 +2,9 @@ import {
   extractCommandTokens,
   hasFileRedirection,
   scanShellLexemes,
-  splitSegments,
+  splitSegmentEntries,
   type ShellKind,
+  type ShellSegmentEntry,
 } from './shell-lex.js';
 
 const POSIX_MUTATING_COMMANDS = new Set([
@@ -27,6 +28,15 @@ const POSIX_MUTATING_COMMANDS = new Set([
   'shred',
   'unlink',
   'sponge',
+  'eval',
+  'exec',
+  'source',
+  '.',
+  'xargs',
+  'sudo',
+  'doas',
+  'su',
+  'pkexec',
 ]);
 
 const PWSH_MUTATING_COMMANDS = new Set([
@@ -82,6 +92,20 @@ const PWSH_MUTATING_COMMANDS = new Set([
   'dd',
   'truncate',
   'install',
+  'gcm',
+  'get-command',
+  'iex',
+  'invoke-expression',
+  'icm',
+  'invoke-command',
+  'start-process',
+  'saps',
+  'start',
+  '.',
+  'sudo',
+  'doas',
+  'su',
+  'pkexec',
 ]);
 
 const GIT_MUTATING_SUBCOMMANDS = new Set([
@@ -106,6 +130,21 @@ const GIT_MUTATING_SUBCOMMANDS = new Set([
   'init',
   'clone',
 ]);
+
+const GIT_REMOTE_MUTATING_SUBCOMMANDS = new Set([
+  'add',
+  'remove',
+  'rm',
+  'rename',
+  'set-url',
+  'set-head',
+  'set-branches',
+  'prune',
+  'update',
+]);
+
+const AWK_HEADS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+const WRAPPER_HEADS = new Set(['command', 'env', 'nohup', 'nice', 'timeout', 'time']);
 
 const JS_PKG_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const JS_PKG_MUTATING_SUBCOMMANDS = new Set([
@@ -242,6 +281,25 @@ function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind)
       return tokens
         .slice(idx + 1)
         .some((arg) => isObfuscatedToken(arg, toolName) || /^-(?:[dDmM]|-delete|-move|-copy)$/.test(arg));
+    }
+    if (tok === 'remote') {
+      const rest = tokens.slice(idx + 1);
+      let subcommand: string | undefined;
+      for (const arg of rest) {
+        if (isObfuscatedToken(arg, toolName)) {
+          return true;
+        }
+        if (!subcommand && !arg.startsWith('-')) {
+          subcommand = arg.toLowerCase();
+        }
+      }
+      if (!subcommand) {
+        return false;
+      }
+      if (GIT_REMOTE_MUTATING_SUBCOMMANDS.has(subcommand)) {
+        return true;
+      }
+      return subcommand !== 'show' && subcommand !== 'get-url';
     }
     return false;
   }
@@ -601,8 +659,186 @@ function isMutatingHttpFetchInvocation(
   return isMutatingPwshWebInvocation(tokens, toolName);
 }
 
-function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
-  const tokens = extractCommandTokens(segment);
+function mapSegmentTokenLiterals(segment: string, literals: readonly string[], remainingTokenCount: number): string[][] {
+  const rawTokens = segment.split(/\s+/).filter((token) => token.length > 0);
+  const perRawToken: string[][] = [];
+  let litIdx = 0;
+
+  for (const tok of rawTokens) {
+    const count = tok.split('__STR__').length - 1;
+    perRawToken.push(literals.slice(litIdx, litIdx + count));
+    litIdx += count;
+  }
+
+  return perRawToken.slice(Math.max(0, rawTokens.length - remainingTokenCount));
+}
+
+function unwrapQuotedLiteral(raw: string): string {
+  if (raw.startsWith("$'") && raw.endsWith("'") && raw.length >= 3) {
+    return raw.slice(2, -1);
+  }
+  if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) {
+    return raw.slice(1, -1);
+  }
+  return raw;
+}
+
+function isMutatingAwkScript(script: string): boolean {
+  return (
+    /\bsystem\s*\(/i.test(script) ||
+    /\bgetline\b/i.test(script) ||
+    /(?<![=!<>])>(?!=)|>>/.test(script) ||
+    /(?<!\|)\|(?!\|)/.test(script) ||
+    /\|&/.test(script) ||
+    /@(?:load|include)\b/i.test(script) ||
+    /\bfflush\s*\(/i.test(script)
+  );
+}
+
+function isMutatingAwkInvocation(
+  tokens: readonly string[],
+  tokenLiterals: readonly string[][],
+  toolName: ShellKind,
+): boolean {
+  if (tokens.length === 2 && SAFE_INSPECTION_FLAGS.has(tokens[1])) {
+    return false;
+  }
+
+  let sawScript = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+      return true;
+    }
+
+    if (arg === '--') {
+      continue;
+    }
+
+    if (arg.startsWith('--')) {
+      if (arg === '--version' || arg === '--help' || arg === '--posix' || arg === '--traditional' || arg === '--sandbox') {
+        continue;
+      }
+      if (arg === '--field-separator' || arg === '--assign') {
+        if (i + 1 >= tokens.length || isObfuscatedToken(tokens[i + 1], toolName, { allowStrMask: true })) {
+          return true;
+        }
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--field-separator=') || arg.startsWith('--assign=')) {
+        continue;
+      }
+      if (arg === '--source') {
+        const nextTok = tokens[i + 1];
+        if (!nextTok || nextTok !== '__STR__' || tokenLiterals[i + 1]?.length !== 1) {
+          return true;
+        }
+        if (isMutatingAwkScript(unwrapQuotedLiteral(tokenLiterals[i + 1][0]))) {
+          return true;
+        }
+        sawScript = true;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--source=')) {
+        if (arg !== '--source=__STR__' || tokenLiterals[i]?.length !== 1) {
+          return true;
+        }
+        if (isMutatingAwkScript(unwrapQuotedLiteral(tokenLiterals[i][0]))) {
+          return true;
+        }
+        sawScript = true;
+        continue;
+      }
+      return true;
+    }
+
+    if (arg.startsWith('-') && arg.length > 1) {
+      if (arg === '-V' || arg === '-h' || arg === '-b' || arg === '-c' || arg === '-P' || arg === '-n' || arg === '-r' || arg === '-S') {
+        continue;
+      }
+      if (arg === '-F' || arg === '-v') {
+        if (i + 1 >= tokens.length || isObfuscatedToken(tokens[i + 1], toolName, { allowStrMask: true })) {
+          return true;
+        }
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('-F') || arg.startsWith('-v')) {
+        continue;
+      }
+      if (arg === '-e') {
+        const nextTok = tokens[i + 1];
+        if (!nextTok || nextTok !== '__STR__' || tokenLiterals[i + 1]?.length !== 1) {
+          return true;
+        }
+        if (isMutatingAwkScript(unwrapQuotedLiteral(tokenLiterals[i + 1][0]))) {
+          return true;
+        }
+        sawScript = true;
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+
+    if (!sawScript) {
+      if (arg !== '__STR__' || tokenLiterals[i]?.length !== 1) {
+        return true;
+      }
+      const script = unwrapQuotedLiteral(tokenLiterals[i][0]);
+      if (isMutatingAwkScript(script)) {
+        return true;
+      }
+      sawScript = true;
+      continue;
+    }
+
+    if (arg.toLowerCase().includes('__str__') && arg !== '__STR__') {
+      return true;
+    }
+  }
+
+  return !sawScript;
+}
+
+function hasSuspiciousPwshCallExpression(unquoted: string): boolean {
+  let i = 0;
+  while (i < unquoted.length) {
+    if (unquoted[i] === '&') {
+      let j = i + 1;
+      while (j < unquoted.length && /\s/.test(unquoted[j])) {
+        j += 1;
+      }
+      if (unquoted[j] === '(') {
+        let depth = 1;
+        const bodyStart = j + 1;
+        j += 1;
+        while (j < unquoted.length && depth > 0) {
+          if (unquoted[j] === '(') {
+            depth += 1;
+          } else if (unquoted[j] === ')') {
+            depth -= 1;
+          }
+          j += 1;
+        }
+        if (depth !== 0) {
+          return true;
+        }
+        const inner = unquoted.slice(bodyStart, j - 1);
+        if (/\bgcm\b|\bget-command\b|__sub__|__str__/i.test(inner)) {
+          return true;
+        }
+      }
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boolean {
+  const tokens = extractCommandTokens(entry.text, toolName);
   if (tokens.length === 0) {
     return false;
   }
@@ -619,6 +855,7 @@ function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
   const normalizedHead = baseHead.includes('\\') ? (baseHead.split('\\').pop() ?? baseHead) : baseHead;
 
   if (
+    normalizedHead.startsWith('-') ||
     normalizedHead.includes('__str__') ||
     normalizedHead.includes('__sub__') ||
     normalizedHead.includes('$') ||
@@ -627,6 +864,10 @@ function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
     normalizedHead.includes('(') ||
     normalizedHead.includes(')')
   ) {
+    return true;
+  }
+
+  if (WRAPPER_HEADS.has(normalizedHead) && tokens.length > 1) {
     return true;
   }
 
@@ -639,6 +880,11 @@ function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
 
   if (normalizedHead === 'git') {
     return isMutatingGitInvocation(tokens, toolName);
+  }
+
+  if (AWK_HEADS.has(normalizedHead)) {
+    const tokenLiterals = mapSegmentTokenLiterals(entry.text, entry.literals, tokens.length);
+    return isMutatingAwkInvocation(tokens, tokenLiterals, toolName);
   }
 
   const pkgMutatingSubcommands = getPackageManagerMutatingSet(normalizedHead);
@@ -690,7 +936,7 @@ export function isMutatingShellCommand(toolName: ShellKind, command?: string, de
     return true;
   }
 
-  const { masked: unquoted, substitutions, hasUnclosed } = scanShellLexemes(trimmed, toolName);
+  const { masked: unquoted, substitutions, hasUnclosed, literals } = scanShellLexemes(trimmed, toolName);
   if (hasUnclosed) {
     return true;
   }
@@ -704,8 +950,12 @@ export function isMutatingShellCommand(toolName: ShellKind, command?: string, de
     return true;
   }
 
-  for (const segment of splitSegments(unquoted, toolName)) {
-    if (isMutatingSegment(toolName, segment)) {
+  if (toolName === 'pwsh' && hasSuspiciousPwshCallExpression(unquoted)) {
+    return true;
+  }
+
+  for (const entry of splitSegmentEntries(unquoted, toolName, literals)) {
+    if (isMutatingSegment(toolName, entry)) {
       return true;
     }
   }
