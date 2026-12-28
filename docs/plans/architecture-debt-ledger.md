@@ -11,7 +11,7 @@
 - **基线推进协议（Dedicated Ledger Commit）**：架构深化重构代码提交落盘后，紧随其后创建一个**独立的台账更新提交**，将下方 `BASELINE_COMMIT` 更新为该已完成重构提交的完整 Commit SHA 并追加巡检记录，使本次重构自身的变更行数不计入下一轮 5–10 提交窗口。
 
 <!-- 机器可读基线标记：每次完成架构深化重构提交后，在紧随其后的专用台账提交中更新为该重构提交的 SHA -->
-`BASELINE_COMMIT: 06951a344843fcdaf8fee5a0b3b1a96734f3f66d`
+`BASELINE_COMMIT: 34f7e84e6c33c7dec8f3e121760946a4c58f48d6`
 
 ## 历史架构深化巡检记录
 
@@ -19,3 +19,4 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-28 | `b94d888..cdc638b` | 初始化基线（0 行源码） | 确立双平面微内核边界、深模块标准与 5–10 非合并提交 / 2,000 行重构棘轮门禁 | [ADR-0001](../adr/0001-dual-plane-gateway-and-thin-harness.md), [ADR-0003](../adr/0003-matt-workflow-ci-gate-and-architecture-ratchet.md) |
 | 2026-12-28 | `cdc638b..06951a3` | 5,868 行非文档变更（10 个非合并提交） | 完成 M0 骨架（`gw-{core,vault,proxy,mcp,cli}` + `dsh-plugin-gateway-bridge`）与 M1 Wayfinder 契约审计：各包均保持极小根入口、私有内部实现与显式依赖注入（`SecretProvider` 保留测试/钥匙串接缝，拒绝过早将 `serde_json` 引入 `gw-core`/`gw-vault`），同步修正 `'tools/pre-execute'` 事件名与子系统契约引用 | [ADR-0003](../adr/0003-matt-workflow-ci-gate-and-architecture-ratchet.md), [ADR-0004](../adr/0004-rust-axum-microkernel.md) |
+| 2026-12-28 | `06951a3..34f7e84` | 16,885 行非文档变更（含 M1 T1..T4 15,050+ 行，15 个非合并提交） | 完成 M1 核心与伴侣桥接（`#7`–`#10`）合并后的深化巡检：将 `crates/gw-proxy/src/sse.rs`（1,351 行）拆分为私有子模块 `sse/{mod,splitter,think,tool_calls,normalizer}.rs`（封装 `ToolCallTracker` 与 `id` 轮转尾冲刷）；将 `companion/dsh-plugin-gateway-bridge/src/lib/shell-classifier.ts`（1,015 行）拆分为词法扫描（`shell-lex.ts`）与命令策略（`shell-classifier.ts`）；加固 `gw-vault::SecretResolution` 的 `Debug` 实现以脱敏 `[REDACTED]` 明文值 | [ADR-0003](../adr/0003-matt-workflow-ci-gate-and-architecture-ratchet.md), #7, #8, #9, #10 |
