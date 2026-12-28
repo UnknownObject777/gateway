@@ -196,7 +196,7 @@ CHECK_MODE="$(printf '%s\n' "$EVAL_OUT" | sed -n '1p')"
 ISSUE_TITLE="$(printf '%s\n' "$EVAL_OUT" | sed -n '2p')"
 
 if [ "$CHECK_MODE" = "ALREADY_CLOSED" ]; then
-  if [ -n "$COMMENT" ]; then
+  if [ -n "${COMMENT//[[:space:]]/}" ]; then
     echo "WARN: Issue #$ISSUE_NUMBER is already CLOSED; posting trailing comment..." >&2
     gh issue comment "$ISSUE_NUMBER" --body "$COMMENT"
   else
@@ -216,7 +216,7 @@ case "$CHECK_MODE" in
     exit 1
     ;;
   EXEMPT_OK)
-    if [ -n "$COMMENT" ]; then
+    if [ -n "${COMMENT//[[:space:]]/}" ]; then
       gh issue comment "$ISSUE_NUMBER" --body "$COMMENT"
     fi
     gh issue close "$ISSUE_NUMBER"
@@ -242,7 +242,7 @@ EOF
     ;;
 esac
 
-if [ -n "$COMMENT" ]; then
+if [ -n "${COMMENT//[[:space:]]/}" ]; then
   gh issue comment "$ISSUE_NUMBER" --body "$COMMENT"
 fi
 

@@ -4,7 +4,7 @@ Reviewed by the `code-review` **Standards** subagent on every commit. Mechanical
 
 ## 1. Deep modules & clean seams (`codebase-design`)
 
-- **Small interface, deep implementation**: Expose each module (`core`, `plane_proxy`, `plane_mcp`, `compiler`, `workflow`, `runtime_guards`, `memory`, `multimodal`, `vault`, and TypeScript packages under `companion/*` and `web/packages/*` such as `@gateway/ui`) through minimal root entry points. Keep internal state machines, parsers, SQL queries, focus traps, and protocol framers encapsulated inside private submodules (`lib/` or `internal/` / `src/internal/` in TypeScript, non-`pub` modules in Rust).
+- **Small interface, deep implementation**: Expose each Rust crate under `crates/*` (`gw-core`, `gw-proxy`, `gw-mcp`, `gw-vault`, `gw-cli`, plus future `compiler`, `workflow`, `runtime_guards`, `memory`, `multimodal` crates) and each TypeScript package under `companion/*` and `web/packages/*` (such as `@gateway/ui`) through minimal root entry points. Keep internal state machines, parsers, SQL queries, focus traps, and protocol framers encapsulated inside private submodules (`lib/` or `internal/` / `src/internal/` in TypeScript, non-`pub` modules in Rust).
 - **Test through the public interface**: Unit and integration tests exercise a module's public entry-point interface. Extract a seam and adapter only when at least two concrete adapters exist (e.g., `SQLite` vs `PostgreSQL`, OS Keychain vs in-memory test fake).
 - **Pass dependencies explicitly**: Accept storage, clock, upstream HTTP transport, and secret-provider adapters at construction time so parallel tests run deterministically with isolated state.
 

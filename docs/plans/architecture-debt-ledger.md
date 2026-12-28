@@ -4,7 +4,7 @@
 
 ## 触发与门禁规则
 
-统计自下方 **`BASELINE_COMMIT`**（须为当前 `HEAD` 的有效祖先提交）起至 `HEAD` 的**非合并提交数**（`git rev-list --no-merges --count <BASELINE_COMMIT>..HEAD`）与**非文档/非显式锁文件代码变更行数**（排除 `docs/**`、`*.md`、`Cargo.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`bun.lock`、`bun.lockb`、`go.sum` 后的 `insertions + deletions`）：
+统计自下方 **`BASELINE_COMMIT`**（须为当前 `HEAD` 的有效祖先提交）起至 `HEAD` 的**非合并提交数**（`git rev-list --no-merges --count <BASELINE_COMMIT>..HEAD`）与**非文档/非显式锁文件代码变更行数**（排除 `docs/**`、`*.md`、`Cargo.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`bun.lock`、`bun.lockb` 后的 `insertions + deletions`）：
 
 - **预警窗口（5–9 个非合并提交 且 代码变更 ≥ 2,000 行）**：门禁脚本输出显式预警；当前集成任务收尾后暂停认领新功能 Issue，执行 `improve-codebase-architecture`。
 - **硬性阻断（≥ 10 个非合并提交 且 代码变更 ≥ 2,000 行）**：本地门禁与 GitHub CI 阻断推送，直至完成一次 `improve-codebase-architecture` 巡检并落地模块深化重构（或拆出高优深化重构工单闭环）、归档必要的 ADR。
