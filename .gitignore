@@ -1,7 +1,7 @@
 # Local reference clones (upstream OSS repos for agent inspection)
 /.reference/
 
-# Rust / Go build artifacts
+# Rust build artifacts
 /target/
 /bin/
 *.exe
@@ -14,6 +14,7 @@
 # Node / TypeScript companion plugins
 node_modules/
 dist/
+dist-test/
 *.tsbuildinfo
 
 # Local runtime state & databases
@@ -32,6 +33,7 @@ dist/
 !.env.example
 configs/gateway.yaml
 configs/*.local.yaml
+configs/*.local.json
 
 # OS & Editor noise
 .DS_Store

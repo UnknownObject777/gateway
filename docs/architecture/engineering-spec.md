@@ -139,3 +139,6 @@ agentic-gateway/
 完整分阶段实施里程碑（`Milestone 0`–`Milestone 3`，即 `M0–M3`）、各阶段验收测试门禁与 `Agentic-Gateway-Bench` 对照实验规划统一归档至待实现规划目录：
 
 - 参见 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。
+
+<!-- code-anchor: Cargo.toml -->
+<!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->

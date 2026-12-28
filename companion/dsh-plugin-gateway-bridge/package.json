@@ -1,0 +1,30 @@
+{
+  "name": "@gateway/dsh-plugin-gateway-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Minimal Thin Harness Gateway Bridge plugin for DeepSeek Harness (dsh)",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "lint:boundaries": "node scripts/lint.mjs --boundaries",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.test.json --noEmit && node scripts/lint.mjs --lint",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/tests/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
