@@ -1,0 +1,1065 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+
+import {
+  apply,
+  Config,
+  createGatewayBridge,
+  inject,
+  name,
+  type GatewayBridgePluginContext,
+  type McpManagerService,
+  type McpServerRegistration,
+  type PiAiRequestHeaderContext,
+  type PreToolDecision,
+  type ToolExecutionContext,
+} from '../src/index.js';
+
+interface MockDisposable {
+  (): void | Promise<void>;
+}
+
+interface MockCordisHarness {
+  ctx: GatewayBridgePluginContext;
+  emitSync(event: string, ...args: unknown[]): void;
+  waterfallSync<T>(event: string, ...args: [...unknown[], () => T]): T;
+  waterfallAsync<T>(event: string, ...args: [...unknown[], () => Promise<T>]): Promise<T>;
+  provideService(serviceName: string, impl: unknown): void;
+  getProvidedService(serviceName: string): unknown;
+  dispose(): Promise<void>;
+}
+
+function createMockCordisContext(options?: { withInject?: boolean }): MockCordisHarness {
+  const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>();
+  const disposables: MockDisposable[] = [];
+  const services = new Map<string, unknown>();
+  const injectCallbacks: Array<{ deps: readonly string[]; cb: (ctx: GatewayBridgePluginContext) => void }> = [];
+
+  const registerListener = (event: string, listener: (...args: unknown[]) => unknown): (() => void) => {
+    const list = listeners.get(event) ?? [];
+    list.push(listener);
+    listeners.set(event, list);
+    const remove = () => {
+      const current = listeners.get(event);
+      if (!current) return;
+      const idx = current.indexOf(listener);
+      if (idx >= 0) current.splice(idx, 1);
+    };
+    disposables.push(remove);
+    return remove;
+  };
+
+  const ctx: GatewayBridgePluginContext = {
+    on(event: string, listener: (...args: unknown[]) => unknown) {
+      return registerListener(event, listener);
+    },
+    effect(setup: () => void | (() => void | Promise<void>)) {
+      const cleanup = setup();
+      if (typeof cleanup === 'function') {
+        disposables.push(cleanup);
+      }
+      return () => {
+        if (typeof cleanup === 'function') {
+          return cleanup();
+        }
+        return undefined;
+      };
+    },
+    get(serviceName: string) {
+      return services.get(serviceName);
+    },
+    provide(serviceName: string, value: unknown) {
+      services.set(serviceName, value);
+      disposables.push(() => {
+        if (services.get(serviceName) === value) {
+          services.delete(serviceName);
+        }
+      });
+    },
+    logger: {
+      warn() {},
+      error() {},
+    },
+    ...(options?.withInject === false
+      ? {}
+      : {
+          inject(deps: readonly string[], callback: (child: GatewayBridgePluginContext) => void) {
+            const allPresent = deps.every((dep) => services.has(dep));
+            if (allPresent) {
+              callback(ctx);
+            } else {
+              injectCallbacks.push({ deps, cb: callback });
+            }
+          },
+        }),
+  };
+
+  return {
+    ctx,
+    emitSync(event: string, ...args: unknown[]) {
+      for (const fn of listeners.get(event) ?? []) {
+        fn(...args);
+      }
+    },
+    waterfallSync<T>(event: string, ...args: [...unknown[], () => T]): T {
+      const inner = args[args.length - 1] as () => T;
+      const payload = args.slice(0, -1);
+      const chain = [...(listeners.get(event) ?? [])];
+      let idx = 0;
+      const dispatch = (): T => {
+        const hook = chain[idx++];
+        if (!hook) return inner();
+        return hook(...payload, dispatch) as T;
+      };
+      return dispatch();
+    },
+    async waterfallAsync<T>(event: string, ...args: [...unknown[], () => Promise<T>]): Promise<T> {
+      const inner = args[args.length - 1] as () => Promise<T>;
+      const payload = args.slice(0, -1);
+      const chain = [...(listeners.get(event) ?? [])];
+      let idx = 0;
+      const dispatch = async (): Promise<T> => {
+        const hook = chain[idx++];
+        if (!hook) return inner();
+        return (await hook(...payload, dispatch)) as T;
+      };
+      return dispatch();
+    },
+    provideService(serviceName: string, impl: unknown) {
+      services.set(serviceName, impl);
+      for (const entry of injectCallbacks) {
+        if (entry.deps.every((dep) => services.has(dep))) {
+          entry.cb(ctx);
+        }
+      }
+    },
+    getProvidedService(serviceName: string) {
+      return services.get(serviceName);
+    },
+    async dispose() {
+      for (const fn of [...disposables].reverse()) {
+        await fn();
+      }
+    },
+  };
+}
+
+function makeToolExec(toolName: string, args: unknown): ToolExecutionContext {
+  return {
+    callId: `call_${toolName}`,
+    name: toolName,
+    arguments: args,
+  };
+}
+
+test('Config schema validates defaults, normalizes gatewayUrl, and rejects invalid enums', () => {
+  assert.equal(name, 'gateway-bridge');
+  assert.deepEqual(inject, []);
+
+  const valid = Config['~standard'].validate({});
+  assert.equal('value' in valid, true);
+  if ('value' in valid) {
+    assert.deepEqual(valid.value, {
+      gatewayUrl: 'http://127.0.0.1:8787',
+      scene: 'refactor',
+      classification: 'internal_L2',
+      registerMcp: true,
+    });
+  }
+
+  const trimmed = Config['~standard'].validate({
+    gatewayUrl: 'http://127.0.0.1:8787///',
+    scene: 'review',
+    classification: 'secret_L3',
+    worktreeId: 'wt_8',
+    runId: 'wf_8',
+    registerMcp: false,
+  });
+  assert.equal('value' in trimmed, true);
+  if ('value' in trimmed) {
+    assert.equal(trimmed.value.gatewayUrl, 'http://127.0.0.1:8787');
+    assert.equal(trimmed.value.scene, 'review');
+    assert.equal(trimmed.value.classification, 'secret_L3');
+    assert.equal(trimmed.value.registerMcp, false);
+  }
+
+  const badScene = Config['~standard'].validate({ scene: 'yolo' });
+  assert.equal(Boolean(badScene.issues && badScene.issues.length > 0), true);
+
+  const badClass = Config['~standard'].validate({ classification: 'top_secret' });
+  assert.equal(Boolean(badClass.issues && badClass.issues.length > 0), true);
+});
+
+test('apply() registers synchronous llm-pi-ai/request-headers waterfall and async diagnostics updates', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787/',
+    scene: 'ask',
+    classification: 'internal_L2',
+    runId: 'wf_initial',
+    worktreeId: 'wt_ticket_8',
+  });
+
+  const gatewayRequest: PiAiRequestHeaderContext = {
+    provider: 'gateway',
+    model: 'flagship-default',
+    baseURL: 'http://127.0.0.1:8787/v1',
+    sessionId: 'sess_1',
+  };
+  const gatewayHeaders = new Headers();
+  const result = harness.waterfallSync('llm-pi-ai/request-headers', gatewayRequest, gatewayHeaders, () => gatewayHeaders);
+
+  assert.equal(result instanceof Headers, true);
+  assert.equal(result.get('x-workflow-scene'), 'ask');
+  assert.equal(result.get('x-project-classification'), 'internal_L2');
+  assert.equal(result.get('x-workflow-run-id'), 'wf_initial');
+  assert.equal(result.get('x-worktree-id'), 'wt_ticket_8');
+  assert.equal(result.get('x-local-diagnostics'), 'lsp_errors=0;git_dirty=false');
+
+  // Unrelated provider/baseURL must not receive gateway extension headers
+  const otherRequest: PiAiRequestHeaderContext = {
+    provider: 'openai',
+    model: 'gpt-4o',
+    baseURL: 'https://api.openai.com/v1',
+  };
+  const otherHeaders = new Headers();
+  harness.waterfallSync('llm-pi-ai/request-headers', otherRequest, otherHeaders, () => otherHeaders);
+  assert.equal(otherHeaders.has('x-workflow-scene'), false);
+  assert.equal(otherHeaders.has('x-project-classification'), false);
+
+  // Port-prefix trap must not match (127.0.0.1:87870 != 127.0.0.1:8787)
+  const trapRequest: PiAiRequestHeaderContext = {
+    provider: 'other',
+    model: 'm1',
+    baseURL: 'http://127.0.0.1:87870/v1',
+  };
+  const trapHeaders = new Headers();
+  harness.waterfallSync('llm-pi-ai/request-headers', trapRequest, trapHeaders, () => trapHeaders);
+  assert.equal(trapHeaders.has('x-workflow-scene'), false);
+
+  // Update state via exposed gatewayBridge service + async tools/result event
+  const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+  assert.ok(controller);
+  controller.setScene('refactor');
+  controller.setClassification('secret_L3');
+  controller.setRunId('wf_session_override', 'sess_1');
+  controller.updateDiagnostics({ lspErrors: 3, gitDirty: false });
+
+  const updatedHeaders = new Headers();
+  harness.waterfallSync('llm-pi-ai/request-headers', gatewayRequest, updatedHeaders, () => updatedHeaders);
+  assert.equal(updatedHeaders.get('x-workflow-scene'), 'refactor');
+  assert.equal(updatedHeaders.get('x-project-classification'), 'secret_L3');
+  assert.equal(updatedHeaders.get('x-workflow-run-id'), 'wf_session_override');
+  assert.equal(updatedHeaders.get('x-local-diagnostics'), 'lsp_errors=3;git_dirty=false');
+
+  // Successful edit tool result asynchronously marks gitDirty=true without blocking header hook
+  harness.emitSync('tools/result', makeToolExec('edit', { path: 'a.ts' }), { isError: false });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const dirtyHeaders = new Headers();
+  harness.waterfallSync('llm-pi-ai/request-headers', gatewayRequest, dirtyHeaders, () => dirtyHeaders);
+  assert.equal(dirtyHeaders.get('x-local-diagnostics'), 'lsp_errors=3;git_dirty=true');
+
+  await harness.dispose();
+});
+
+test('scoped globalThis.fetch captures X-Harness-Policy without consuming SSE stream and restores fetch on dispose', async () => {
+  const originalFetch = globalThis.fetch;
+
+  const gatewayServer = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'X-Harness-Policy': 'lock_file_edit',
+      'X-Active-Tier': 'flash_guided',
+      'X-Route-Trust-Level': 'verified_3rd',
+    });
+    res.write('data: {"choices":[{"delta":{"content":"hello"}}]}\n\n');
+    res.end('data: [DONE]\n\n');
+  });
+
+  const externalServer = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'X-Harness-Policy': 'suspend_thrashing',
+      'X-Active-Tier': 'spoofed',
+    });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  await Promise.all([
+    new Promise<void>((resolve) => gatewayServer.listen(0, '127.0.0.1', resolve)),
+    new Promise<void>((resolve) => externalServer.listen(0, '127.0.0.1', resolve)),
+  ]);
+
+  const gatewayPort = (gatewayServer.address() as { port: number }).port;
+  const externalPort = (externalServer.address() as { port: number }).port;
+  const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
+  const externalUrl = `http://127.0.0.1:${externalPort}`;
+
+  const harness = createMockCordisContext();
+  try {
+    apply(harness.ctx, {
+      gatewayUrl,
+      scene: 'refactor',
+      classification: 'internal_L2',
+    });
+
+    assert.notEqual(globalThis.fetch, originalFetch);
+
+    // Non-gateway fetch must NOT update bridge policy state
+    const extRes = await globalThis.fetch(`${externalUrl}/v1/chat/completions`, { method: 'POST' });
+    assert.equal(extRes.status, 200);
+    await extRes.text();
+
+    const beforeGatewayDecision = await harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec('edit', { path: 'x.ts' }),
+      async () => ({ kind: 'allow' }),
+    );
+    assert.equal(beforeGatewayDecision.kind, 'allow');
+
+    // Gateway SSE fetch must capture headers WITHOUT reading response.body
+    const gwRes = await globalThis.fetch(`${gatewayUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'X-Workflow-Run-Id': 'wf_live_1' },
+    });
+    assert.equal(gwRes.status, 200);
+    assert.equal(gwRes.bodyUsed, false);
+
+    const sseBody = await gwRes.text();
+    assert.match(sseBody, /data: \[DONE\]/);
+
+    const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+    const policyState = controller.getPolicyState();
+    assert.equal(policyState.activePolicy, 'lock_file_edit');
+    assert.equal(policyState.activeTier, 'flash_guided');
+    assert.equal(policyState.routeTrustLevel, 'verified_3rd');
+
+    // Captured X-Harness-Policy: lock_file_edit now blocks edit in tools/pre-execute even in refactor scene
+    const afterGatewayDecision = await harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec('edit', { path: 'x.ts' }),
+      async () => ({ kind: 'allow' }),
+    );
+    assert.equal(afterGatewayDecision.kind, 'deny');
+    if (afterGatewayDecision.kind === 'deny') {
+      assert.equal(afterGatewayDecision.info?.code, 'GATEWAY_LOCK_DENIED');
+      assert.equal(afterGatewayDecision.info?.name, 'GatewayPolicyLockError');
+    }
+  } finally {
+    await harness.dispose();
+    assert.equal(globalThis.fetch, originalFetch);
+    await Promise.all([
+      new Promise<void>((resolve) => gatewayServer.close(() => resolve())),
+      new Promise<void>((resolve) => externalServer.close(() => resolve())),
+    ]);
+  }
+});
+
+test('tools/pre-execute enforces cross-platform bash/pwsh physical locks and full review shell denial', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, args: unknown) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, args),
+      async () => ({ kind: 'allow' }),
+    );
+
+  // Direct file tools denied in ask
+  for (const tool of ['edit', 'write', 'apply_patch', '  Edit ']) {
+    const decision = await runPreExecute(tool, {});
+    assert.equal(decision.kind, 'deny', `expected ${tool} to be denied`);
+  }
+
+  // Mutating POSIX bash denied
+  const blockedBash = [
+    '',
+    '   ',
+    'echo hi > out.txt',
+    'echo hi >> out.txt',
+    'git status 2> err.txt',
+    'git status &> all.txt',
+    'rm -rf ./tmp',
+    'git status && mv a b',
+    'git commit -m "wip"',
+    'sed -i "s/a/b/" file.txt',
+    'perl -i -pe "s/a/b/" file.txt',
+    'echo $(touch pwned)',
+    'bash -c "rm -rf ."',
+    'cat a | tee out.txt',
+    'npm install left-pad',
+  ];
+  for (const cmd of blockedBash) {
+    const decision = await runPreExecute('bash', { command: cmd });
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  // Read-only POSIX bash + fd duplication allowed
+  const allowedBash = [
+    'git status',
+    'git diff --stat',
+    'rg "a > b" src/',
+    'git status 2>&1',
+    'git status >&2',
+    'git status 1>&2',
+    'ls -la',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', { command: cmd });
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  // Mutating Windows pwsh cmdlets, aliases, .NET file APIs, and redirections denied (case-insensitive)
+  const blockedPwsh = [
+    '',
+    'Set-Content -Path a.txt -Value x',
+    'set-content a.txt x',
+    'sc a.txt x',
+    'Out-File -FilePath a.txt',
+    'Add-Content a.txt x',
+    'ac a.txt x',
+    'Remove-Item a.txt',
+    'ri a.txt',
+    'Move-Item a.txt b.txt',
+    'mi a.txt b.txt',
+    'Copy-Item a.txt b.txt',
+    'ci a.txt b.txt',
+    'New-Item -ItemType File a.txt',
+    'ni a.txt',
+    'Tee-Object -FilePath a.txt',
+    'Clear-Content a.txt',
+    'Rename-Item a.txt b.txt',
+    'mkdir tmp_dir',
+    'rm a.txt',
+    'mv a.txt b.txt',
+    'cp a.txt b.txt',
+    '[System.IO.File]::WriteAllText("a.txt", "x")',
+    '[IO.File]::WriteAllBytes("a.txt", $bytes)',
+    'Get-Content Cargo.toml > copy.toml',
+    'Get-Content Cargo.toml *> all.txt',
+    'Get-Content Cargo.toml; Remove-Item Cargo.toml',
+    'cmd /c del a.txt',
+    'powershell -Command "Set-Content a.txt x"',
+  ];
+  for (const cmd of blockedPwsh) {
+    const decision = await runPreExecute('pwsh', { command: cmd });
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  // Read-only Windows pwsh + fd duplication allowed
+  const allowedPwsh = [
+    'Get-Content Cargo.toml',
+    'Select-String -Path src/index.ts -Pattern apply',
+    'ls',
+    'dir',
+    'git status',
+    'git diff',
+    'Get-Content Cargo.toml 2>&1',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', { command: cmd });
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  // Review scene: edit: deny AND shell: deny (blocks ALL bash & pwsh, even read-only)
+  const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+  controller.setScene('review');
+
+  assert.equal((await runPreExecute('bash', { command: 'git status' })).kind, 'deny');
+  assert.equal((await runPreExecute('pwsh', { command: 'Get-Content Cargo.toml' })).kind, 'deny');
+  assert.equal((await runPreExecute('edit', {})).kind, 'deny');
+
+  await harness.dispose();
+});
+
+test('mcpManager registration is non-clobbering, respects registerMcp flag, and cleans up on dispose', async () => {
+  const registered: Array<{ serverName: string; entry: McpServerRegistration }> = [];
+  let unregisteredCount = 0;
+
+  const mockMcpManager: McpManagerService = {
+    list() {
+      return [{ name: 'existing-user-mcp' }];
+    },
+    register(serverName: string, entry: McpServerRegistration) {
+      registered.push({ serverName, entry });
+      return () => {
+        unregisteredCount += 1;
+      };
+    },
+  };
+
+  // Deferred injection via Cordis ctx.inject(['mcpManager'], ...)
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787/',
+    scene: 'refactor',
+    classification: 'internal_L2',
+  });
+  assert.equal(registered.length, 0);
+
+  harness.provideService('mcpManager', mockMcpManager);
+  assert.equal(registered.length, 1);
+  assert.deepEqual(registered[0], {
+    serverName: 'gateway',
+    entry: {
+      transport: 'streamable-http',
+      url: 'http://127.0.0.1:8787/mcp',
+    },
+  });
+
+  await harness.dispose();
+  assert.equal(unregisteredCount, 1);
+
+  // Already configured 'gateway' skips cleanly without clobbering or throwing
+  const clobberHarness = createMockCordisContext({ withInject: false });
+  let duplicateCalls = 0;
+  clobberHarness.provideService('mcpManager', {
+    list() {
+      return [{ name: 'gateway' }];
+    },
+    register() {
+      duplicateCalls += 1;
+      return () => {};
+    },
+  } satisfies McpManagerService);
+
+  apply(clobberHarness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'refactor',
+    classification: 'internal_L2',
+  });
+  assert.equal(duplicateCalls, 0);
+  await clobberHarness.dispose();
+
+  // registerMcp: false skips registration even when mcpManager is present
+  const optOutHarness = createMockCordisContext();
+  let optOutCalls = 0;
+  optOutHarness.provideService('mcpManager', {
+    register() {
+      optOutCalls += 1;
+      return () => {};
+    },
+  } satisfies McpManagerService);
+  apply(optOutHarness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'refactor',
+    classification: 'internal_L2',
+    registerMcp: false,
+  });
+  assert.equal(optOutCalls, 0);
+  await optOutHarness.dispose();
+});
+
+test('bridge supports URL/Request fetch inputs, gateway-bridge/* events, and suspend_thrashing policy capture', async () => {
+  const originalFetch = globalThis.fetch;
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'X-Harness-Policy': 'suspend_thrashing',
+      'X-Active-Tier': 'flagship_minimal',
+      'X-Route-Trust-Level': 'intranet_private',
+    });
+    res.end('data: [DONE]\n\n');
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const gatewayUrl = `http://127.0.0.1:${port}`;
+  const harness = createMockCordisContext();
+
+  try {
+    apply(harness.ctx, {
+      gatewayUrl,
+      scene: 'migration',
+      classification: 'public_L1',
+    });
+
+    // Event-driven updates
+    harness.emitSync('gateway-bridge/set-run-id', 'wf_evt_99');
+    harness.emitSync('gateway-bridge/set-worktree-id', 'wt_evt_99');
+    harness.emitSync('gateway-bridge/update-diagnostics', { lspErrors: 5, gitDirty: true });
+
+    const reqHeaders = new Headers();
+    harness.waterfallSync(
+      'llm-pi-ai/request-headers',
+      { provider: 'custom', model: 'm', baseURL: `${gatewayUrl}/v1` },
+      reqHeaders,
+      () => reqHeaders,
+    );
+    assert.equal(reqHeaders.get('x-workflow-scene'), 'migration');
+    assert.equal(reqHeaders.get('x-workflow-run-id'), 'wf_evt_99');
+    assert.equal(reqHeaders.get('x-worktree-id'), 'wt_evt_99');
+    assert.equal(reqHeaders.get('x-local-diagnostics'), 'lsp_errors=5;git_dirty=true');
+
+    // URL object fetch
+    const resFromUrl = await globalThis.fetch(new URL(`${gatewayUrl}/v1/chat/completions`));
+    assert.equal(resFromUrl.bodyUsed, false);
+    await resFromUrl.text();
+
+    const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+    assert.equal(controller.getPolicyState().activePolicy, 'suspend_thrashing');
+    assert.equal(controller.getPolicyState().activeTier, 'flagship_minimal');
+    assert.equal(controller.getPolicyState().routeTrustLevel, 'intranet_private');
+
+    // suspend_thrashing blocks edit & mutating pwsh even in migration scene
+    const deniedEdit = await harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec('apply_patch', {}),
+      async () => ({ kind: 'allow' }),
+    );
+    assert.equal(deniedEdit.kind, 'deny');
+
+    const deniedPwshJsonArgs = await harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec('pwsh', JSON.stringify({ command: 'Remove-Item foo.txt' })),
+      async () => ({ kind: 'allow' }),
+    );
+    assert.equal(deniedPwshJsonArgs.kind, 'deny');
+  } finally {
+    await harness.dispose();
+    assert.equal(globalThis.fetch, originalFetch);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('tools/pre-execute fails closed on quoted and backslash-escaped command heads', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    "'rm' -rf ./tmp",
+    '"rm" -rf ./tmp',
+    'r\\m -rf ./tmp',
+    '\\rm -rf ./tmp',
+    "r'm' -rf ./tmp",
+    'env "rm" -rf ./tmp',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected obfuscated bash command to be denied: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    "& 'Remove-Item' a.txt",
+    '& "Set-Content" a.txt x',
+    "'Remove-Item' a.txt",
+    'r`m a.txt',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected obfuscated pwsh command to be denied: ${cmd}`);
+  }
+
+  // Legitimate read-only commands with quoted args or env assignments remain allowed
+  assert.equal((await runPreExecute('bash', 'rg "a > b" src/')).kind, 'allow');
+  assert.equal((await runPreExecute('bash', "FOO='bar' git status")).kind, 'allow');
+  assert.equal((await runPreExecute('pwsh', 'Get-Content Cargo.toml')).kind, 'allow');
+
+  await harness.dispose();
+});
+
+test('BridgeStateStore bounds runIdBySession/policyByRunId at 256, clears on dispose, and strips NUL bytes', async () => {
+  const originalFetch = globalThis.fetch;
+  const server = http.createServer((req, res) => {
+    const reqRunId = req.headers['x-workflow-run-id'];
+    const tier =
+      reqRunId === 'run_0' ? 'tier_0' : reqRunId === 'run_4' ? 'tier_4' : 'tier_recent';
+    const policy = reqRunId === 'run_0' ? 'lock_file_edit' : 'allow_scoped_write';
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'X-Harness-Policy': policy,
+      'X-Active-Tier': tier,
+    });
+    res.end('{}');
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const gatewayUrl = `http://127.0.0.1:${port}`;
+  const harness = createMockCordisContext();
+
+  try {
+    apply(harness.ctx, {
+      gatewayUrl,
+      scene: 'refactor',
+      classification: 'internal_L2',
+      runId: 'wf_default',
+    });
+
+    const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+
+    // Insert 260 sessions (> 256 limit): oldest 4 (sess_0..sess_3) must evict
+    for (let i = 0; i < 260; i += 1) {
+      controller.setRunId(`wf_${i}`, `sess_${i}`);
+    }
+
+    const evictedSessionHeaders = controller.buildRequestHeaders(undefined, {
+      baseURL: gatewayUrl,
+      sessionId: 'sess_0',
+    });
+    assert.equal(evictedSessionHeaders['X-Workflow-Run-Id'], 'wf_default');
+
+    const retainedSessionHeaders = controller.buildRequestHeaders(undefined, {
+      baseURL: gatewayUrl,
+      sessionId: 'sess_4',
+    });
+    assert.equal(retainedSessionHeaders['X-Workflow-Run-Id'], 'wf_4');
+
+    // Insert 260 run policy entries via scoped fetch (> 256 limit): run_0..run_3 must evict
+    for (let i = 0; i < 260; i += 1) {
+      const res = await globalThis.fetch(`${gatewayUrl}/v1/chat/completions`, {
+        headers: { 'X-Workflow-Run-Id': `run_${i}` },
+      });
+      await res.text();
+    }
+
+    // run_0 was evicted so getPolicyState('run_0') falls back to latest global state (allow_scoped_write / tier_recent)
+    assert.equal(controller.getPolicyState('run_0').activePolicy, 'allow_scoped_write');
+    assert.equal(controller.getPolicyState('run_0').activeTier, 'tier_recent');
+    // run_4 (entry #256 from end) is still retained with its scoped tier
+    assert.equal(controller.getPolicyState('run_4').activeTier, 'tier_4');
+
+    // NUL (\0) and CR/LF sanitization in header setters and waterfall injection
+    controller.setRunId('wf_nul\0evil\r\n');
+    controller.setWorktreeId('wt_\0\r\n_safe');
+    controller.setRunId('\0\r\n', 'sess_empty_after_sanitize');
+
+    const sanitizedHeaders = new Headers();
+    harness.waterfallSync(
+      'llm-pi-ai/request-headers',
+      { provider: 'gateway', model: 'm', baseURL: `${gatewayUrl}/v1`, sessionId: 'sess_empty_after_sanitize' },
+      sanitizedHeaders,
+      () => sanitizedHeaders,
+    );
+    assert.equal(sanitizedHeaders.get('x-workflow-run-id'), 'wf_nul evil');
+    assert.equal(sanitizedHeaders.get('x-worktree-id'), 'wt_ _safe');
+    assert.equal(sanitizedHeaders.get('x-workflow-run-id')?.includes('\0'), false);
+
+    // dispose() invokes ctx.effect cleanup to clear cached session/run maps
+    await harness.dispose();
+    assert.equal(globalThis.fetch, originalFetch);
+
+    const afterDisposeHeaders = controller.buildRequestHeaders(undefined, {
+      baseURL: gatewayUrl,
+      sessionId: 'sess_259',
+    });
+    assert.equal(afterDisposeHeaders['X-Workflow-Run-Id'], 'wf_nul evil');
+    assert.equal(controller.getPolicyState('run_4').activeTier, 'tier_recent');
+  } finally {
+    await harness.dispose();
+    assert.equal(globalThis.fetch, originalFetch);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('tools/pre-execute enforces shell-aware quoting, unclosed-quote fail-closed, and grouping delimiters', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'echo "`echo hello`" && rm -rf .',
+    'echo "$(echo \'"\')" && rm -rf .',
+    "echo 'foo\\' && rm -rf .",
+    'git status && (rm -rf .)',
+    '{ rm -rf .; }',
+    '{rm -rf .;}',
+    '$(echo rm) -rf .',
+    'r$(echo m) -rf .',
+    '{r,m}m -rf .',
+    'r{m,v} -rf .',
+    'echo "hello',
+    "echo 'hello",
+    'echo "hello\\"',
+    'echo $(touch pwned',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'echo "`echo hello`"',
+    'echo "$(echo \'"\')"',
+    "echo 'foo\\'",
+    '(git status)',
+    '{ git status; }',
+    'ls src/{lib,tests}',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'Write-Output "C:\\" ; Remove-Item a.txt',
+    'Get-ChildItem "C:\\dir\\" ; Remove-Item a.txt',
+    'Write-Output \\$(Remove-Item a.txt)',
+    '&(Remove-Item a.txt)',
+    '& (Remove-Item a.txt)',
+    '&{Remove-Item a.txt}',
+    'Get-Content Cargo.toml; (Remove-Item a.txt)',
+    'Write-Output "a""b" ; Remove-Item a.txt',
+    "Write-Output 'a''b' ; Remove-Item a.txt",
+    'Write-Output "C:\\',
+    "Write-Output 'unclosed",
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    'Write-Output "C:\\"',
+    'Get-ChildItem "C:\\dir\\"',
+    '& (Get-Content Cargo.toml)',
+    'Write-Output "a""b"',
+    "Write-Output 'a''b'",
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});
+
+test("tools/pre-execute blocks bash ANSI-C $'...', background &, and quoted/escaped subcommands & flags", async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    "echo $'a\\'' ; rm -rf . #'",
+    'git status & rm -rf .',
+    'bash "-c" "rm -rf ."',
+    'python3 "-c" "import os; os.remove(\'x\')"',
+    'node "-e" "process.exit(0)"',
+    'bun install',
+    'git "commit" -m "x"',
+    'git c\\ommit -m "x"',
+    'git -c core.editor=evil status',
+    'git --exec-path=/tmp status',
+    'npm "install"',
+    'cargo "add" foo',
+    'sed "-i" "s/a/b/" file.txt',
+    'find . "-delete"',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    "echo $'hello\\nworld'",
+    'git status 2>&1',
+    'git status >&2',
+    'git status 1>&2',
+    'python3 --version',
+    'bash --version',
+    "sed -n '1,10p' src/index.ts",
+    "find src -name '*.ts'",
+    'git log --oneline -n 5',
+    'git log --grep="foo"',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'powershell "-Command" "Remove-Item a.txt"',
+    'pwsh "-File" evil.ps1',
+    'python3 "-c" "import os; os.remove(\'x\')"',
+    'git "commit" -m "x"',
+    'npm "install"',
+    'cargo "add" foo',
+    'sed "-i" "s/a/b/" file.txt',
+    'find . "-delete"',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  assert.equal((await runPreExecute('pwsh', 'git log --oneline -n 5')).kind, 'allow');
+  assert.equal((await runPreExecute('pwsh', 'python3 --version')).kind, 'allow');
+
+  await harness.dispose();
+});
+
+test('tools/pre-execute handles git -C vs -c, pwsh &, quoted search strings, and tar/curl/wget flags', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  // Allowed read-only cases
+  const allowedBash = [
+    'git -C /repo status',
+    'rg "run bash -c" docs/',
+    'tar -tf archive.tar',
+    'tar -tvf archive.tar',
+    'curl -sI "https://example.com"',
+    'curl -X GET "https://example.com"',
+    'wget -O - "https://example.com"',
+    'bun --version',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    'git -C C:\\repo status',
+    '& (Get-Content Cargo.toml)',
+    'Get-Content Cargo.toml 2>&1',
+    'iwr -Uri "https://example.com" -Method Get',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  // Denied mutating / obfuscated cases
+  const deniedBash = [
+    'git -c alias.s=status s',
+    'curl "-o" evil.sh https://example.com',
+    'curl --output=evil.sh https://example.com',
+    'curl -oevil.sh https://example.com',
+    'curl -X POST https://example.com',
+    'curl -d "a=1" https://example.com',
+    'wget "-O" evil.sh https://example.com',
+    'tar "-xf" evil.tar',
+    'tar xzf evil.tar',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'Get-Content Cargo.toml & Remove-Item a.txt',
+    "& 'Remove-Item' a.txt",
+    'git -c alias.s=status s',
+    'iwr "https://example.com" -OutFile a.txt',
+    'iwr -Uri "https://example.com" -Method Post',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  await harness.dispose();
+});
+
+test('tools/pre-execute fails closed on wget disk writes, curl short-flag bundles, and git -c* / --config-env', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'wget https://example.com/evil.sh',
+    'wget -q https://example.com/evil.sh',
+    'wget -qO evil.sh https://example.com',
+    'wget -qOevil.sh https://example.com',
+    'wget --method POST https://example.com',
+    'wget --method POST --spider https://example.com',
+    'wget --spider -o log.txt https://example.com',
+    'curl -sLo out.txt https://example.com',
+    'curl -fsSLo out.txt https://example.com',
+    'curl -sO https://example.com/evil.sh',
+    'curl -sd "a=1" https://example.com',
+    'curl -sT file.txt https://example.com',
+    'curl -sF "f=@a.txt" https://example.com',
+    'curl -sD headers.txt https://example.com',
+    'curl -sK config.txt https://example.com',
+    'curl -sX POST https://example.com',
+    'curl -sXPOST https://example.com',
+    'git -calias.s=status s',
+    'git -ccore.fsmonitor=evil status',
+    'git --config-env=GIT_CONFIG_PARAMETERS=evil status',
+    'git --config-env GIT_CONFIG_PARAMETERS=evil status',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'wget -O - "https://example.com"',
+    'wget -qO- "https://example.com"',
+    'wget --output-document=- "https://example.com"',
+    'wget --spider "https://example.com"',
+    'curl -fsSLI "https://example.com"',
+    'curl -sX GET "https://example.com"',
+    'git -C /repo status',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  assert.equal((await runPreExecute('pwsh', 'wget https://example.com/evil.sh')).kind, 'deny');
+  assert.equal((await runPreExecute('pwsh', 'git -calias.s=status s')).kind, 'deny');
+  assert.equal((await runPreExecute('pwsh', 'iwr -UseBasicParsing "https://example.com"')).kind, 'allow');
+
+  await harness.dispose();
+});

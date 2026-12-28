@@ -1,98 +1,258 @@
-export type WorkflowScene = 'ask' | 'tutor' | 'refactor' | 'review' | 'migration';
+import { installScopedFetchInterceptor } from './fetch-policy.js';
+import { BridgeStateStore } from './headers.js';
+import { evaluatePreExecuteDecision, evaluateToolLock, MUTATING_FILE_TOOLS, toPreToolDenial } from './lock-guard.js';
+import { registerGatewayMcpServer } from './mcp-register.js';
+import {
+  normalizePluginConfig,
+  VALID_CLASSIFICATIONS,
+  VALID_WORKFLOW_SCENES,
+  type BridgeConfig,
+  type BridgePolicyState,
+  type BridgeStateSnapshot,
+  type GatewayBridge,
+  type GatewayBridgePluginContext,
+  type HarnessPolicy,
+  type LocalDiagnostics,
+  type PiAiRequestHeaderContext,
+  type PluginConfig,
+  type PreToolDecision,
+  type ProjectClassification,
+  type ToolCallInput,
+  type ToolExecutionContext,
+  type ToolGuardDecision,
+  type ToolResultContext,
+  type WorkflowScene,
+} from './types.js';
 
-export type ProjectClassification = 'public_L1' | 'internal_L2' | 'secret_L3';
-
-export type HarnessPolicy = 'lock_file_edit' | 'allow_scoped_write' | 'suspend_thrashing';
-
-export interface LocalDiagnostics {
-  lspErrors: number;
-  gitDirty: boolean;
-}
-
-export interface BridgeConfig {
-  gatewayUrl: string;
-  scene: WorkflowScene;
-  classification: ProjectClassification;
-  worktreeId?: string;
-  runId?: string;
-}
-
-export interface ToolCallInput {
-  command?: string;
-}
-
-export interface ToolGuardDecision {
-  allowed: boolean;
-  reason?: string;
-}
-
-export interface GatewayBridge {
-  readonly name: string;
-  readonly gatewayUrl: string;
-  buildRequestHeaders(diagnostics?: LocalDiagnostics): Record<string, string>;
-  evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision;
-}
-
-const READ_ONLY_SCENES = new Set<WorkflowScene>(['ask', 'tutor', 'review']);
-
-const MUTATING_FILE_TOOLS = new Set(['edit', 'write', 'apply_patch']);
-
-const POSIX_MUTATING_PATTERN =
-  /(?:^|[;&|]\s*|\$\(|\s)(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|tee|dd|truncate|install)\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|checkout|reset|rebase|merge|cherry-pick|clean|apply|add)|npm\s+(?:install|ci|uninstall)|(?:^|[^>])>{1,2}(?!&\d)/;
-
-const PWSH_MUTATING_PATTERN =
-  /(?:^|[;&|]\s*|\$\(|\s)(?:set-content|out-file|add-content|remove-item|move-item|copy-item|new-item|clear-content|tee-object|rename-item|set-item|mkdir|rmdir|rm|del|ri|mi|ci|ni|sc|ac|mv|cp)\b|(?:^|[^>])>{1,2}(?!&\d)/i;
-
-function isMutatingShellCommand(toolName: 'bash' | 'pwsh', command?: string): boolean {
-  const trimmed = command?.trim() ?? '';
-  if (!trimmed) {
-    return true;
+function registerEffectCleanup(
+  ctx: GatewayBridgePluginContext,
+  setup: () => void | (() => void | Promise<void>),
+  fallbackDisposers: Array<() => void | Promise<void>>,
+  label: string,
+): void {
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(setup, label);
+    return;
   }
-  return toolName === 'bash' ? POSIX_MUTATING_PATTERN.test(trimmed) : PWSH_MUTATING_PATTERN.test(trimmed);
+  const cleanup = setup();
+  if (typeof cleanup === 'function') {
+    fallbackDisposers.push(cleanup);
+  }
+}
+
+function subscribeEvent(
+  ctx: GatewayBridgePluginContext,
+  event: string,
+  listener: (...args: any[]) => any,
+  fallbackDisposers: Array<() => void | Promise<void>>,
+): void {
+  if (typeof ctx.on !== 'function') {
+    return;
+  }
+  const maybeDispose = ctx.on(event, listener);
+  if (typeof maybeDispose === 'function') {
+    fallbackDisposers.push(maybeDispose);
+  }
+}
+
+function attachStoreToContext(
+  store: BridgeStateStore,
+  ctx: GatewayBridgePluginContext,
+  registerMcp: boolean,
+): () => void {
+  const fallbackDisposers: Array<() => void | Promise<void>> = [];
+
+  registerEffectCleanup(
+    ctx,
+    () => installScopedFetchInterceptor(store),
+    fallbackDisposers,
+    'gateway-bridge: scoped fetch policy capture',
+  );
+
+  registerEffectCleanup(
+    ctx,
+    () => registerGatewayMcpServer(ctx, store.gatewayUrl, registerMcp),
+    fallbackDisposers,
+    'gateway-bridge: mcpManager registration',
+  );
+
+  registerEffectCleanup(
+    ctx,
+    () => () => {
+      store.clear();
+    },
+    fallbackDisposers,
+    'gateway-bridge: clear cached state',
+  );
+
+  subscribeEvent(
+    ctx,
+    'llm-pi-ai/request-headers',
+    (request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers => {
+      store.injectHeadersSync(request, headers);
+      return next();
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'tools/pre-execute',
+    async (exec: ToolExecutionContext, next: () => Promise<PreToolDecision>): Promise<PreToolDecision> => {
+      const policy = store.getPolicyState().activePolicy;
+      const decision = evaluatePreExecuteDecision(store.getScene(), policy, exec);
+      if (!decision.allowed) {
+        return toPreToolDenial(decision);
+      }
+      return next();
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'tools/result',
+    (exec: ToolExecutionContext | undefined, result: ToolResultContext | undefined): void => {
+      if (!exec || !result || result.isError) {
+        return;
+      }
+      if (MUTATING_FILE_TOOLS.has(exec.name.trim().toLowerCase())) {
+        store.scheduleGitDirty();
+      }
+    },
+    fallbackDisposers,
+  );
+
+  const handleDiagnosticsPatch = (patch: Partial<LocalDiagnostics> | undefined): void => {
+    if (!patch || typeof patch !== 'object') {
+      return;
+    }
+    queueMicrotask(() => {
+      store.updateDiagnostics(patch);
+    });
+  };
+
+  subscribeEvent(ctx, 'diagnostics/update', handleDiagnosticsPatch, fallbackDisposers);
+  subscribeEvent(ctx, 'lsp/diagnostics', handleDiagnosticsPatch, fallbackDisposers);
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/update-diagnostics',
+    (patch: Partial<LocalDiagnostics>) => {
+      if (patch && typeof patch === 'object') {
+        store.updateDiagnostics(patch);
+      }
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-scene',
+    (scene: unknown) => {
+      if (typeof scene === 'string' && VALID_WORKFLOW_SCENES.has(scene as WorkflowScene)) {
+        store.setScene(scene as WorkflowScene);
+      }
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-classification',
+    (classification: unknown) => {
+      if (
+        typeof classification === 'string' &&
+        VALID_CLASSIFICATIONS.has(classification as ProjectClassification)
+      ) {
+        store.setClassification(classification as ProjectClassification);
+      }
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-run-id',
+    (runId: unknown, sessionId?: unknown) => {
+      store.setRunId(
+        typeof runId === 'string' ? runId : undefined,
+        typeof sessionId === 'string' ? sessionId : undefined,
+      );
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-worktree-id',
+    (worktreeId: unknown) => {
+      store.setWorktreeId(typeof worktreeId === 'string' ? worktreeId : undefined);
+    },
+    fallbackDisposers,
+  );
+
+  return () => {
+    for (const fn of [...fallbackDisposers].reverse()) {
+      void fn();
+    }
+  };
+}
+
+function buildBridgeFacade(store: BridgeStateStore, registerMcp: boolean): GatewayBridge {
+  return {
+    name: 'gateway-bridge',
+    gatewayUrl: store.gatewayUrl,
+    buildRequestHeaders(diagnostics?: LocalDiagnostics, request?: PiAiRequestHeaderContext): Record<string, string> {
+      return store.buildRequestHeaders(diagnostics, request);
+    },
+    evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision {
+      return evaluateToolLock(store.getScene(), toolName, policy, input);
+    },
+    updateDiagnostics(patch: Partial<LocalDiagnostics>): LocalDiagnostics {
+      return store.updateDiagnostics(patch);
+    },
+    setScene(scene: WorkflowScene): void {
+      store.setScene(scene);
+    },
+    setClassification(classification: ProjectClassification): void {
+      store.setClassification(classification);
+    },
+    setRunId(runId: string | undefined, sessionId?: string): void {
+      store.setRunId(runId, sessionId);
+    },
+    setWorktreeId(worktreeId: string | undefined): void {
+      store.setWorktreeId(worktreeId);
+    },
+    getState(): BridgeStateSnapshot {
+      return store.getState();
+    },
+    getPolicyState(runId?: string): BridgePolicyState {
+      return store.getPolicyState(runId);
+    },
+    attach(ctx: GatewayBridgePluginContext): () => void {
+      return attachStoreToContext(store, ctx, registerMcp);
+    },
+  };
 }
 
 export function createGatewayBridgeImpl(config: BridgeConfig): GatewayBridge {
-  const normalizedUrl = config.gatewayUrl.replace(/\/+$/, '');
+  const resolved = normalizePluginConfig(config);
+  const store = new BridgeStateStore(resolved);
+  return buildBridgeFacade(store, resolved.registerMcp);
+}
 
-  return {
-    name: 'gateway-bridge',
-    gatewayUrl: normalizedUrl,
-    buildRequestHeaders(diagnostics: LocalDiagnostics = { lspErrors: 0, gitDirty: false }): Record<string, string> {
-      const headers: Record<string, string> = {
-        'X-Workflow-Scene': config.scene,
-        'X-Project-Classification': config.classification,
-        'X-Local-Diagnostics': `lsp_errors=${diagnostics.lspErrors};git_dirty=${diagnostics.gitDirty}`,
-      };
-      if (config.runId) {
-        headers['X-Workflow-Run-Id'] = config.runId;
-      }
-      if (config.worktreeId) {
-        headers['X-Worktree-Id'] = config.worktreeId;
-      }
-      return headers;
-    },
-    evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision {
-      const normalizedTool = toolName.trim().toLowerCase();
-      const enforceReadOnly =
-        READ_ONLY_SCENES.has(config.scene) || policy === 'lock_file_edit' || policy === 'suspend_thrashing';
-      if (enforceReadOnly) {
-        if (MUTATING_FILE_TOOLS.has(normalizedTool)) {
-          return {
-            allowed: false,
-            reason: `Gateway Bridge blocked '${normalizedTool}' in scene '${config.scene}' under X-Harness-Policy: ${policy}`,
-          };
-        }
-        if (
-          (normalizedTool === 'bash' || normalizedTool === 'pwsh') &&
-          isMutatingShellCommand(normalizedTool, input?.command)
-        ) {
-          return {
-            allowed: false,
-            reason: `Gateway Bridge blocked mutating '${normalizedTool}' command in scene '${config.scene}' under X-Harness-Policy: ${policy}`,
-          };
-        }
-      }
-      return { allowed: true };
-    },
-  };
+export function applyGatewayBridgePlugin(ctx: GatewayBridgePluginContext, config?: PluginConfig): void {
+  const resolved = normalizePluginConfig(config);
+  const store = new BridgeStateStore(resolved);
+  const facade = buildBridgeFacade(store, resolved.registerMcp);
+
+  attachStoreToContext(store, ctx, resolved.registerMcp);
+
+  if (typeof ctx.provide === 'function') {
+    try {
+      ctx.provide('gatewayBridge', facade);
+    } catch (error) {
+      ctx.logger?.warn?.('gateway-bridge: unable to provide gatewayBridge service on context', error);
+    }
+  }
 }

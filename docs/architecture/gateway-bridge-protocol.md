@@ -23,18 +23,19 @@
 
 ### 2.1 公开导出契约（`src/index.ts`）
 
-- **纯核心接口（已于 M0 落地，M1 保持向后兼容）**：
+- **纯核心接口（已于 M0 落地，M1 扩展并保持向后兼容）**：
   - `name = 'gateway-bridge'`
-  - `createGatewayBridge(config: BridgeConfig): GatewayBridge`（提供 `buildRequestHeaders(diagnostics?)` 与 `evaluateToolGuard(toolName, policy, input?)`）
+  - `inject = []`（顶层保持空数组以确保缺少 `mcpManager` 的极简组合仍可激活；运行时通过可选 `ctx.inject(['mcpManager'], ...)` 或 `ctx.get?.('mcpManager')` 挂载 MCP）
+  - `createGatewayBridge(config: BridgeConfig): GatewayBridge`（除 `buildRequestHeaders(diagnostics?, request?)` 与 `evaluateToolGuard(toolName, policy, input?)` 外，提供 `updateDiagnostics`、`setScene`、`setClassification`、`setRunId`、`setWorktreeId`、`getState`、`getPolicyState`、`attach(ctx)` 控制方法）
 - **Cordis 运行时插件入口（M1 扩展导出）**：
-  - `Config` Schema：
-    - `gatewayUrl: string`（默认 `'http://127.0.0.1:8787'`）
+  - `Config`（Standard Schema V1 校验器）：
+    - `gatewayUrl: string`（默认 `'http://127.0.0.1:8787'`，自动规范化去除末尾 `/`）
     - `scene: WorkflowScene`（默认 `'refactor'`）
     - `classification: ProjectClassification`（默认 `'internal_L2'`）
     - `worktreeId?: string`
     - `runId?: string`
     - `registerMcp?: boolean`（默认 `true`，仅在已加载 `mcpManager` 且未重复注册时注册 `'gateway'`）
-  - `apply(ctx, config)`：注册以下四项运行时能力并通过 `ctx.effect` 管理清理生命周期。
+  - `apply(ctx, config?)`：注册以下四项运行时能力并通过 `ctx.effect` 管理清理生命周期，同时在支持 `ctx.provide` 时注册 `'gatewayBridge'` 控制器服务并监听 `gateway-bridge/*` 与 `diagnostics/update` / `lsp/diagnostics` 事件以异步维护内存缓存。
 
 ### 2.2 `@deepseek-ai/dsh-llm-pi-ai/provider` 独立路由行契约
 
