@@ -66,7 +66,7 @@
 
 4. **统一请求与流式 IR（`ChatRequestIr`、`StreamChunkIr`）**：
    - `ChatRequestIr`：抽象规范化后的入站聊天请求（`model`、`messages`、`tools`、`stream`、`max_tokens`、`logprobs`、`top_logprobs`、`stream_options`、`workflow_scene`、`project_classification`、`workflow_run_id`），在发往具体 **Compute Track** 前完成厂商差异转换。
-   - `StreamChunkIr`：统一流式分片枚举/结构（`TextDelta`、`ReasoningDelta`、`ToolCallDelta { choice_index, tool_index, id, name, arguments_fragment }`、`Usage { prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, estimated }`、`Finish { reason }`、`Error { message, code }`、`Done`），供 `gw-proxy` 在 SSE 管道中完成归一化、脱敏与字节计量。
+   - `StreamChunkIr`：统一流式分片枚举/结构（`TextDelta { choice_index, content }`、`ReasoningDelta { choice_index, content }`、`ToolCallDelta(ToolCallDeltaIr)`（`ToolCallDeltaIr { choice_index, tool_index, id, call_type, name, arguments_fragment }`）、`Usage(UsageIr)`（`UsageIr { prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, estimated }`）、`Finish { choice_index, reason }`、`Error { message, code }`、`Done`），供 `gw-proxy` 在 SSE 管道中完成归一化、脱敏与字节计量。
 
 5. **Tower 洋葱圈中间件预留接缝（M1 仅保留 Hook Trait，不实现 M2/M3 业务）**：
    - 定义可插拔洋葱圈钩子 Trait（`InboundRequestHook`、`OutboundStreamHook` 与统一标记 Trait `GatewayMiddlewareHook` 及默认 `NoopMiddlewareHook`），按 `middleware.reserved_hooks` 配置顺序挂载，M1 默认为空白透传层（No-Op），为 M2 `Capability-Adaptive Compiler`、`Tool Output Folding`、`Spot Escalation` 与 M3 `Reversible Pseudonymization` 预留零破坏演进接缝（符合 M1 范围边界）。
@@ -77,9 +77,9 @@
 
 ### 3.1 4 级字段补全查找（4-Tier Lookup）
 
-由于上游 LiteLLM 目录中 `nvidia_nim/*` 聊天条目普遍缺失定价与 `max_input_tokens` 字段，`ModelPricingCatalog::resolve(model_id, track_provider, aliases)` 按严格优先级合并字段（高优先级未提供的字段可由低优先级补全，同时保留本级能力标记如 `supports_logprobs: false`）：
+由于上游 LiteLLM 目录中 `nvidia_nim/*` 聊天条目普遍缺失定价与 `max_input_tokens` 字段，`ModelPricingCatalog::resolve(model_id, track_provider, aliases, model_overrides)` 按严格优先级合并字段（高优先级未提供的字段可由低优先级补全，同时保留本级能力标记如 `supports_logprobs: false`）：
 
-1. **Tier 1 — `gateway.yaml` 显式覆盖**：匹配 `model_aliases` 中配置的别名或上游模型 ID。
+1. **Tier 1 — `gateway.yaml` 显式覆盖**：匹配 `model_aliases` 或 `models`（`model_overrides`）中配置的别名、上游模型 ID 或 `<provider>/<model>` 覆盖项。
 2. **Tier 2 — 精确提供商键名**：在已加载的 `configs/model_prices_trimmed.json` 中匹配 `<track_provider>/<model_id>`（大小写不敏感兜底）。
 3. **Tier 3 — 规范 `<org>/<model>` Slug 回退**：剥离 `nvidia_nim/` 或 `openrouter/` 前缀（及可选 `:free` 后缀），尝试 `openrouter/<org>/<model>` 或 `<org>/<model>` / `<model>` 补全缺失的成本与上下文窗口字段。
 4. **Tier 4 — `None`（JSON `null`）**：前三级均无对应字段时返回 `None`，并设置 `unpriced = true`；绝不生成伪造的合成价格。

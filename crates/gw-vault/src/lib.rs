@@ -200,6 +200,35 @@ mod tests {
     }
 
     #[test]
+    fn streaming_redactor_snaps_marker_search_start_to_utf8_char_boundary() {
+        let redactor = SecretRedactor::new();
+        // 25-byte secret => holdback = 24 bytes
+        let secret = "dummy_secret_len_25_bytes";
+        assert_eq!(secret.len(), 25);
+        redactor.register_secret(secret).expect("register");
+
+        // Case 1: `split_at - (REDACTION_MARKER.len() - 1)` lands mid-character (byte 2 of 3-byte '界'),
+        // while `split_at` itself (byte 26) lands inside the replaced REDACTION_MARKER at bytes 25..50.
+        let mut stream = redactor.new_stream_scrubber();
+        let prefix = format!("界{}", "a".repeat(22));
+        assert_eq!(prefix.len(), 25);
+        let c1 = stream.push_str(&format!("{prefix}{secret}"));
+        let (c2, count) = stream.finish();
+        assert_eq!(c1, prefix);
+        assert_eq!(c2, REDACTION_MARKER);
+        assert_eq!(count, 1);
+
+        // Case 2: `split_at - (REDACTION_MARKER.len() - 1)` lands mid-character without a marker,
+        // verifying lossless streaming output across multi-byte UTF-8 boundaries.
+        let mut passthrough = redactor.new_stream_scrubber();
+        let plain_chunk = format!("界{}尾", "b".repeat(47));
+        let p1 = passthrough.push_str(&plain_chunk);
+        let (p2, p_count) = passthrough.finish();
+        assert_eq!(format!("{p1}{p2}"), plain_chunk);
+        assert_eq!(p_count, 0);
+    }
+
+    #[test]
     fn broker_falls_back_from_unavailable_provider_to_process_env_then_dotenv() {
         let temp = TempDir::new().expect("tempdir");
         let dotenv_path = temp.path().join(".env");

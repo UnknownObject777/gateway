@@ -102,7 +102,7 @@ enum TelemetryCommand {
 }
 
 struct TelemetrySinkInner {
-    sender: mpsc::Sender<TelemetryCommand>,
+    sender: Option<mpsc::Sender<TelemetryCommand>>,
     totals: RwLock<RunningTotals>,
     redactions_count: AtomicU64,
     dropped_events: AtomicU64,
@@ -112,7 +112,10 @@ struct TelemetrySinkInner {
 
 impl Drop for TelemetrySinkInner {
     fn drop(&mut self) {
-        let _ = self.sender.try_send(TelemetryCommand::Shutdown);
+        if let Some(tx) = self.sender.as_ref() {
+            let _ = tx.try_send(TelemetryCommand::Shutdown);
+        }
+        drop(self.sender.take());
         if let Ok(mut guard) = self.worker_handle.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
@@ -227,7 +230,7 @@ impl TelemetrySink {
 
         Ok(Self {
             inner: Arc::new(TelemetrySinkInner {
-                sender,
+                sender: Some(sender),
                 totals: RwLock::new(initial_totals),
                 redactions_count: AtomicU64::new(initial_redactions),
                 dropped_events: AtomicU64::new(0),
@@ -247,29 +250,37 @@ impl TelemetrySink {
         let savings = event.estimated_savings_usd;
         let redactions = event.redactions_count;
 
-        match self.inner.sender.try_send(TelemetryCommand::Event(event)) {
-            Ok(()) => {
-                if let Ok(mut totals) = self.inner.totals.write() {
-                    totals.total_requests += 1;
-                    totals.prompt_tokens += prompt;
-                    totals.completion_tokens += completion;
-                    totals.cached_tokens += cached;
-                    totals.estimated_cost_usd += cost;
-                    totals.estimated_savings_usd += savings;
-                }
-                if redactions > 0 {
-                    self.inner
-                        .redactions_count
-                        .fetch_add(redactions, Ordering::Relaxed);
+        let send_ok = if let Some(tx) = self.inner.sender.as_ref() {
+            match tx.try_send(TelemetryCommand::Event(event)) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_)) => {
+                    false
                 }
             }
-            Err(mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_)) => {
-                let dropped = self.inner.dropped_events.fetch_add(1, Ordering::Relaxed) + 1;
-                tracing::warn!(
-                    dropped_telemetry_events = dropped,
-                    "telemetry channel full or closed; dropping event to keep hot path non-blocking"
-                );
+        } else {
+            false
+        };
+
+        if send_ok {
+            if let Ok(mut totals) = self.inner.totals.write() {
+                totals.total_requests += 1;
+                totals.prompt_tokens += prompt;
+                totals.completion_tokens += completion;
+                totals.cached_tokens += cached;
+                totals.estimated_cost_usd += cost;
+                totals.estimated_savings_usd += savings;
             }
+            if redactions > 0 {
+                self.inner
+                    .redactions_count
+                    .fetch_add(redactions, Ordering::Relaxed);
+            }
+        } else {
+            let dropped = self.inner.dropped_events.fetch_add(1, Ordering::Relaxed) + 1;
+            tracing::warn!(
+                dropped_telemetry_events = dropped,
+                "telemetry channel full or closed; dropping event to keep hot path non-blocking"
+            );
         }
     }
 
@@ -312,8 +323,11 @@ impl TelemetrySink {
     /// Flushes all currently queued events to SQLite (used on graceful shutdown and tests).
     pub async fn flush(&self) -> Result<(), CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inner
-            .sender
+        let sender =
+            self.inner.sender.as_ref().ok_or_else(|| {
+                CoreError::Telemetry("telemetry writer channel closed".to_string())
+            })?;
+        sender
             .send(TelemetryCommand::Flush(tx))
             .await
             .map_err(|_| CoreError::Telemetry("telemetry writer channel closed".to_string()))?;
@@ -458,7 +472,7 @@ mod tests {
         let (sender, _held_receiver) = mpsc::channel(2);
         let sink = TelemetrySink {
             inner: Arc::new(TelemetrySinkInner {
-                sender,
+                sender: Some(sender),
                 totals: RwLock::new(RunningTotals::default()),
                 redactions_count: AtomicU64::new(0),
                 dropped_events: AtomicU64::new(0),
@@ -496,5 +510,60 @@ mod tests {
         let snap = sink.snapshot();
         assert_eq!(snap.total_requests, 2);
         assert_eq!(snap.dropped_telemetry_events, 3);
+    }
+
+    #[test]
+    fn dropping_full_capacity_telemetry_sink_drains_without_deadlock() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("telemetry_drop_drain.db");
+        let registry = Arc::new(TrackHealthRegistry::new(["nvidia_nim".to_string()]));
+        let capacity = 4;
+        let sink = TelemetrySink::open_with_capacity(&db_path, registry, capacity)
+            .expect("open telemetry sink with small capacity");
+
+        let sample_event = TelemetryEvent {
+            created_at_ms: 1_700_000_000_123,
+            workflow_run_id: Some("wf_drop_drain".to_string()),
+            workflow_scene: WorkflowScene::Ask,
+            project_classification: ProjectClassification::InternalL2,
+            track_id: "nvidia_nim".to_string(),
+            route_trust_level: RouteTrustLevel::Verified3rd,
+            active_tier: ActiveTier::FlagshipMinimal,
+            model: "deepseek-ai/deepseek-v3.2".to_string(),
+            status_code: 200,
+            prompt_tokens: 15,
+            completion_tokens: 7,
+            cached_tokens: 3,
+            reasoning_tokens: 0,
+            usage_estimated: false,
+            estimated_cost_usd: 0.000_01,
+            estimated_savings_usd: 0.0,
+            redactions_count: 1,
+            latency_ms: 20,
+            error_code: None,
+        };
+
+        for _ in 0..capacity {
+            sink.record_non_blocking(sample_event.clone());
+        }
+        let accepted = sink.snapshot().total_requests;
+        assert!(accepted >= 1);
+
+        // Drop on a separate thread with a hard timeout guard so a deadlock fails fast instead of hanging CI.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(sink);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("TelemetrySink::drop deadlocked when bounded channel was full");
+
+        let persisted = TelemetrySink::read_snapshot_from_db(&db_path).expect("read persisted db");
+        assert_eq!(persisted.total_requests, accepted);
+        assert_eq!(persisted.prompt_tokens, accepted * 15);
+        assert_eq!(persisted.completion_tokens, accepted * 7);
+        assert_eq!(persisted.cached_tokens, accepted * 3);
+        assert_eq!(persisted.redactions_count, accepted);
     }
 }

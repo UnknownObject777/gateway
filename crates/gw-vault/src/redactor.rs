@@ -197,12 +197,19 @@ fn adjust_split_for_utf8_and_marker(buf: &str, mut split_at: usize) -> usize {
     }
     // Never bisect an already-emitted REDACTION_MARKER across a chunk boundary.
     let marker_len = REDACTION_MARKER.len();
-    let search_start = split_at.saturating_sub(marker_len.saturating_sub(1));
-    if let Some(rel_idx) = buf[search_start..].find(REDACTION_MARKER) {
+    let mut search_start = split_at.saturating_sub(marker_len.saturating_sub(1));
+    while search_start > 0 && !buf.is_char_boundary(search_start) {
+        search_start -= 1;
+    }
+    for (rel_idx, _) in buf[search_start..].match_indices(REDACTION_MARKER) {
         let marker_start = search_start + rel_idx;
         let marker_end = marker_start + marker_len;
         if split_at > marker_start && split_at < marker_end {
             split_at = marker_start;
+            break;
+        }
+        if marker_start >= split_at {
+            break;
         }
     }
     split_at
