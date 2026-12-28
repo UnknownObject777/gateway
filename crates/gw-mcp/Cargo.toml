@@ -5,10 +5,22 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+axum.workspace = true
 gw-core.workspace = true
 gw-vault.workspace = true
+http.workspace = true
+reqwest.workspace = true
+rmcp.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

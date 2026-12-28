@@ -11,7 +11,7 @@
 ## 1. 模块边界与不变式（Invariants）
 
 1. **双传输统一核心（Single `ControlPlane` Seam）**：
-   - `ControlPlane` 持有共享配置、只读 `TrackHealthRegistry`、`TelemetrySink` 快照访问器、受限 `skills_dirs` 根目录列表以及共享 `Arc<SecretRedactor>`；HTTP `/mcp` 与 `gw mcp-stdio` 共享同一套 JSON-RPC 工具语义。
+   - `ControlPlane`（通过 `ControlPlane::new` 或 `ControlPlane::from_runtime(bind_addr, skills_dirs, track_health, telemetry, redactor)` 构造）持有共享配置、只读 `TrackHealthRegistry`、`TelemetrySink` 快照访问器、受限 `skills_dirs` 根目录列表以及共享 `Arc<SecretRedactor>`；通过 `mcp_router(&ControlPlane) -> axum::Router` 挂载 `/mcp`，与 `run_mcp_stdio(url, stdin, stdout, client)` 共享同一套 JSON-RPC 工具语义。
 2. **全量脱敏与路径禁闭**：
    - 所有 MCP 工具返回文本、结构化 JSON 与错误字符串在序列化出站前**必须**经过 `SecretRedactor::redact` 擦除为 `[GATEWAY_REDACTED_SECRET]`；
    - `skills_read` 必须执行严格规范化路径校验，阻断一切目录穿越（`..`、符号链接逃逸、绝对路径越界）。
@@ -40,9 +40,10 @@
 3. **SSE `data:` 到 NDJSON 解包（Unwrapping）**：
    - 若服务端返回 `Content-Type: application/json`，将 JSON 主体压缩为单行 NDJSON 写入 `stdout`；
    - 若服务端返回 `Content-Type: text/event-stream`，按 WHATWG SSE 规范解析事件块，将每条完整事件内连续的 `data:` 负载拼接后作为单行 JSON-RPC 帧写入 `stdout`（忽略注释心跳与空块），并立即刷新 `stdout`。
-4. **不可达与传输失败行为（Fail-Loud JSON-RPC Error）**：
+4. **会话清理与不可达传输失败行为（Fail-Loud JSON-RPC Error）**：
+   - `stdin` 正常到达 EOF 且已建立 `Mcp-Session-Id` 时，尽最大努力向 `--url` 发送 `DELETE`（携带 `Mcp-Session-Id`）释放服务端会话；
    - 当目标 `/mcp` 端口未启动、连接被拒绝、超时或返回非预期 HTTP 传输错误时：
-     - 若原请求带有 JSON-RPC `id`，向 `stdout` 输出合法的单行 JSON-RPC 2.0 错误对象（`{"jsonrpc":"2.0","id":<req_id>,"error":{"code":-32000,"message":"<redacted_transport_error>"}}`）；
+     - 向 `stdout` 输出合法的单行 JSON-RPC 2.0 错误对象（`{"jsonrpc":"2.0","id":<req_id_or_null>,"error":{"code":-32000,"message":"<transport_error>"}}`）；
      - 同步向 `stderr` 记录精简诊断并以**非零退出码**退出进程，避免客户端静默挂死。
 
 ---
@@ -144,10 +145,20 @@
     "additionalProperties": false
   }
   ```
-- **路径穿越与越界护栏（Path-Traversal Guard）**：
-  1. 拒绝包含 `..`、`/`、`\`、`\0`、盘符（`:`）或空字符串的 `name`（或仅接受严格单段安全名称 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`）；
+- **Output Payload**:
+  ```json
+  {
+    "name": "tdd",
+    "relative_path": "tdd/SKILL.md",
+    "content": "---\nname: tdd\n---\n...",
+    "truncated": false
+  }
+  ```
+- **路径穿越、容量上限与越界护栏（Path-Traversal & Bounded Read Guard）**：
+  1. 拒绝包含 `..`、`/`、`\`、`\0`、盘符（`:`）或空字符串的 `name`（仅接受严格单段安全名称 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`）；
   2. 对每个已配置的 `skills_dir` 执行 `std::fs::canonicalize` 得到规范根目录 `canon_root`，拼接 `<name>/SKILL.md` 后执行 `std::fs::canonicalize` 得到 `canon_file`，**强制校验 `canon_file.starts_with(&canon_root)`**，彻底拦截符号链接越界读取；
-  3. 非法名称、越界路径或不存在的技能统一返回明确 MCP 工具错误（错误消息亦经 `SecretRedactor` 擦除）。
+  3. 强制执行 `MAX_SKILL_BYTES`（`256 KiB` / `262144` 字节）有界读取上限，超出时在有效 UTF-8 边界安全截断并置 `truncated: true`；
+  4. 非法名称、越界路径或不存在的技能统一返回带 `isError: true` 与结构化 `{ "error": ..., "kind": ... }` 的 MCP 工具错误（所有返回正文与错误消息均经 `SecretRedactor` 擦除）。
 
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
