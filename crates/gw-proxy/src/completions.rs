@@ -61,19 +61,19 @@ async fn handle_chat_completions(
     let mut last_failover_err: Option<ApiError> = None;
 
     for track in available_tracks {
-        match execute_track_attempt(
+        let ctx = AttemptContext {
             state,
             track,
-            &inbound,
-            &inbound_model,
-            alias_match,
-            &body_map,
-            stream,
-            prompt_chars,
+            inbound: &inbound,
+            inbound_model: &inbound_model,
+            gw_headers: build_gateway_response_headers(
+                inbound.harness_policy(),
+                track.tier,
+                track.trust_level,
+            ),
             started_at,
-        )
-        .await
-        {
+        };
+        match execute_track_attempt(&ctx, alias_match, &body_map, stream, prompt_chars).await {
             TrackAttempt::Response(resp) => return Ok(resp),
             TrackAttempt::Fatal(api_err) => return Err(api_err),
             TrackAttempt::SkipUnconfigured => {}
@@ -198,6 +198,15 @@ fn select_eligible_tracks<'a>(
     Ok(available_tracks)
 }
 
+struct AttemptContext<'a> {
+    state: &'a ProxyState,
+    track: &'a TrackConfig,
+    inbound: &'a InboundWorkflowHeaders,
+    inbound_model: &'a str,
+    gw_headers: HeaderMap,
+    started_at: Instant,
+}
+
 enum TrackAttempt {
     Response(Response),
     Fatal(ApiError),
@@ -205,61 +214,54 @@ enum TrackAttempt {
     Failover(ApiError),
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn execute_track_attempt(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
+    ctx: &AttemptContext<'_>,
     alias_match: Option<&gw_core::ModelAliasConfig>,
     body_map: &Map<String, Value>,
     stream: bool,
     prompt_chars: usize,
-    started_at: Instant,
 ) -> TrackAttempt {
-    let Ok(api_key) = state.broker.resolve(&track.api_key_ref) else {
+    let Ok(api_key) = ctx.state.broker.resolve(&ctx.track.api_key_ref) else {
         tracing::warn!(
-            track_id = %track.id,
-            api_key_ref = %track.api_key_ref,
+            track_id = %ctx.track.id,
+            api_key_ref = %ctx.track.api_key_ref,
             "credential resolution failed for compute track; marking unconfigured"
         );
-        state.health_registry.set_configured(&track.id, false);
+        ctx.state
+            .health_registry
+            .set_configured(&ctx.track.id, false);
         return TrackAttempt::SkipUnconfigured;
     };
 
-    let upstream_model = resolve_upstream_model(inbound_model, alias_match, track);
-    let resolved_pricing = state.pricing_catalog.resolve(
-        inbound_model,
-        Some(&track.provider),
-        &state.config.model_aliases,
-        &state.config.models,
+    let upstream_model = resolve_upstream_model(ctx.inbound_model, alias_match, ctx.track);
+    let resolved_pricing = ctx.state.pricing_catalog.resolve(
+        ctx.inbound_model,
+        Some(&ctx.track.provider),
+        &ctx.state.config.model_aliases,
+        &ctx.state.config.models,
     );
-    let baseline_pricing = resolve_baseline_pricing(state, track, inbound_model);
+    let baseline_pricing = resolve_baseline_pricing(ctx.state, ctx.track, ctx.inbound_model);
 
     let mut normalized = normalize_upstream_payload(
         body_map,
-        &track.provider,
+        &ctx.track.provider,
         &upstream_model,
         stream,
-        track.stream_options_mode,
+        ctx.track.stream_options_mode,
         resolved_pricing.supports_logprobs,
     );
 
-    let upstream_url = format!("{}/chat/completions", track.base_url.trim_end_matches('/'));
-    let gw_headers =
-        build_gateway_response_headers(inbound.harness_policy(), track.tier, track.trust_level);
+    let upstream_url = format!(
+        "{}/chat/completions",
+        ctx.track.base_url.trim_end_matches('/')
+    );
 
     let upstream_resp = match send_with_stream_options_retry(
-        state,
-        track,
-        inbound,
-        inbound_model,
+        ctx,
         &upstream_url,
         &api_key,
         &mut normalized.payload,
         stream && normalized.can_strip_retry_stream_options,
-        &gw_headers,
-        started_at,
     )
     .await
     {
@@ -271,30 +273,20 @@ async fn execute_track_attempt(
     if status.is_success() {
         if stream {
             return build_sse_response(
-                state,
-                track,
-                inbound,
-                inbound_model,
+                ctx,
                 prompt_chars,
                 resolved_pricing,
                 baseline_pricing,
-                &gw_headers,
                 upstream_resp,
-                started_at,
             );
         }
 
         return match handle_non_streaming_success(
-            state,
-            track,
-            inbound,
-            inbound_model,
+            ctx,
             prompt_chars,
             &resolved_pricing,
             baseline_pricing.as_ref(),
-            gw_headers,
             upstream_resp,
-            started_at,
         )
         .await
         {
@@ -303,34 +295,18 @@ async fn execute_track_attempt(
         };
     }
 
-    classify_upstream_error(
-        state,
-        track,
-        inbound,
-        inbound_model,
-        status,
-        upstream_resp,
-        gw_headers,
-        started_at,
-    )
-    .await
+    classify_upstream_error(ctx, status, upstream_resp).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn send_with_stream_options_retry(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
+    ctx: &AttemptContext<'_>,
     upstream_url: &str,
     api_key: &str,
     payload: &mut Map<String, Value>,
     allow_strip_retry: bool,
-    gw_headers: &HeaderMap,
-    started_at: Instant,
 ) -> Result<reqwest::Response, TrackAttempt> {
     let mut response_res =
-        send_upstream_request(&state.http_client, upstream_url, api_key, payload).await;
+        send_upstream_request(&ctx.state.http_client, upstream_url, api_key, payload).await;
 
     if allow_strip_retry {
         if let Ok(resp) = response_res {
@@ -339,19 +315,16 @@ async fn send_with_stream_options_retry(
                 let err_text = resp.text().await.unwrap_or_default();
                 if is_stream_options_rejection(status, &err_text) {
                     payload.remove("stream_options");
-                    response_res =
-                        send_upstream_request(&state.http_client, upstream_url, api_key, payload)
-                            .await;
+                    response_res = send_upstream_request(
+                        &ctx.state.http_client,
+                        upstream_url,
+                        api_key,
+                        payload,
+                    )
+                    .await;
                 } else {
                     return Err(TrackAttempt::Response(build_scrubbed_upstream_error(
-                        state,
-                        track,
-                        inbound,
-                        inbound_model,
-                        status,
-                        &err_text,
-                        gw_headers.clone(),
-                        started_at,
+                        ctx, status, &err_text,
                     )));
                 }
             } else {
@@ -361,46 +334,46 @@ async fn send_with_stream_options_retry(
     }
 
     response_res.map_err(|err| {
-        let msg = format!("upstream transport error on track `{}`: {err}", track.id);
-        tracing::warn!(track_id = %track.id, error = %state.redactor.redact(&msg));
-        state.health_registry.record_failure(&track.id, None);
+        let msg = format!(
+            "upstream transport error on track `{}`: {err}",
+            ctx.track.id
+        );
+        tracing::warn!(track_id = %ctx.track.id, error = %ctx.state.redactor.redact(&msg));
+        ctx.state
+            .health_registry
+            .record_failure(&ctx.track.id, None);
         TrackAttempt::Failover(
-            ApiError::bad_gateway("upstream_transport_error", msg).with_headers(gw_headers.clone()),
+            ApiError::bad_gateway("upstream_transport_error", msg)
+                .with_headers(ctx.gw_headers.clone()),
         )
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_sse_response(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
+    ctx: &AttemptContext<'_>,
     prompt_chars: usize,
     resolved_pricing: ResolvedModelPricing,
     baseline_pricing: Option<ResolvedModelPricing>,
-    gw_headers: &HeaderMap,
     upstream_resp: reqwest::Response,
-    started_at: Instant,
 ) -> TrackAttempt {
     let sse_stream = spawn_sse_normalizer(
         upstream_resp,
         SseProxyContext {
-            track_id: track.id.clone(),
-            model_label: inbound_model.to_string(),
-            active_tier: track.tier,
-            route_trust_level: track.trust_level,
-            workflow_run_id: inbound.workflow_run_id.clone(),
-            workflow_scene: inbound.workflow_scene,
-            project_classification: inbound.project_classification,
+            track_id: ctx.track.id.clone(),
+            model_label: ctx.inbound_model.to_string(),
+            active_tier: ctx.track.tier,
+            route_trust_level: ctx.track.trust_level,
+            workflow_run_id: ctx.inbound.workflow_run_id.clone(),
+            workflow_scene: ctx.inbound.workflow_scene,
+            project_classification: ctx.inbound.project_classification,
             prompt_chars,
             resolved_pricing,
             baseline_pricing,
-            redactor: Arc::clone(&state.redactor),
-            health_registry: Arc::clone(&state.health_registry),
-            telemetry: state.telemetry.clone(),
-            outbound_hooks: state.outbound_hooks.clone(),
-            started_at,
+            redactor: Arc::clone(&ctx.state.redactor),
+            health_registry: Arc::clone(&ctx.state.health_registry),
+            telemetry: ctx.state.telemetry.clone(),
+            outbound_hooks: ctx.state.outbound_hooks.clone(),
+            started_at: ctx.started_at,
         },
     );
 
@@ -411,7 +384,7 @@ fn build_sse_response(
         .body(Body::from_stream(sse_stream))
     {
         Ok(mut resp) => {
-            for (name, val) in gw_headers {
+            for (name, val) in &ctx.gw_headers {
                 resp.headers_mut().insert(name, val.clone());
             }
             TrackAttempt::Response(resp)
@@ -420,22 +393,16 @@ fn build_sse_response(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn classify_upstream_error(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
+    ctx: &AttemptContext<'_>,
     status: StatusCode,
     upstream_resp: reqwest::Response,
-    gw_headers: HeaderMap,
-    started_at: Instant,
 ) -> TrackAttempt {
     let err_body = upstream_resp.text().await.unwrap_or_default();
     if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-        state
+        ctx.state
             .health_registry
-            .record_failure(&track.id, Some(status.as_u16()));
+            .record_failure(&ctx.track.id, Some(status.as_u16()));
         return TrackAttempt::Failover(ApiError {
             status,
             code: if status == StatusCode::TOO_MANY_REQUESTS {
@@ -447,26 +414,17 @@ async fn classify_upstream_error(
             message: if err_body.trim().is_empty() {
                 format!(
                     "upstream track `{}` returned HTTP {}",
-                    track.id,
+                    ctx.track.id,
                     status.as_u16()
                 )
             } else {
                 err_body
             },
-            headers: gw_headers,
+            headers: ctx.gw_headers.clone(),
         });
     }
 
-    TrackAttempt::Response(build_scrubbed_upstream_error(
-        state,
-        track,
-        inbound,
-        inbound_model,
-        status,
-        &err_body,
-        gw_headers,
-        started_at,
-    ))
+    TrackAttempt::Response(build_scrubbed_upstream_error(ctx, status, &err_body))
 }
 
 async fn send_upstream_request(
@@ -483,21 +441,17 @@ async fn send_upstream_request(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_non_streaming_success(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
+    ctx: &AttemptContext<'_>,
     prompt_chars: usize,
     resolved_pricing: &ResolvedModelPricing,
     baseline_pricing: Option<&ResolvedModelPricing>,
-    gw_headers: HeaderMap,
     upstream_resp: reqwest::Response,
-    started_at: Instant,
 ) -> Result<Response, ApiError> {
     let raw_bytes = upstream_resp.bytes().await.map_err(|err| {
-        state.health_registry.record_failure(&track.id, Some(502));
+        ctx.state
+            .health_registry
+            .record_failure(&ctx.track.id, Some(502));
         ApiError::bad_gateway(
             "upstream_read_error",
             format!("failed reading upstream response: {err}"),
@@ -510,10 +464,10 @@ async fn handle_non_streaming_success(
             let (norm_val, usage) = normalize_non_streaming_response(parsed, prompt_chars);
             let serialized = serde_json::to_string(&norm_val)
                 .map_err(|err| ApiError::internal(err.to_string()))?;
-            let (scrubbed, count) = state.redactor.redact_and_count(&serialized);
+            let (scrubbed, count) = ctx.state.redactor.redact_and_count(&serialized);
             (scrubbed, usage, count)
         } else {
-            let (scrubbed, count) = state.redactor.redact_and_count(&raw_text);
+            let (scrubbed, count) = ctx.state.redactor.redact_and_count(&raw_text);
             let usage = UsageIr {
                 prompt_tokens: crate::nim::estimate_tokens_from_chars(prompt_chars),
                 completion_tokens: 0,
@@ -524,20 +478,20 @@ async fn handle_non_streaming_success(
             (scrubbed, usage, count)
         };
 
-    state.health_registry.record_success(&track.id);
+    ctx.state.health_registry.record_success(&ctx.track.id);
 
     let cost = calculate_cost_and_savings(resolved_pricing, &usage, baseline_pricing);
-    if let Some(ref sink) = state.telemetry {
-        let latency_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Some(ref sink) = ctx.state.telemetry {
+        let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         sink.record_non_blocking(TelemetryEvent {
             created_at_ms: unix_epoch_ms_i64(),
-            workflow_run_id: inbound.workflow_run_id.clone(),
-            workflow_scene: inbound.workflow_scene,
-            project_classification: inbound.project_classification,
-            track_id: track.id.clone(),
-            route_trust_level: track.trust_level,
-            active_tier: track.tier,
-            model: inbound_model.to_string(),
+            workflow_run_id: ctx.inbound.workflow_run_id.clone(),
+            workflow_scene: ctx.inbound.workflow_scene,
+            project_classification: ctx.inbound.project_classification,
+            track_id: ctx.track.id.clone(),
+            route_trust_level: ctx.track.trust_level,
+            active_tier: ctx.track.tier,
+            model: ctx.inbound_model.to_string(),
             status_code: 200,
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
@@ -560,35 +514,29 @@ async fn handle_non_streaming_success(
         )
         .body(Body::from(normalized_text))
         .map_err(|err| ApiError::internal(err.to_string()))?;
-    for (name, val) in &gw_headers {
+    for (name, val) in &ctx.gw_headers {
         response.headers_mut().insert(name, val.clone());
     }
     Ok(response)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_scrubbed_upstream_error(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
+    ctx: &AttemptContext<'_>,
     status: StatusCode,
     err_body: &str,
-    gw_headers: HeaderMap,
-    started_at: Instant,
 ) -> Response {
-    let (scrubbed_body, redactions) = state.redactor.redact_and_count(err_body);
-    if let Some(ref sink) = state.telemetry {
-        let latency_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (scrubbed_body, redactions) = ctx.state.redactor.redact_and_count(err_body);
+    if let Some(ref sink) = ctx.state.telemetry {
+        let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         sink.record_non_blocking(TelemetryEvent {
             created_at_ms: unix_epoch_ms_i64(),
-            workflow_run_id: inbound.workflow_run_id.clone(),
-            workflow_scene: inbound.workflow_scene,
-            project_classification: inbound.project_classification,
-            track_id: track.id.clone(),
-            route_trust_level: track.trust_level,
-            active_tier: track.tier,
-            model: inbound_model.to_string(),
+            workflow_run_id: ctx.inbound.workflow_run_id.clone(),
+            workflow_scene: ctx.inbound.workflow_scene,
+            project_classification: ctx.inbound.project_classification,
+            track_id: ctx.track.id.clone(),
+            route_trust_level: ctx.track.trust_level,
+            active_tier: ctx.track.tier,
+            model: ctx.inbound_model.to_string(),
             status_code: status.as_u16(),
             prompt_tokens: 0,
             completion_tokens: 0,
@@ -605,7 +553,7 @@ fn build_scrubbed_upstream_error(
 
     if let Ok(parsed) = serde_json::from_str::<Value>(&scrubbed_body) {
         let mut resp = (status, axum::Json(parsed)).into_response();
-        for (name, val) in &gw_headers {
+        for (name, val) in &ctx.gw_headers {
             resp.headers_mut().insert(name, val.clone());
         }
         return resp;
@@ -620,9 +568,9 @@ fn build_scrubbed_upstream_error(
         } else {
             scrubbed_body
         },
-        headers: gw_headers,
+        headers: ctx.gw_headers.clone(),
     }
-    .into_scrubbed_response(&state.redactor, None)
+    .into_scrubbed_response(&ctx.state.redactor, None)
 }
 
 fn record_failed_telemetry(

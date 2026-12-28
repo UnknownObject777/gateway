@@ -998,3 +998,277 @@ async fn upstream_4xx_5xx_error_body_scrubs_secrets_and_422_stream_options_retri
         TrackCircuitState::Healthy
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn streaming_same_index_tool_call_id_rotation_flushes_tail_and_scrubs_secrets() {
+    let nim = MockServer::start().await;
+    // >= 20-char active secret so StreamingRedactor maintains a >= 19-byte holdback tail.
+    let secret = "dummy-rotation-secret-token-20chars";
+
+    let sse = [
+        format!(
+            "data: {}\n\n",
+            json!({
+                "id": "r1",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_1",
+                            "type": "function",
+                            "function": { "name": "first_tool", "arguments": "{\"a\":1}" }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({
+                "id": "r1",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_2",
+                            "type": "function",
+                            "function": { "name": "second_tool", "arguments": "{\"tok\":\"" }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({
+                "id": "r1",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "function": { "arguments": format!("{secret}\"}}") }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({
+                "id": "r1",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_3",
+                            "type": "function",
+                            "function": { "name": "third_tool", "arguments": "{\"b\":2}" }
+                        }]
+                    },
+                    "finish_reason": "stop"
+                }]
+            })
+        ),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&nim)
+        .await;
+
+    let (state, _, _, telemetry) = make_test_runtime(
+        vec![nim_track(
+            "nvidia_nim",
+            format!("{}/v1", nim.uri()),
+            1,
+            StreamOptionsMode::Never,
+        )],
+        BTreeMap::new(),
+        vec![("nvidia_nim", secret)],
+    );
+    let addr = spawn_proxy(state).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "deepseek-ai/deepseek-v3.2",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "Run tools" }]
+        }))
+        .send()
+        .await
+        .expect("send");
+
+    assert_eq!(resp.status(), 200);
+    let raw = resp.text().await.expect("raw sse");
+    assert!(!raw.contains(secret), "secret leaked in SSE stream: {raw}");
+
+    let frames = parse_sse_frames(&raw);
+    assert_eq!(frames.last().map(String::as_str), Some("[DONE]"));
+
+    let mut active_id: Option<String> = None;
+    let mut names_by_id: BTreeMap<String, String> = BTreeMap::new();
+    let mut args_by_id: BTreeMap<String, String> = BTreeMap::new();
+    let mut first_seen_frame: BTreeMap<String, usize> = BTreeMap::new();
+    let mut call_1_args_frame: Option<usize> = None;
+
+    for (frame_idx, f) in frames.iter().enumerate() {
+        if f == "[DONE]" {
+            continue;
+        }
+        let val: Value = serde_json::from_str(f).expect("valid json frame");
+        if let Some(tcs) = val["choices"][0]["delta"]["tool_calls"].as_array() {
+            for tc in tcs {
+                assert_eq!(tc["index"].as_u64(), Some(0));
+                if let Some(new_id) = tc["id"].as_str() {
+                    active_id = Some(new_id.to_string());
+                    first_seen_frame
+                        .entry(new_id.to_string())
+                        .or_insert(frame_idx);
+                }
+                let id = active_id.clone().expect("active tool call id");
+                if let Some(name) = tc["function"]["name"].as_str() {
+                    names_by_id.entry(id.clone()).or_default().push_str(name);
+                }
+                if let Some(args) = tc["function"]["arguments"].as_str() {
+                    if id == "call_1" {
+                        call_1_args_frame = Some(frame_idx);
+                    }
+                    args_by_id.entry(id).or_default().push_str(args);
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        names_by_id.get("call_1").map(String::as_str),
+        Some("first_tool")
+    );
+    assert_eq!(
+        args_by_id.get("call_1").map(String::as_str),
+        Some("{\"a\":1}"),
+        "short tail arguments of rotated-out call_1 must be preserved 100%"
+    );
+    assert!(
+        call_1_args_frame.expect("call_1 args frame") < first_seen_frame["call_2"],
+        "pre-rotation flush for call_1 must arrive before rotated call_2 frame"
+    );
+    assert_eq!(
+        names_by_id.get("call_2").map(String::as_str),
+        Some("second_tool")
+    );
+    assert_eq!(
+        args_by_id.get("call_2").map(String::as_str),
+        Some(format!("{{\"tok\":\"{REDACTION_MARKER}\"}}").as_str())
+    );
+    assert_eq!(
+        names_by_id.get("call_3").map(String::as_str),
+        Some("third_tool")
+    );
+    assert_eq!(
+        args_by_id.get("call_3").map(String::as_str),
+        Some("{\"b\":2}")
+    );
+
+    telemetry.flush().await.expect("flush");
+    let snap = telemetry.snapshot();
+    assert!(snap.redactions_count >= 1);
+    assert!(snap.completion_tokens >= 1);
+}
+
+#[tokio::test]
+async fn streaming_ignores_null_error_field_on_normal_sse_chunks() {
+    let nim = MockServer::start().await;
+    let secret = "dummy-nim-secret-token-6001";
+
+    let sse = concat!(
+        "data: {\"id\":\"n1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"},\"finish_reason\":null}],\"error\":null}\n\n",
+        "data: {\"id\":\"n1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":\"stop\"}],\"error\":null}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&nim)
+        .await;
+
+    let (state, _, health, telemetry) = make_test_runtime(
+        vec![nim_track(
+            "nvidia_nim",
+            format!("{}/v1", nim.uri()),
+            1,
+            StreamOptionsMode::Never,
+        )],
+        BTreeMap::new(),
+        vec![("nvidia_nim", secret)],
+    );
+    let addr = spawn_proxy(state).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "deepseek-ai/deepseek-v3.2",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .expect("send");
+
+    assert_eq!(resp.status(), 200);
+    let raw = resp.text().await.expect("raw sse");
+    assert!(!raw.contains("upstream_stream_error"));
+
+    let frames = parse_sse_frames(&raw);
+    assert_eq!(frames.last().map(String::as_str), Some("[DONE]"));
+
+    let mut content = String::new();
+    let mut final_finish = None;
+    for f in &frames {
+        if f == "[DONE]" {
+            continue;
+        }
+        let val: Value = serde_json::from_str(f).expect("valid json frame");
+        assert!(
+            val.get("error").is_none_or(Value::is_null),
+            "unexpected non-null error in frame: {val}"
+        );
+        if let Some(c) = val["choices"][0]["delta"]["content"].as_str() {
+            content.push_str(c);
+        }
+        if let Some(fr) = val["choices"][0]["finish_reason"].as_str() {
+            final_finish = Some(fr.to_string());
+        }
+    }
+
+    assert_eq!(content, "Hello world!");
+    assert_eq!(final_finish.as_deref(), Some("stop"));
+    let track_health = health.get("nvidia_nim").expect("health");
+    assert_eq!(track_health.state, TrackCircuitState::Healthy);
+    assert_eq!(track_health.consecutive_failures, 0);
+
+    telemetry.flush().await.expect("flush");
+    let snap = telemetry.snapshot();
+    assert_eq!(snap.total_requests, 1);
+    assert!(snap.completion_tokens >= 1);
+}

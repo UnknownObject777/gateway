@@ -542,7 +542,7 @@ impl StreamRunner {
             return self.send_sse_data(&scrubbed).await;
         };
 
-        if let Some(err_obj) = frame.get("error") {
+        if let Some(err_obj) = frame.get("error").filter(|v| !v.is_null()) {
             let msg = err_obj
                 .get("message")
                 .and_then(Value::as_str)
@@ -628,7 +628,7 @@ impl StreamRunner {
                 .or_insert_with(|| ChoiceStreamState::new(&redactor));
 
             if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
-                normalize_choice_delta(
+                let pre_rotation_deltas = normalize_choice_delta(
                     &self.ctx,
                     &mut self.completion_chars,
                     &mut self.redactions_count,
@@ -636,74 +636,90 @@ impl StreamRunner {
                     state,
                     delta_obj,
                 );
+                for flush_delta in pre_rotation_deltas {
+                    pre_finish_chunks.push(build_flush_chunk(
+                        self.last_template.as_ref(),
+                        &self.ctx.model_label,
+                        choice_index,
+                        flush_delta,
+                    ));
+                }
             }
 
-            let raw_finish = choice_obj
+            if let Some(raw_fr) = choice_obj
                 .get("finish_reason")
                 .and_then(Value::as_str)
-                .map(str::to_string);
-            if let Some(raw_fr) = raw_finish {
-                match normalize_finish_reason(&raw_fr) {
-                    FinishReasonOutcome::Abort => {
-                        if let Some(delta_obj) =
-                            choice_obj.get_mut("delta").and_then(Value::as_object_mut)
-                        {
-                            if !delta_obj.is_empty() {
-                                let extracted = std::mem::take(delta_obj);
-                                pre_finish_chunks.push(build_flush_chunk(
-                                    self.last_template.as_ref(),
-                                    &self.ctx.model_label,
-                                    choice_index,
-                                    extracted,
-                                ));
-                            }
-                        }
-                        abort_error = Some(format!(
-                            "upstream stream aborted with finish_reason={raw_fr}"
-                        ));
-                        break;
-                    }
-                    FinishReasonOutcome::Normalized(mut norm_fr) => {
-                        if state.saw_tool_calls && norm_fr == "stop" {
-                            norm_fr = "tool_calls";
-                        }
-                        if let Some(delta_obj) =
-                            choice_obj.get_mut("delta").and_then(Value::as_object_mut)
-                        {
-                            if !delta_obj.is_empty() {
-                                let extracted = std::mem::take(delta_obj);
-                                pre_finish_chunks.push(build_flush_chunk(
-                                    self.last_template.as_ref(),
-                                    &self.ctx.model_label,
-                                    choice_index,
-                                    extracted,
-                                ));
-                            }
-                        }
-                        if let Some(flush_delta) = flush_choice_buffers(
-                            state,
-                            &redactor,
-                            &mut self.redactions_count,
-                            &mut self.completion_chars,
-                        ) {
-                            pre_finish_chunks.push(build_flush_chunk(
-                                self.last_template.as_ref(),
-                                &self.ctx.model_label,
-                                choice_index,
-                                flush_delta,
-                            ));
-                        }
-                        state.saw_finish = true;
-                        choice_obj.insert(
-                            "finish_reason".to_string(),
-                            Value::String(norm_fr.to_string()),
-                        );
-                    }
+                .map(str::to_string)
+            {
+                if let Some(err) = self.apply_choice_finish_reason(
+                    choice_index,
+                    choice_obj,
+                    &raw_fr,
+                    &mut pre_finish_chunks,
+                ) {
+                    abort_error = Some(err);
+                    break;
                 }
             }
         }
 
         (pre_finish_chunks, abort_error)
+    }
+
+    fn apply_choice_finish_reason(
+        &mut self,
+        choice_index: usize,
+        choice_obj: &mut Map<String, Value>,
+        raw_fr: &str,
+        pre_finish_chunks: &mut Vec<Value>,
+    ) -> Option<String> {
+        let redactor = Arc::clone(&self.ctx.redactor);
+        let state = self
+            .choices
+            .entry(choice_index)
+            .or_insert_with(|| ChoiceStreamState::new(&redactor));
+
+        if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
+            if !delta_obj.is_empty() {
+                let extracted = std::mem::take(delta_obj);
+                pre_finish_chunks.push(build_flush_chunk(
+                    self.last_template.as_ref(),
+                    &self.ctx.model_label,
+                    choice_index,
+                    extracted,
+                ));
+            }
+        }
+
+        match normalize_finish_reason(raw_fr) {
+            FinishReasonOutcome::Abort => Some(format!(
+                "upstream stream aborted with finish_reason={raw_fr}"
+            )),
+            FinishReasonOutcome::Normalized(mut norm_fr) => {
+                if state.saw_tool_calls && norm_fr == "stop" {
+                    norm_fr = "tool_calls";
+                }
+                if let Some(flush_delta) = flush_choice_buffers(
+                    state,
+                    &redactor,
+                    &mut self.redactions_count,
+                    &mut self.completion_chars,
+                ) {
+                    pre_finish_chunks.push(build_flush_chunk(
+                        self.last_template.as_ref(),
+                        &self.ctx.model_label,
+                        choice_index,
+                        flush_delta,
+                    ));
+                }
+                state.saw_finish = true;
+                choice_obj.insert(
+                    "finish_reason".to_string(),
+                    Value::String(norm_fr.to_string()),
+                );
+                None
+            }
+        }
     }
 
     async fn flush_all_choices(&mut self) -> bool {
@@ -851,7 +867,7 @@ fn normalize_choice_delta(
     choice_index: usize,
     state: &mut ChoiceStreamState,
     delta: &mut Map<String, Value>,
-) {
+) -> Vec<Map<String, Value>> {
     // 1. Unify delta.reasoning -> delta.reasoning_content
     let explicit_rc = delta
         .get("reasoning_content")
@@ -940,6 +956,7 @@ fn normalize_choice_delta(
     }
 
     // 4. Incremental delta.tool_calls repair
+    let mut pre_rotation_deltas = Vec::new();
     if let Some(Value::Array(tool_calls)) = delta.get_mut("tool_calls") {
         normalize_delta_tool_calls(
             ctx,
@@ -948,8 +965,10 @@ fn normalize_choice_delta(
             choice_index,
             state,
             tool_calls,
+            &mut pre_rotation_deltas,
         );
     }
+    pre_rotation_deltas
 }
 
 fn normalize_delta_tool_calls(
@@ -959,6 +978,7 @@ fn normalize_delta_tool_calls(
     choice_index: usize,
     state: &mut ChoiceStreamState,
     tool_calls: &mut [Value],
+    pre_rotation_deltas: &mut Vec<Map<String, Value>>,
 ) {
     for tc in tool_calls.iter_mut() {
         if let Some(tc_obj) = tc.as_object_mut() {
@@ -969,6 +989,7 @@ fn normalize_delta_tool_calls(
                 choice_index,
                 state,
                 tc_obj,
+                pre_rotation_deltas,
             );
         }
     }
@@ -981,6 +1002,7 @@ fn normalize_single_tool_call(
     choice_index: usize,
     state: &mut ChoiceStreamState,
     tc_obj: &mut Map<String, Value>,
+    pre_rotation_deltas: &mut Vec<Map<String, Value>>,
 ) {
     let redactor = Arc::clone(&ctx.redactor);
     state.saw_tool_calls = true;
@@ -1027,8 +1049,33 @@ fn normalize_single_tool_call(
                 let (tail_args, total) =
                     std::mem::replace(&mut slot.args_scrubber, redactor.new_stream_scrubber())
                         .finish();
-                let _ = tail_args;
                 *redactions_count = redactions_count.saturating_add(total.saturating_sub(before));
+                if !tail_args.is_empty() {
+                    *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
+                    run_outbound_hooks(
+                        ctx,
+                        StreamChunkIr::ToolCallDelta(ToolCallDeltaIr {
+                            choice_index,
+                            tool_index: resolved_index,
+                            id: Some(prev_id.clone()),
+                            call_type: None,
+                            name: None,
+                            arguments_fragment: Some(tail_args.clone()),
+                        }),
+                    );
+                    let mut flush_delta = Map::new();
+                    flush_delta.insert(
+                        "tool_calls".to_string(),
+                        json!([{
+                            "index": resolved_index,
+                            "id": prev_id,
+                            "function": {
+                                "arguments": tail_args,
+                            }
+                        }]),
+                    );
+                    pre_rotation_deltas.push(flush_delta);
+                }
                 slot.first_name = None;
                 slot.saw_distinct_name = false;
             }
