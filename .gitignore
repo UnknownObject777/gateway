@@ -1,0 +1,39 @@
+# Rust / Go build artifacts
+/target/
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Node / TypeScript companion plugins
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local runtime state & databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+/data/
+/logs/
+*.log
+
+# Secrets & local configs (keep *.example.yaml tracked)
+.env
+.env.*
+!.env.example
+configs/gateway.yaml
+configs/*.local.yaml
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
