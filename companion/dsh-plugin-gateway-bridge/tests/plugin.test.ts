@@ -851,3 +851,77 @@ test('tools/pre-execute enforces shell-aware quoting, unclosed-quote fail-closed
 
   await harness.dispose();
 });
+
+test("tools/pre-execute blocks bash ANSI-C $'...', background &, and quoted/escaped subcommands & flags", async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    "echo $'a\\'' ; rm -rf . #'",
+    'git status & rm -rf .',
+    'bash "-c" "rm -rf ."',
+    'python3 "-c" "import os; os.remove(\'x\')"',
+    'node "-e" "process.exit(0)"',
+    'bun install',
+    'git "commit" -m "x"',
+    'git c\\ommit -m "x"',
+    'git -c core.editor=evil status',
+    'git --exec-path=/tmp status',
+    'npm "install"',
+    'cargo "add" foo',
+    'sed "-i" "s/a/b/" file.txt',
+    'find . "-delete"',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    "echo $'hello\\nworld'",
+    'git status 2>&1',
+    'git status >&2',
+    'git status 1>&2',
+    'python3 --version',
+    'bash --version',
+    "sed -n '1,10p' src/index.ts",
+    "find src -name '*.ts'",
+    'git log --oneline -n 5',
+    'git log --grep="foo"',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'powershell "-Command" "Remove-Item a.txt"',
+    'pwsh "-File" evil.ps1',
+    'python3 "-c" "import os; os.remove(\'x\')"',
+    'git "commit" -m "x"',
+    'npm "install"',
+    'cargo "add" foo',
+    'sed "-i" "s/a/b/" file.txt',
+    'find . "-delete"',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  assert.equal((await runPreExecute('pwsh', 'git log --oneline -n 5')).kind, 'allow');
+  assert.equal((await runPreExecute('pwsh', 'python3 --version')).kind, 'allow');
+
+  await harness.dispose();
+});
