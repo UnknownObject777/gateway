@@ -5,7 +5,7 @@
 ## 归档规范
 
 1. **一手信源锚定**：每项结论直接锚定源码文件路径与行号、官方协议规范（如 MCP SEP、OpenAI/Anthropic/Gemini 流式协议文档）或可复现基准数据。
-2. **命名格式**：采用 `YYYY-MM-DD-<topic-slug>.md`（例如 `2026-12-29-cordis-dsh-hook-lifecycle.md`）。
+2. **命名格式**：常规临时或专题调研报告采用 `YYYY-MM-DD-<topic-slug>.md`（例如 `2026-12-29-cordis-dsh-hook-lifecycle.md`）；由里程碑规划显式锁定的规范契约级调研报告可使用无日期前缀的稳定 Slug 文件名（如 `dsh-gateway-bridge-contract.md`、`nvidia-nim-and-stream-ir.md`），以保证跨文档与规格引用的稳定锚定。
 3. **事实与决策分层**：调研报告专注呈现客观事实、边界约束与候选方案实测对比；最终拍板的关键架构取舍另立 ADR 归档至 [`docs/adr/`](../adr/README.md)，并在 ADR 中反向链接对应调研报告。
 
 ## 本地参考源码仓（`.reference/`）调研索引
@@ -15,7 +15,7 @@
 | 本地参考路径 | 调研对标领域 |
 | :--- | :--- |
 | `.reference/cordis` | `dsh` 底层微内核插件机制、依赖注入与生命周期钩子 |
-| `.reference/deepseek-harness` | 本地 Harness 四件套（LSP、受控 PTY/Bash、路径沙箱、Git 快照）与 `tool/before-execute` 拦截点 |
+| `.reference/deepseek-harness` | 本地 Harness 四件套（LSP、受控 PTY/Bash、路径沙箱、Git 快照）与 `'tools/pre-execute'` 拦截点 |
 | `.reference/orca` / `.reference/emdash` | 顶层 ADE 多 `git worktree` 并行编排与人类注意力防火墙交互形态 |
 | `.reference/litellm` / `.reference/llm-gateway` / `.reference/sub2api` | 跨厂商流式 SSE 协议互转、`reasoning_content` / `thinking signature` 归一化、配额熔断与防掺水探针 |
 | `.reference/open-webui` | Open WebUI 无彩色 OKLCH / Oklab 视觉 Token 体系、无障碍交互原语与许可证合规边界 |

@@ -279,7 +279,7 @@ LiteLLM's Rust `model-catalog` crate resolves candidates via `Candidates::potent
 
 ### 3.4 Deterministic `estimated_savings_usd` Formula
 
-Aligned with `TelemetrySnapshot` (`gw-core`) and `SPEC.md` §4.2A:
+Aligned with `TelemetrySnapshot` (`gw-core`) and [core-ir-and-pipeline.md](../architecture/core-ir-and-pipeline.md) (§3.2):
 
 $$\text{estimated\_cost\_usd} = \text{billable\_input\_tokens} \times r_{\text{in}} + \text{completion\_text\_tokens} \times r_{\text{out}} + \text{reasoning\_tokens} \times r_{\text{reason}} + \text{cached\_tokens} \times r_{\text{cache}}$$
 

@@ -101,7 +101,7 @@ X-Harness-Policy: lock_file_edit | allow_scoped_write | suspend_thrashing
 X-Active-Tier: flagship_minimal | flash_guided
 X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 ```
-当 `dsh` 插件解析到 `lock_file_edit`（或本地处于 `ask/tutor/review` 场景）时，在 `tool/before-execute` 钩子中物理阻断一切写文件及变更型 Shell 命令。
+当 `dsh` 插件解析到 `lock_file_edit`（或本地处于 `ask/tutor/review` 场景）时，在 `'tools/pre-execute'` 钩子中物理阻断一切写文件及变更型 Shell 命令。
 
 ---
 
