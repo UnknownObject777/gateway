@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+set -eu
+
+tab="$(printf '\t')"
+git diff --cached --name-only --diff-filter=ACM | {
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      .githooks/*|scripts/*.sh)
+        idx_entry="$(git ls-files -s -- "$f" 2>/dev/null || true)"
+        case "$idx_entry" in
+          100644\ *"$tab$f")
+            git update-index --chmod=+x -- "$f"
+            printf '[pre-commit] Auto-applied executable git index mode (100755): %s\n' "$f"
+            ;;
+        esac
+        ;;
+    esac
+  done
+}

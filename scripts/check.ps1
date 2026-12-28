@@ -2,14 +2,13 @@
 param(
     [switch]$OnlyGovernance,
     [switch]$OnlyRust,
-    [switch]$OnlyGo,
     [switch]$OnlyNode
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-$activeFlags = @(@($OnlyGovernance, $OnlyRust, $OnlyGo, $OnlyNode) | Where-Object { $_ })
+$activeFlags = @(@($OnlyGovernance, $OnlyRust, $OnlyNode) | Where-Object { $_ })
 if ($activeFlags.Count -gt 1) {
     [Console]::Error.WriteLine("ERROR: Specify at most one -Only* switch.")
     exit 2
@@ -37,7 +36,7 @@ try {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            & $Command
+            & $Command | Out-Host
             $code = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap
@@ -81,32 +80,85 @@ try {
         return $null
     }
 
-    function Invoke-NodePackageChecks([string]$PackageDir) {
-        Write-Step "Checking Node/TypeScript package: $PackageDir"
+    function Install-NodeDependencies([string]$PackageDir) {
         Push-Location $PackageDir
         try {
             $pm = "npm"
             if (Test-Path "pnpm-lock.yaml" -PathType Leaf) {
                 $pm = "pnpm"
                 Invoke-NativeChecked "pnpm install" { pnpm install --frozen-lockfile }
+            } elseif (Test-Path "pnpm-workspace.yaml" -PathType Leaf) {
+                $pm = "pnpm"
+                Invoke-NativeChecked "pnpm install" { pnpm install }
             } elseif (Test-Path "package-lock.json" -PathType Leaf) {
                 Invoke-NativeChecked "npm ci" { npm ci }
             } else {
                 Invoke-NativeChecked "npm install" { npm install --no-audit --no-fund }
             }
+            return $pm
+        } finally {
+            Pop-Location
+        }
+    }
 
+    function Invoke-NodePackageScripts([string]$PackageDir, [string]$PackageManager) {
+        Push-Location $PackageDir
+        try {
             $pkgJson = Get-Content -Path "package.json" -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($null -ne $pkgJson.PSObject.Properties["scripts"]) {
                 foreach ($scriptName in @("lint:boundaries", "typecheck", "lint", "test")) {
                     if ($null -ne $pkgJson.scripts.PSObject.Properties[$scriptName]) {
-                        Write-Host "Running $pm run $scriptName in $PackageDir..."
-                        Invoke-NativeChecked "$pm run $scriptName" { & $pm run $scriptName }
+                        Write-Host "Running $PackageManager run $scriptName in $PackageDir..."
+                        Invoke-NativeChecked "$PackageManager run $scriptName ($PackageDir)" { & $PackageManager run $scriptName }
                     }
                 }
             }
         } finally {
             Pop-Location
         }
+    }
+
+    function Invoke-NodePackageChecks([string]$PackageDir) {
+        Write-Step "Checking Node/TypeScript package: $PackageDir"
+        $pm = Install-NodeDependencies $PackageDir
+        Invoke-NodePackageScripts $PackageDir $pm
+    }
+
+    function Invoke-WebDesignTokenPurityCheck {
+        if (-not (Test-Path "web" -PathType Container)) {
+            return
+        }
+        Write-Step "Checking @gateway/ui Design Token Purity across web/"
+        $allowedExts = @(".ts", ".tsx", ".js", ".jsx", ".svelte", ".vue", ".css", ".html")
+        $bannedGrayRegex = [regex]'\b(slate|zinc|neutral)-(50|[1-9]00|950)\b'
+        $excludedDirRegex = [regex]'(^|[\\/])(node_modules|dist|build)([\\/]|$)'
+        $violations = New-Object System.Collections.Generic.List[string]
+
+        $webFiles = @(
+            Get-ChildItem -Path "web" -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object {
+                    ($allowedExts -contains $_.Extension.ToLowerInvariant()) -and
+                    ($_.Name -ne "tokens.css") -and
+                    (-not $excludedDirRegex.IsMatch($_.FullName))
+                } |
+                Sort-Object FullName
+        )
+
+        foreach ($wf in $webFiles) {
+            $lines = @(Get-Content -Path $wf.FullName -Encoding UTF8)
+            for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+                $m = $bannedGrayRegex.Match($lines[$idx])
+                if ($m.Success) {
+                    $violations.Add("$($wf.FullName):$($idx + 1): banned non-achromatic gray class '$($m.Value)' (use base-0..1000 semantic tokens).")
+                }
+            }
+        }
+
+        if ($violations.Count -gt 0) {
+            foreach ($v in $violations) { Write-Host $v -ForegroundColor Red }
+            Fail-Check "Design Token Purity Gate failed with $($violations.Count) violation(s) in web/."
+        }
+        Write-Host "@gateway/ui Design Token Purity OK."
     }
 
     function Invoke-AllNodeChecks {
@@ -117,6 +169,26 @@ try {
             $companionPkgs = @(Get-ChildItem -Path "companion/*/package.json" -File -ErrorAction SilentlyContinue | Sort-Object FullName)
             foreach ($pkg in $companionPkgs) {
                 Invoke-NodePackageChecks $pkg.DirectoryName
+            }
+        }
+        if (Test-Path "web" -PathType Container) {
+            Invoke-WebDesignTokenPurityCheck
+            $webChildPkgs = @(
+                Get-ChildItem -Path @("web/packages/*/package.json", "web/apps/*/package.json") -File -ErrorAction SilentlyContinue |
+                    Sort-Object FullName
+            )
+            if (Test-Path "web/package.json" -PathType Leaf) {
+                Write-Step "Checking Web UI workspace: web"
+                $webPm = Install-NodeDependencies "web"
+                Invoke-NodePackageScripts "web" $webPm
+                foreach ($childPkg in $webChildPkgs) {
+                    Write-Step "Checking Web UI workspace package scripts: $($childPkg.DirectoryName)"
+                    Invoke-NodePackageScripts $childPkg.DirectoryName $webPm
+                }
+            } else {
+                foreach ($childPkg in $webChildPkgs) {
+                    Invoke-NodePackageChecks $childPkg.DirectoryName
+                }
             }
         }
     }
@@ -130,31 +202,6 @@ try {
             Invoke-NativeChecked "cargo fmt" { cargo fmt --all -- --check }
             Invoke-NativeChecked "cargo clippy" { cargo clippy --workspace --all-targets --all-features -- -D warnings }
             Invoke-NativeChecked "cargo test" { cargo test --workspace --all-features }
-        }
-    }
-
-    function Invoke-GoChecks {
-        if (Test-Path "go.mod" -PathType Leaf) {
-            Write-Step "Running Go checks (gofmt, go vet, go test -race)"
-            if ($null -eq (Get-Command go -ErrorAction SilentlyContinue)) {
-                Fail-Check "go.mod exists but go is not installed."
-            }
-            $prevEap = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            try {
-                $unformatted = @(gofmt -l .)
-                $gofmtCode = $LASTEXITCODE
-            } finally {
-                $ErrorActionPreference = $prevEap
-            }
-            if ($gofmtCode -ne 0) {
-                Fail-Check "gofmt failed with exit code $gofmtCode."
-            }
-            if ($unformatted.Count -gt 0) {
-                Fail-Check ("Unformatted Go files:`n" + ($unformatted -join "`n"))
-            }
-            Invoke-NativeChecked "go vet" { go vet ./... }
-            Invoke-NativeChecked "go test" { go test -race ./... }
         }
     }
 
@@ -354,9 +401,7 @@ try {
                     ":(exclude)bun.lock" `
                     ":(exclude)bun.lockb" `
                     ":(exclude)**/bun.lock" `
-                    ":(exclude)**/bun.lockb" `
-                    ":(exclude)go.sum" `
-                    ":(exclude)**/go.sum"
+                    ":(exclude)**/bun.lockb"
             }
             if ($numstatRes.ExitCode -ne 0) {
                 Fail-Check "git log --numstat failed with exit code $($numstatRes.ExitCode)."
@@ -385,7 +430,7 @@ try {
             }
         }
 
-        Write-Step "6/7 Validating .github/workflows/*.yml and deploy/docker-compose.dev.yml"
+        Write-Step "6/7 Validating workflows, compose, PS 5.1 7-bit ASCII & flywheel self-test"
         $workflowFiles = @(
             Get-ChildItem -Path ".github/workflows" -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Extension -in @(".yml", ".yaml") } |
@@ -475,6 +520,28 @@ end
             Write-Host "GitHub Actions workflow UTF-8, indentation & top-level key validation OK."
         }
 
+        $ps1Files = @(Get-ChildItem -Path "scripts" -Filter "*.ps1" -File -ErrorAction SilentlyContinue | Sort-Object FullName)
+        foreach ($psFile in $ps1Files) {
+            $psBytes = [System.IO.File]::ReadAllBytes($psFile.FullName)
+            $hasUtf8Bom = ($psBytes.Length -ge 3) -and ($psBytes[0] -eq 0xEF) -and ($psBytes[1] -eq 0xBB) -and ($psBytes[2] -eq 0xBF)
+            if (-not $hasUtf8Bom) {
+                for ($bi = 0; $bi -lt $psBytes.Length; $bi++) {
+                    if ($psBytes[$bi] -gt 0x7F) {
+                        $hexByte = "0x{0:X2}" -f $psBytes[$bi]
+                        Fail-Check "BOM-less PowerShell script '$($psFile.FullName)' contains non-ASCII byte $hexByte at offset $bi (corrupts Windows PowerShell 5.1). Keep scripts/*.ps1 pure 7-bit ASCII."
+                    }
+                }
+            }
+        }
+        Write-Host "PowerShell 5.1 BOM-less 7-bit ASCII encoding check OK."
+
+        if (Test-Path "scripts/flywheel_ingest.py" -PathType Leaf) {
+            if ($null -eq $pyCmd) {
+                Fail-Check "Python 3 is required to execute scripts/flywheel_ingest.py --self-test."
+            }
+            Invoke-NativeChecked "flywheel_ingest.py --self-test" { & $pyCmd "scripts/flywheel_ingest.py" --self-test }
+        }
+
         if (Test-Path "deploy/docker-compose.dev.yml" -PathType Leaf) {
             $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
             $composeOk = $false
@@ -516,7 +583,7 @@ end
             Fail-Check "Found $($brokenAnchors.Count) broken architecture code-anchor(s). Update docs/architecture/ to match moved/deleted code."
         }
 
-        $modeCheckRes = Invoke-NativeAllowFailure { git ls-files -s -- .githooks/pre-push "scripts/*.sh" }
+        $modeCheckRes = Invoke-NativeAllowFailure { git ls-files -s -- ".githooks/*" "scripts/*.sh" }
         if ($modeCheckRes.ExitCode -eq 0 -and $modeCheckRes.Lines.Count -gt 0) {
             $badModes = New-Object System.Collections.Generic.List[string]
             foreach ($entry in $modeCheckRes.Lines) {
@@ -563,7 +630,7 @@ end
             }
         }
 
-        $contractRegex = [regex]'^(configs/|migrations/|proto/|schemas/|crates/[^/]+/src/lib\.rs$|src/lib\.rs$|pkg/|cmd/|internal/[^/]+/(contract|protocol|schema)[^/]*\.(rs|go)$|companion/[^/]+/(package\.json|src/index\.ts)$)|schema.*\.sql$'
+        $contractRegex = [regex]'^(configs/|migrations/|proto/|schemas/|crates/[^/]+/src/lib\.rs$|src/lib\.rs$|internal/[^/]+/(contract|protocol|schema)[^/]*\.rs$|companion/[^/]+/(package\.json|src/index\.ts)$|web/packages/ui/(package\.json|src/tokens\.css|src/index\.ts|src/(primitives|layout|agentic)/))|schema.*\.sql$'
         $archDocTouched = $false
         $touchedContracts = New-Object System.Collections.Generic.List[string]
         foreach ($cp in $changedPaths) {
@@ -575,13 +642,12 @@ end
             }
         }
         if (($touchedContracts.Count -gt 0) -and (-not $archDocTouched)) {
-            Write-Warning ("Contract-surface path(s) modified without docs/architecture/ or docs/adr/ updates: " + ($touchedContracts -join ", ") + ". Verify against CODING_STANDARDS.md §5.")
+            Write-Warning ("Contract-surface path(s) modified without docs/architecture/ or docs/adr/ updates: " + ($touchedContracts -join ", ") + ". Verify against CODING_STANDARDS.md section 5.")
         }
     }
 
     function Invoke-StackChecks {
         Invoke-RustChecks
-        Invoke-GoChecks
         Invoke-AllNodeChecks
     }
 
@@ -589,8 +655,6 @@ end
         Invoke-GovernanceChecks
     } elseif ($OnlyRust) {
         Invoke-RustChecks
-    } elseif ($OnlyGo) {
-        Invoke-GoChecks
     } elseif ($OnlyNode) {
         Invoke-AllNodeChecks
     } else {

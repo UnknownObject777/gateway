@@ -3,10 +3,9 @@ set -euo pipefail
 
 # Local & CI parity verification gate for Agentic AI Gateway.
 # Flags:
-#   --only-governance : run 7/7 governance, pointer, ADR, secret, debt-ratchet, workflow/compose & anchor checks
+#   --only-governance : run 7/7 governance, pointer, ADR, secret, debt-ratchet, workflow/flywheel & anchor checks
 #   --only-rust       : run Rust workspace checks only
-#   --only-go         : run Go workspace checks only
-#   --only-node       : run Node/TypeScript companion checks only
+#   --only-node       : run Node/TypeScript (companion & web UI) checks only
 #   (no flags)        : run all governance + active language stack checks
 
 if [ "$#" -gt 1 ]; then
@@ -24,9 +23,6 @@ case "${1:-}" in
     ;;
   "--only-rust")
     MODE="rust"
-    ;;
-  "--only-go")
-    MODE="go"
     ;;
   "--only-node")
     MODE="node"
@@ -62,7 +58,7 @@ warn() {
 }
 
 find_python3() {
-  if command -v python3 >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
     echo "python3"
     return 0
   fi
@@ -73,21 +69,31 @@ find_python3() {
   return 1
 }
 
-run_node_package_checks() {
+install_node_dependencies() {
   local dir="$1"
-  log_step "Checking Node/TypeScript package: $dir"
+  (
+    cd "$dir" >/dev/null
+    if [ -f "pnpm-lock.yaml" ]; then
+      pnpm install --frozen-lockfile >&2
+      echo "pnpm"
+    elif [ -f "pnpm-workspace.yaml" ]; then
+      pnpm install >&2
+      echo "pnpm"
+    elif [ -f "package-lock.json" ]; then
+      npm ci >&2
+      echo "npm"
+    else
+      npm install --no-audit --no-fund >&2
+      echo "npm"
+    fi
+  )
+}
+
+run_node_package_scripts() {
+  local dir="$1"
+  local pm="$2"
   (
     cd "$dir"
-    local pm="npm"
-    if [ -f "pnpm-lock.yaml" ]; then
-      pm="pnpm"
-      pnpm install --frozen-lockfile
-    elif [ -f "package-lock.json" ]; then
-      npm ci
-    else
-      npm install --no-audit --no-fund
-    fi
-
     for script_name in "lint:boundaries" "typecheck" "lint" "test"; do
       if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['$script_name'] ? 0 : 1)"; then
         echo "Running $pm run $script_name in $dir..."
@@ -95,6 +101,81 @@ run_node_package_checks() {
       fi
     done
   )
+}
+
+run_node_package_checks() {
+  local dir="$1"
+  log_step "Checking Node/TypeScript package: $dir"
+  local pm
+  pm="$(install_node_dependencies "$dir")"
+  run_node_package_scripts "$dir" "$pm"
+}
+
+run_web_design_token_purity_check() {
+  if [ ! -d "web" ]; then
+    return 0
+  fi
+  log_step "Checking @gateway/ui Design Token Purity across web/"
+  local py_cmd=""
+  py_cmd="$(find_python3 || true)"
+  if command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const path = require("path");
+      const allowedExts = new Set([".ts", ".tsx", ".js", ".jsx", ".svelte", ".vue", ".css", ".html"]);
+      const excludedDirs = new Set(["node_modules", "dist", "build"]);
+      const bannedRe = /\b(slate|zinc|neutral)-(50|[1-9]00|950)\b/;
+      let violations = 0;
+      function walk(dir) {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (!excludedDirs.has(entry.name)) walk(full);
+          } else if (entry.isFile()) {
+            if (entry.name === "tokens.css") continue;
+            const ext = path.extname(entry.name).toLowerCase();
+            if (!allowedExts.has(ext)) continue;
+            const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+              const m = bannedRe.exec(lines[i]);
+              if (m) {
+                console.error(`${full}:${i + 1}: banned non-achromatic gray class "${m[0]}" (use base-0..1000 semantic tokens).`);
+                violations++;
+              }
+            }
+          }
+        }
+      }
+      walk("web");
+      if (violations > 0) process.exit(1);
+    ' || fail "Design Token Purity Gate failed in web/."
+  elif [ -n "$py_cmd" ]; then
+    "$py_cmd" -c '
+import os, re, sys
+allowed_exts = {".ts", ".tsx", ".js", ".jsx", ".svelte", ".vue", ".css", ".html"}
+excluded_dirs = {"node_modules", "dist", "build"}
+banned_re = re.compile(r"\b(slate|zinc|neutral)-(50|[1-9]00|950)\b")
+violations = 0
+for root, dirs, files in os.walk("web"):
+    dirs[:] = sorted(d for d in dirs if d not in excluded_dirs)
+    for name in sorted(files):
+        if name == "tokens.css":
+            continue
+        if os.path.splitext(name)[1].lower() not in allowed_exts:
+            continue
+        full = os.path.join(root, name)
+        with open(full, "r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, 1):
+                m = banned_re.search(line)
+                if m:
+                    sys.stderr.write(f"{full}:{idx}: banned non-achromatic gray class \"{m.group(0)}\" (use base-0..1000 semantic tokens).\n")
+                    violations += 1
+sys.exit(1 if violations else 0)
+    ' || fail "Design Token Purity Gate failed in web/."
+  else
+    fail "Neither node nor python3 is available to run Design Token Purity Gate."
+  fi
+  echo "@gateway/ui Design Token Purity OK."
 }
 
 run_all_node_checks() {
@@ -107,6 +188,31 @@ run_all_node_checks() {
       run_node_package_checks "$(dirname "$pkg")"
     fi
   done
+
+  if [ -d "web" ]; then
+    run_web_design_token_purity_check
+    local web_children=(web/packages/*/package.json web/apps/*/package.json)
+    if [ -f "web/package.json" ]; then
+      log_step "Checking Web UI workspace: web"
+      local web_pm
+      web_pm="$(install_node_dependencies "web")"
+      run_node_package_scripts "web" "$web_pm"
+      for child_pkg in "${web_children[@]}"; do
+        if [ -f "$child_pkg" ]; then
+          local child_dir
+          child_dir="$(dirname "$child_pkg")"
+          log_step "Checking Web UI workspace package scripts: $child_dir"
+          run_node_package_scripts "$child_dir" "$web_pm"
+        fi
+      done
+    else
+      for child_pkg in "${web_children[@]}"; do
+        if [ -f "$child_pkg" ]; then
+          run_node_package_checks "$(dirname "$child_pkg")"
+        fi
+      done
+    fi
+  fi
   shopt -u nullglob
 }
 
@@ -117,21 +223,6 @@ run_rust_checks() {
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace --all-features
-  fi
-}
-
-run_go_checks() {
-  if [ -f "go.mod" ]; then
-    log_step "Running Go checks (gofmt, go vet, go test -race)"
-    command -v go >/dev/null 2>&1 || fail "go.mod exists but go is not installed."
-    local unformatted
-    unformatted="$(gofmt -l .)"
-    if [ -n "$unformatted" ]; then
-      printf 'Unformatted Go files:\n%s\n' "$unformatted" >&2
-      fail "gofmt check failed."
-    fi
-    go vet ./...
-    go test -race ./...
   fi
 }
 
@@ -199,7 +290,7 @@ run_governance_checks() {
           const target = rawTarget.split("#")[0];
           if (!target || target.includes("<") || target.includes(">")) continue;
           if (target.startsWith("/") || target.startsWith("\\")) {
-            console.error(`Root-relative link prohibited in ${file}: (${rawTarget}) — use ./ or ../ relative path.`);
+            console.error(`Root-relative link prohibited in ${file}: (${rawTarget}) - use ./ or ../ relative path.`);
             errors++;
             continue;
           }
@@ -243,7 +334,7 @@ for fpath in files:
         if not target or "<" in target or ">" in target:
             continue
         if target.startswith("/") or target.startswith("\\"):
-            sys.stderr.write(f"Root-relative link prohibited in {fpath}: ({raw_target}) — use ./ or ../ relative path.\n")
+            sys.stderr.write(f"Root-relative link prohibited in {fpath}: ({raw_target}) - use ./ or ../ relative path.\n")
             errors += 1
             continue
         resolved = os.path.abspath(os.path.join(os.path.dirname(fpath), target))
@@ -411,8 +502,6 @@ sys.exit(1 if errors else 0)
         ':(exclude)bun.lockb' \
         ':(exclude)**/bun.lock' \
         ':(exclude)**/bun.lockb' \
-        ':(exclude)go.sum' \
-        ':(exclude)**/go.sum' \
       | awk 'NF==3 && $1 ~ /^[0-9]+$/ { sum += $1 + $2 } END { print sum + 0 }'
     )"
     echo "Since baseline ${baseline:0:7}: non_merge_commits=${commit_count}, code_churn_lines=${churn_lines}"
@@ -432,7 +521,7 @@ sys.exit(1 if errors else 0)
     fi
   fi
 
-  log_step "6/7 Validating .github/workflows/*.yml and deploy/docker-compose.dev.yml"
+  log_step "6/7 Validating workflows, compose, PS 5.1 7-bit ASCII & flywheel self-test"
   shopt -s nullglob
   local wf_files=(.github/workflows/*.yml .github/workflows/*.yaml)
   shopt -u nullglob
@@ -540,6 +629,50 @@ for path in sys.argv[1:]:
     echo "GitHub Actions workflow UTF-8, indentation & top-level key validation OK."
   fi
 
+  shopt -s nullglob
+  local ps1_files=(scripts/*.ps1)
+  shopt -u nullglob
+  if [ "${#ps1_files[@]}" -gt 0 ]; then
+    if command -v node >/dev/null 2>&1; then
+      node -e '
+        const fs = require("fs");
+        for (const file of process.argv.slice(1)) {
+          const buf = fs.readFileSync(file);
+          const hasBom = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+          if (!hasBom) {
+            for (let i = 0; i < buf.length; i++) {
+              if (buf[i] > 0x7F) {
+                const hex = "0x" + buf[i].toString(16).toUpperCase().padStart(2, "0");
+                console.error(`BOM-less PowerShell script "${file}" contains non-ASCII byte ${hex} at offset ${i} (corrupts Windows PowerShell 5.1). Keep scripts/*.ps1 pure 7-bit ASCII.`);
+                process.exit(1);
+              }
+            }
+          }
+        }
+      ' "${ps1_files[@]}" || fail "PowerShell 5.1 BOM-less 7-bit ASCII check failed."
+    elif [ -n "$py_cmd" ]; then
+      "$py_cmd" -c '
+import sys
+for path in sys.argv[1:]:
+    buf = open(path, "rb").read()
+    has_bom = len(buf) >= 3 and buf[0] == 0xEF and buf[1] == 0xBB and buf[2] == 0xBF
+    if not has_bom:
+        for idx, b in enumerate(buf):
+            if b > 0x7F:
+                sys.stderr.write(f"BOM-less PowerShell script \"{path}\" contains non-ASCII byte 0x{b:02X} at offset {idx} (corrupts Windows PowerShell 5.1). Keep scripts/*.ps1 pure 7-bit ASCII.\n")
+                sys.exit(1)
+      ' "${ps1_files[@]}" || fail "PowerShell 5.1 BOM-less 7-bit ASCII check failed."
+    else
+      fail "Neither node nor python3 is available to verify scripts/*.ps1 7-bit ASCII encoding."
+    fi
+    echo "PowerShell 5.1 BOM-less 7-bit ASCII encoding check OK."
+  fi
+
+  if [ -f "scripts/flywheel_ingest.py" ]; then
+    [ -n "$py_cmd" ] || fail "Python 3 is required to execute scripts/flywheel_ingest.py --self-test."
+    "$py_cmd" scripts/flywheel_ingest.py --self-test || fail "scripts/flywheel_ingest.py --self-test failed."
+  fi
+
   if [ -f "deploy/docker-compose.dev.yml" ]; then
     if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
       docker compose -f deploy/docker-compose.dev.yml config --quiet
@@ -609,7 +742,7 @@ sys.exit(1 if errors else 0)
   fi
 
   local tracked_scripts
-  tracked_scripts="$(git ls-files -s -- .githooks/pre-push 'scripts/*.sh' || true)"
+  tracked_scripts="$(git ls-files -s -- '.githooks/*' 'scripts/*.sh' || true)"
   if [ -n "$tracked_scripts" ]; then
     local bad_modes=0
     while IFS= read -r entry; do
@@ -640,20 +773,19 @@ sys.exit(1 if errors else 0)
 
   if [ -n "$changed_paths" ]; then
     local contract_hits
-    contract_hits="$(printf '%s\n' "$changed_paths" | grep -E '^(configs/|migrations/|proto/|schemas/|crates/[^/]+/src/lib\.rs$|src/lib\.rs$|pkg/|cmd/|internal/[^/]+/(contract|protocol|schema)[^/]*\.(rs|go)$|companion/[^/]+/(package\.json|src/index\.ts)$)|schema.*\.sql$' || true)"
+    contract_hits="$(printf '%s\n' "$changed_paths" | grep -E '^(configs/|migrations/|proto/|schemas/|crates/[^/]+/src/lib\.rs$|src/lib\.rs$|internal/[^/]+/(contract|protocol|schema)[^/]*\.rs$|companion/[^/]+/(package\.json|src/index\.ts)$|web/packages/ui/(package\.json|src/tokens\.css|src/index\.ts|src/(primitives|layout|agentic)/))|schema.*\.sql$' || true)"
     local arch_hits
     arch_hits="$(printf '%s\n' "$changed_paths" | grep -E '^docs/(architecture|adr)/' || true)"
     if [ -n "$contract_hits" ] && [ -z "$arch_hits" ]; then
       local joined_hits
       joined_hits="$(printf '%s' "$contract_hits" | tr '\n' ',' | sed 's/,$//')"
-      warn "Contract-surface path(s) modified without docs/architecture/ or docs/adr/ updates: ${joined_hits}. Verify against CODING_STANDARDS.md §5."
+      warn "Contract-surface path(s) modified without docs/architecture/ or docs/adr/ updates: ${joined_hits}. Verify against CODING_STANDARDS.md section 5."
     fi
   fi
 }
 
 run_stack_checks() {
   run_rust_checks
-  run_go_checks
   run_all_node_checks
 }
 
@@ -663,9 +795,6 @@ case "$MODE" in
     ;;
   "rust")
     run_rust_checks
-    ;;
-  "go")
-    run_go_checks
     ;;
   "node")
     run_all_node_checks
