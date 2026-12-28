@@ -1,0 +1,51 @@
+name: agentic-gateway-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: gw-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${GW_PG_USER:-gateway}
+      POSTGRES_PASSWORD: ${GW_PG_PASSWORD:-gateway_dev_only}
+      POSTGRES_DB: ${GW_PG_DB:-agentic_gateway}
+    ports:
+      - "127.0.0.1:${GW_PG_PORT:-5432}:5432"
+    volumes:
+      - gw_pgdata:/var/lib/postgresql/data
+      - ./init-pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: gw-dev-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${GW_REDIS_PORT:-6379}:6379"
+    volumes:
+      - gw_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    container_name: gw-dev-jaeger
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${GW_JAEGER_UI_PORT:-16686}:16686" # Jaeger Web UI
+      - "127.0.0.1:${GW_OTLP_GRPC_PORT:-4317}:4317"   # OTLP gRPC receiver
+      - "127.0.0.1:${GW_OTLP_HTTP_PORT:-4318}:4318"   # OTLP HTTP receiver
+
+volumes:
+  gw_pgdata:
+  gw_redisdata:
