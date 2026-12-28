@@ -17,6 +17,10 @@ export interface BridgeConfig {
   runId?: string;
 }
 
+export interface ToolCallInput {
+  command?: string;
+}
+
 export interface ToolGuardDecision {
   allowed: boolean;
   reason?: string;
@@ -26,10 +30,24 @@ export interface GatewayBridge {
   readonly name: string;
   readonly gatewayUrl: string;
   buildRequestHeaders(diagnostics?: LocalDiagnostics): Record<string, string>;
-  evaluateToolGuard(toolName: string, policy: HarnessPolicy): ToolGuardDecision;
+  evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision;
 }
 
 const MUTATING_FILE_TOOLS = new Set(['edit', 'write', 'apply_patch']);
+
+const POSIX_MUTATING_PATTERN =
+  /(?:^|[;&|]\s*|\$\(|\s)(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|tee|dd|truncate|install)\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|checkout|reset|rebase|merge|cherry-pick|clean|apply|add)|npm\s+(?:install|ci|uninstall)|(?:^|[^>])>{1,2}/;
+
+const PWSH_MUTATING_PATTERN =
+  /(?:^|[;&|]\s*|\$\(|\s)(?:set-content|out-file|add-content|remove-item|move-item|copy-item|new-item|clear-content|tee-object|rename-item|set-item|mkdir|rmdir|rm|del|ri|mi|ci|ni|sc|ac|mv|cp)\b|(?:^|[^>])>{1,2}/i;
+
+function isMutatingShellCommand(toolName: 'bash' | 'pwsh', command?: string): boolean {
+  const trimmed = command?.trim() ?? '';
+  if (!trimmed) {
+    return true;
+  }
+  return toolName === 'bash' ? POSIX_MUTATING_PATTERN.test(trimmed) : PWSH_MUTATING_PATTERN.test(trimmed);
+}
 
 export function createGatewayBridgeImpl(config: BridgeConfig): GatewayBridge {
   const normalizedUrl = config.gatewayUrl.replace(/\/+$/, '');
@@ -51,12 +69,20 @@ export function createGatewayBridgeImpl(config: BridgeConfig): GatewayBridge {
       }
       return headers;
     },
-    evaluateToolGuard(toolName: string, policy: HarnessPolicy): ToolGuardDecision {
-      if (policy === 'lock_file_edit' && MUTATING_FILE_TOOLS.has(toolName)) {
-        return {
-          allowed: false,
-          reason: `Gateway Bridge blocked '${toolName}' under X-Harness-Policy: lock_file_edit`,
-        };
+    evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision {
+      if (policy === 'lock_file_edit' || policy === 'suspend_thrashing') {
+        if (MUTATING_FILE_TOOLS.has(toolName)) {
+          return {
+            allowed: false,
+            reason: `Gateway Bridge blocked '${toolName}' under X-Harness-Policy: ${policy}`,
+          };
+        }
+        if ((toolName === 'bash' || toolName === 'pwsh') && isMutatingShellCommand(toolName, input?.command)) {
+          return {
+            allowed: false,
+            reason: `Gateway Bridge blocked mutating '${toolName}' command under X-Harness-Policy: ${policy}`,
+          };
+        }
       }
       return { allowed: true };
     },

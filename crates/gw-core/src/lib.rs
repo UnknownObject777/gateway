@@ -46,6 +46,17 @@ pub enum HarnessPolicy {
     SuspendThrashing,
 }
 
+impl HarnessPolicy {
+    #[must_use]
+    pub const fn as_header_value(self) -> &'static str {
+        match self {
+            Self::LockFileEdit => "lock_file_edit",
+            Self::AllowScopedWrite => "allow_scoped_write",
+            Self::SuspendThrashing => "suspend_thrashing",
+        }
+    }
+}
+
 /// Data classification level enforced by `Classification Sluice`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ProjectClassification {
@@ -67,12 +78,33 @@ pub enum RouteTrustLevel {
     IntranetPrivate,
 }
 
+impl RouteTrustLevel {
+    #[must_use]
+    pub const fn as_header_value(self) -> &'static str {
+        match self {
+            Self::UntrustedRelay => "untrusted_relay",
+            Self::Verified3rd => "verified_3rd",
+            Self::IntranetPrivate => "intranet_private",
+        }
+    }
+}
+
 /// Capability tier reported via `X-Active-Tier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActiveTier {
     FlagshipMinimal,
     FlashGuided,
+}
+
+impl ActiveTier {
+    #[must_use]
+    pub const fn as_header_value(self) -> &'static str {
+        match self {
+            Self::FlagshipMinimal => "flagship_minimal",
+            Self::FlashGuided => "flash_guided",
+        }
+    }
 }
 
 /// Health payload returned by `GET /healthz` and `gateway_health`.
@@ -82,6 +114,9 @@ pub struct HealthStatus {
     pub service: &'static str,
     pub bind: String,
     pub version: &'static str,
+    pub active_tier: ActiveTier,
+    pub route_trust_level: RouteTrustLevel,
+    pub harness_policy: HarnessPolicy,
 }
 
 impl HealthStatus {
@@ -92,6 +127,9 @@ impl HealthStatus {
             service: "agentic-ai-gateway",
             bind: bind.into(),
             version: env!("CARGO_PKG_VERSION"),
+            active_tier: ActiveTier::FlagshipMinimal,
+            route_trust_level: RouteTrustLevel::Verified3rd,
+            harness_policy: HarnessPolicy::AllowScopedWrite,
         }
     }
 }

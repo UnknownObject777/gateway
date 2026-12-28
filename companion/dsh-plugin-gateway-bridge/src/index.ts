@@ -6,6 +6,7 @@ export type {
   HarnessPolicy,
   LocalDiagnostics,
   ProjectClassification,
+  ToolCallInput,
   ToolGuardDecision,
   WorkflowScene,
 } from './lib/bridge.js';

@@ -141,4 +141,7 @@ agentic-gateway/
 - 参见 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。
 
 <!-- code-anchor: Cargo.toml -->
+<!-- code-anchor: crates/gw-core/src/lib.rs -->
+<!-- code-anchor: crates/gw-proxy/src/lib.rs -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->
+<!-- code-anchor: companion/dsh-plugin-gateway-bridge/src/index.ts -->

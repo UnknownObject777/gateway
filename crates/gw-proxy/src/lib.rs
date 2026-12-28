@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, Json};
 use axum::routing::get;
 use axum::Router;
@@ -167,8 +167,24 @@ pub fn router(state: ProxyState) -> Router {
         .with_state(state)
 }
 
-async fn healthz_handler(State(state): State<ProxyState>) -> (StatusCode, Json<HealthStatus>) {
-    (StatusCode::OK, Json(HealthStatus::ok(state.bind_addr)))
+async fn healthz_handler(
+    State(state): State<ProxyState>,
+) -> (StatusCode, HeaderMap, Json<HealthStatus>) {
+    let status = HealthStatus::ok(state.bind_addr);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "X-Active-Tier",
+        HeaderValue::from_static(status.active_tier.as_header_value()),
+    );
+    headers.insert(
+        "X-Route-Trust-Level",
+        HeaderValue::from_static(status.route_trust_level.as_header_value()),
+    );
+    headers.insert(
+        "X-Harness-Policy",
+        HeaderValue::from_static(status.harness_policy.as_header_value()),
+    );
+    (StatusCode::OK, headers, Json(status))
 }
 
 async fn console_handler() -> Html<&'static str> {

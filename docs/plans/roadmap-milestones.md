@@ -4,17 +4,17 @@
 
 ---
 
-## Milestone 0 (M0)：工程底座、治理契约与前置 CI/CD 流水线（当前阶段）
+## Milestone 0 (M0)：工程底座、治理契约与前置 CI/CD 流水线（已完成）
 
 - [x] 确立 `docs/` 四大清晰分区（`research/`、`adr/`、`plans/`、`architecture/` + `agents/` + `assets/`）与领域词汇表 [`GLOSSARY.md`](../../GLOSSARY.md)。
 - [x] 完善 [`AGENTS.md`](../../AGENTS.md) 与 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md)，固化 Matt 开发流、自动认领 `ready-for-agent`、零残留 `code-review` 循环与 5–10 非合并提交 / 2,000 行架构重构棘轮。
 - [x] 部署 GitHub Actions CI/CD 流水线（`.github/workflows/ci.yml`、`cd.yml`）与跨平台本地同构门禁脚本（`scripts/check.ps1`、`scripts/check.sh`）。
 - [x] 完成核心技术栈与设计系统选型归档：[ADR-0004](../adr/0004-rust-axum-microkernel.md) 正式锁定 Rust `Axum` + `Tokio` 单二进制微内核（剪除未使用的 Go 备选分支），[ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 确立 `@gateway/ui` Open WebUI 风格设计系统契约（[`ui-design-system.md`](../architecture/ui-design-system.md)）。
-- [ ] 初始化 Cargo Workspace 最小可编译工程骨架与首个 Tracer-Bullet Issue。
+- [x] 初始化 Cargo Workspace 最小可编译工程骨架与首个 Tracer-Bullet Issue（#1）。
 
 ---
 
-## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（MVP 自用闭环）
+## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（当前阶段）（MVP 自用闭环）
 
 1. **微内核骨架与零明文保险箱（`core` + `vault`）**
    - 建立洋葱圈流式中间件接口与统一内部消息表示（IR）。
@@ -26,8 +26,8 @@
    - 暴露本地标准 `MCP Server`（基础健康探针、`SKILL.md` 索引下发与三路 OCR/多模态弹性转发入口）。
    - 实现 200–300 行 TypeScript 的 `companion/dsh-plugin-gateway-bridge`（注入 `X-Workflow-*` 请求扩展头、响应 `X-Harness-Policy` 控制头并关闭客户端盲目重试）。
    - 提供 `gw attach --detect` 一键纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy），输出任务结束终端省钱遥测战报。
-4. **Open WebUI 风格组件库底座与本地观测台（`@gateway/ui` + `web/apps/console`）**
-   - 按 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 在 `web/packages/ui` 下净室构建 `@gateway/ui` 基础层（`tokens.css` `base-0..1000` OKLCH/Oklab 双种子动态主题、原子表单控件、焦点陷阱浮层壳层与流光轨迹原语），承载 M1 网关健康/路由遥测观测页并支撑浏览器 E2E 视觉验收。
+4. **内置 Open WebUI 风格轻量观测台（M1 内嵌 `/console`；`@gateway/ui` 完整组件库随 M2 `Thin Kanban` 交付）**
+   - 保留 [ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 与 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 契约不变：M1 阶段由 `gw serve` 内嵌零外部前端依赖的 `GET /` 与 `GET /console`（严格采用 Open WebUI 无彩色 `base-0..1000` 亮暗主题 Token），承载 `/healthz`、算力轨道健康度、Token/成本/节省遥测、`/v1/models` 目录与 `/mcp` 实时探针及浏览器 E2E 视觉验收；独立 Svelte/Tailwind `web/packages/ui`（`@gateway/ui`）+ `web/apps/console` 前端工作区延后至 Milestone 2 与 `Thin Kanban` 一同交付。
 
 ---
 
