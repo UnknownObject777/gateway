@@ -88,8 +88,8 @@ pub trait SecretProvider: Send + Sync {
 `SecretRedactor::new_stream_scrubber(&self) -> StreamingRedactor` 必须满足以下不变式：
 
 1. **有界尾缓冲（Bounded Overlap Tail）**：
-   - 内部 `pending` 缓冲严格只保存**未脱敏的原始输入字节**（绝不将 `[GATEWAY_REDACTED_SECRET]` 回插到 `pending` 中，杜绝占位符重叠密钥的二次擦除或跨分片截断）；
-   - 计算当前安全回留字节数 `holdback = max_secret_len.saturating_sub(1)`（当无任何已注册模式即 `max_secret_len == 0` 时，`holdback == 0`，实现零延迟直出）及安全前缀上限 `safe_limit = floor_char_boundary(pending, pending.len() - holdback)`；
+   - 内部 `pending` 缓冲严格只保存**未脱敏的原始输入字节**（绝不将新替换出的 `[GATEWAY_REDACTED_SECRET]` 回插到 `pending` 中），并对上游文本中已存在的完整或分片 `[GATEWAY_REDACTED_SECRET]` 标记保持原样幂等透传（不重复计数、不二次损坏）；
+   - 计算当前安全回留字节数 `holdback = max(max_secret_len, REDACTION_MARKER.len()).saturating_sub(1)`（当无任何已注册模式即 `automaton == None` 时直接零延迟输出）及安全前缀上限 `safe_limit = floor_char_boundary(tail, tail.len() - holdback)`；
    - 在 `pending` 上运行 `LeftmostLongest` 自动机迭代匹配：仅当 `m.start() + max_secret_len <= pending.len()`（即所有以 `m.start()` 起始的更长前缀密钥均已完整落入 `pending`）时，才将前缀与原子 `[GATEWAY_REDACTED_SECRET]` 写入出站缓冲；否则在 `m.start()` 处挂起等待下一分片，彻底消除重叠前缀密钥（如 `secret_a` vs `secret_a_longer`）的尾部泄露。
 2. **流结束冲洗（EOF Flush）**：
    - 在上游发送 `finish_reason`、`[DONE]` 或连接关闭时，调用 `finish()` 对残余原始 `pending` 执行一次 `LeftmostLongest` 替换并一次性吐出，确保零字节丢失与零重复计数。

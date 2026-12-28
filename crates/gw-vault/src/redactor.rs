@@ -155,10 +155,6 @@ impl StreamingRedactor {
             self.pending.push_str(chunk);
         }
         let state = self.redactor.inner.state.load();
-        let holdback = state.max_secret_len.saturating_sub(1);
-        let safe_limit =
-            floor_char_boundary(&self.pending, self.pending.len().saturating_sub(holdback));
-
         let Some(automaton) = &state.automaton else {
             let limit = floor_char_boundary(&self.pending, self.pending.len());
             if limit == 0 {
@@ -169,36 +165,65 @@ impl StreamingRedactor {
             return emitted;
         };
 
+        let holdback = state
+            .max_secret_len
+            .max(REDACTION_MARKER.len())
+            .saturating_sub(1);
         let mut out = String::new();
         let mut cursor = 0usize;
+
+        // Preserve any complete REDACTION_MARKER spans already present in raw input verbatim,
+        // scrubbing only the non-marker spans before them.
+        while let Some(rel_marker) = self.pending[cursor..].find(REDACTION_MARKER) {
+            let marker_start = cursor + rel_marker;
+            let marker_end = marker_start + REDACTION_MARKER.len();
+            let prefix = &self.pending[cursor..marker_start];
+            if !prefix.is_empty() {
+                automaton.replace_all_with(prefix, &mut out, |_, _, dst| {
+                    self.redactions_count += 1;
+                    dst.push_str(REDACTION_MARKER);
+                    true
+                });
+            }
+            out.push_str(REDACTION_MARKER);
+            cursor = marker_end;
+        }
+
+        let tail = &self.pending[cursor..];
+        let safe_limit = floor_char_boundary(tail, tail.len().saturating_sub(holdback));
+        let partial_marker_start = earliest_partial_marker_start(tail);
+        let safe_flush_limit = safe_limit.min(floor_char_boundary(tail, partial_marker_start));
+
+        let mut tail_cursor = 0usize;
         let mut held_at_tentative = false;
 
-        for m in automaton.find_iter(&self.pending) {
-            if m.start() + state.max_secret_len <= self.pending.len() {
-                out.push_str(&self.pending[cursor..m.start()]);
+        for m in automaton.find_iter(tail) {
+            if m.end() <= partial_marker_start && m.start() + state.max_secret_len <= tail.len() {
+                out.push_str(&tail[tail_cursor..m.start()]);
                 out.push_str(REDACTION_MARKER);
                 self.redactions_count += 1;
-                cursor = m.end();
+                tail_cursor = m.end();
             } else {
-                // A longer overlapping or shifted-prefix secret may arrive in a later chunk;
-                // never flush past `safe_limit` while waiting for additional bytes.
-                let flush_to = floor_char_boundary(&self.pending, m.start().min(safe_limit));
-                if flush_to > cursor {
-                    out.push_str(&self.pending[cursor..flush_to]);
-                    cursor = flush_to;
+                // A longer overlapping/shifted secret or an incomplete REDACTION_MARKER prefix
+                // may complete in a subsequent chunk; never flush past `safe_flush_limit`.
+                let flush_to = floor_char_boundary(tail, m.start().min(safe_flush_limit));
+                if flush_to > tail_cursor {
+                    out.push_str(&tail[tail_cursor..flush_to]);
+                    tail_cursor = flush_to;
                 }
                 held_at_tentative = true;
                 break;
             }
         }
 
-        if !held_at_tentative && safe_limit > cursor {
-            out.push_str(&self.pending[cursor..safe_limit]);
-            cursor = safe_limit;
+        if !held_at_tentative && safe_flush_limit > tail_cursor {
+            out.push_str(&tail[tail_cursor..safe_flush_limit]);
+            tail_cursor = safe_flush_limit;
         }
 
-        if cursor > 0 {
-            self.pending.drain(..cursor);
+        let drain_to = cursor + tail_cursor;
+        if drain_to > 0 {
+            self.pending.drain(..drain_to);
         }
         out
     }
@@ -209,20 +234,9 @@ impl StreamingRedactor {
         if self.pending.is_empty() {
             return (String::new(), self.redactions_count);
         }
-        let state = self.redactor.inner.state.load();
-        let Some(automaton) = &state.automaton else {
-            return (self.pending, self.redactions_count);
-        };
-        let mut out = String::with_capacity(self.pending.len());
-        let mut cursor = 0usize;
-        for m in automaton.find_iter(&self.pending) {
-            out.push_str(&self.pending[cursor..m.start()]);
-            out.push_str(REDACTION_MARKER);
-            self.redactions_count += 1;
-            cursor = m.end();
-        }
-        out.push_str(&self.pending[cursor..]);
-        (out, self.redactions_count)
+        let (scrubbed, count) = self.redactor.redact_and_count(&self.pending);
+        self.redactions_count += count;
+        (scrubbed, self.redactions_count)
     }
 
     /// Flushes and returns only the scrubbed trailing text (convenience wrapper over [`Self::finish`]).
@@ -236,6 +250,16 @@ impl StreamingRedactor {
     pub const fn redactions_count(&self) -> u64 {
         self.redactions_count
     }
+}
+
+fn earliest_partial_marker_start(tail: &str) -> usize {
+    let min_start = tail.len().saturating_sub(REDACTION_MARKER.len() - 1);
+    for idx in min_start..tail.len() {
+        if tail.is_char_boundary(idx) && REDACTION_MARKER.starts_with(&tail[idx..]) {
+            return idx;
+        }
+    }
+    tail.len()
 }
 
 fn floor_char_boundary(buf: &str, mut idx: usize) -> usize {

@@ -365,6 +365,34 @@ mod tests {
     }
 
     #[test]
+    fn streaming_redactor_preserves_existing_marker_one_char_at_a_time() {
+        let redactor = SecretRedactor::new();
+        redactor
+            .register_secret("ED_SECRET]")
+            .expect("marker overlap");
+        redactor.register_secret("tok_12345678").expect("token");
+        // Also register a prefix of REDACTION_MARKER to ensure partial markers are held intact
+        redactor
+            .register_secret("GATEWAY_RE")
+            .expect("marker prefix");
+
+        let input = format!("prev={REDACTION_MARKER} next=tok_12345678");
+        let expected = format!("prev={REDACTION_MARKER} next={REDACTION_MARKER}");
+
+        let mut stream = redactor.new_stream_scrubber();
+        let mut out = String::new();
+        for ch in input.chars() {
+            let mut buf = [0_u8; 4];
+            out.push_str(&stream.push_str(ch.encode_utf8(&mut buf)));
+        }
+        let (tail, count) = stream.finish();
+        out.push_str(&tail);
+
+        assert_eq!(out, expected);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn broker_falls_back_from_unavailable_provider_to_process_env_then_dotenv() {
         let temp = TempDir::new().expect("tempdir");
         let dotenv_path = temp.path().join(".env");

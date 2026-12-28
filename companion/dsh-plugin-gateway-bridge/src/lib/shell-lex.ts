@@ -56,8 +56,11 @@ export function scanAnsiCSingleQuoted(command: string, start: number): ScanSpanR
   return { endIndex: command.length, unclosed: true };
 }
 
-function isCommentPredecessor(ch: string | undefined): boolean {
-  return ch === undefined || /\s/.test(ch) || ';|&({'.includes(ch);
+function isCommentPredecessor(ch: string | undefined, shellKind: ShellKind): boolean {
+  if (ch === undefined || /\s/.test(ch) || ';|&({'.includes(ch)) {
+    return true;
+  }
+  return shellKind === 'pwsh' && ')}]'.includes(ch);
 }
 
 function skipLineComment(command: string, start: number): number {
@@ -87,7 +90,7 @@ export function scanBashBacktick(command: string, start: number, substitutions?:
       i += 2;
       continue;
     }
-    if (ch === '#' && (i === start + 1 || isCommentPredecessor(command[i - 1]))) {
+    if (ch === '#' && (i === start + 1 || isCommentPredecessor(command[i - 1], 'bash'))) {
       i = skipLineComment(command, i);
       continue;
     }
@@ -279,7 +282,7 @@ export function scanDollarParen(
       i = bc.endIndex;
       continue;
     }
-    if (ch === '#' && (i === start + 2 || isCommentPredecessor(command[i - 1]))) {
+    if (ch === '#' && (i === start + 2 || isCommentPredecessor(command[i - 1], shellKind))) {
       flushWord();
       i = skipLineComment(command, i);
       continue;
@@ -494,7 +497,7 @@ export function scanShellLexemes(command: string, shellKind: ShellKind): ShellLe
       i = bc.endIndex;
       continue;
     }
-    if (ch === '#' && (i === 0 || isCommentPredecessor(command[i - 1]))) {
+    if (ch === '#' && (i === 0 || isCommentPredecessor(command[i - 1], shellKind))) {
       flushWord();
       masked += ' ';
       i = skipLineComment(command, i);
@@ -767,16 +770,7 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
           next += 1;
           continue;
         }
-        if (arg === '-S' || arg === '--split-string') {
-          const val = tokens[next + 1];
-          if (!val || /__(?:str|sub)__/i.test(val) || val.includes('$') || next + 2 >= tokens.length) {
-            blockedFlag = true;
-            break;
-          }
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('--split-string=')) {
+        if (arg === '-S' || arg === '--split-string' || arg.startsWith('--split-string=') || /^-[i0]*S/i.test(arg)) {
           blockedFlag = true;
           break;
         }
@@ -803,7 +797,7 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
         break;
       }
       if (blockedFlag) {
-        return tokens.slice(next);
+        return ['__ENV_SPLIT__', ...tokens.slice(next)];
       }
       if (next >= tokens.length) {
         return tokens.slice(idx);

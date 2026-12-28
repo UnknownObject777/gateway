@@ -1523,3 +1523,73 @@ async fn marker_overlapping_secret_does_not_corrupt_sse_or_non_json_error_respon
     telemetry_err.flush().await.expect("flush err");
     assert_eq!(telemetry_err.snapshot().redactions_count, 1);
 }
+
+#[tokio::test]
+async fn streaming_echoed_marker_is_preserved_idempotently_across_sse_deltas() {
+    let nim = MockServer::start().await;
+    let marker_overlap = "ED_SECRET]";
+    let token = "tok_12345678";
+
+    let sse = format!(
+        "data: {{\"id\":\"em-1\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"already={REDACTION_MARKER} new=tok_\"}},\"finish_reason\":null}}]}}\n\n\
+         data: {{\"id\":\"em-1\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"12345678 done\"}},\"finish_reason\":\"stop\"}}]}}\n\n\
+         data: [DONE]\n\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&nim)
+        .await;
+
+    let (state, _, _, telemetry) = make_test_runtime(
+        vec![nim_track(
+            "nvidia_nim",
+            format!("{}/v1", nim.uri()),
+            1,
+            StreamOptionsMode::Never,
+        )],
+        BTreeMap::new(),
+        vec![("nvidia_nim", token), ("marker_overlap", marker_overlap)],
+    );
+    let addr = spawn_proxy(state).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "deepseek-ai/deepseek-v3.2",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .expect("send");
+
+    assert_eq!(resp.status(), 200);
+    let raw = resp.text().await.expect("raw sse");
+    assert!(!raw.contains(token));
+    assert!(!raw.contains("GATEWAY_REDACT["));
+
+    let frames = parse_sse_frames(&raw);
+    let mut content = String::new();
+    for f in &frames {
+        if f == "[DONE]" {
+            continue;
+        }
+        let val: Value = serde_json::from_str(f).expect("json frame");
+        if let Some(c) = val["choices"][0]["delta"]["content"].as_str() {
+            content.push_str(c);
+        }
+    }
+    assert_eq!(
+        content,
+        format!("already={REDACTION_MARKER} new={REDACTION_MARKER} done")
+    );
+
+    telemetry.flush().await.expect("flush");
+    assert_eq!(telemetry.snapshot().redactions_count, 1);
+}

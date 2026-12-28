@@ -1315,3 +1315,91 @@ test('tools/pre-execute handles comments, direct script paths, builtin/coproc/al
 
   await harness.dispose();
 });
+
+test('tools/pre-execute blocks env -S, sed bracket classes, quoted git/curl/iwr flags, pwsh )# comments, and &(...) trailing args', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'env -S rm Cargo.toml',
+    'env --split-string rm Cargo.toml',
+    'env --split-string=rm Cargo.toml',
+    'env -S python3 foo.py',
+    "sed 's/[/]/X/w pwned.txt' Cargo.toml",
+    "sed 's/[/]/id/e' Cargo.toml",
+    "sed '/[/]/w pwned.txt' Cargo.toml",
+    "sed --expression='s/[/]/id/e' Cargo.toml",
+    "sed 's/[a-z[:alpha:]]/id/e' Cargo.toml",
+    "git diff '--output=evil.patch'",
+    'git diff "--output" evil.patch',
+    "git -C . diff '--output=evil.patch'",
+    'curl --url=https://example.com "-O"',
+    'curl "-oout.txt" https://example.com',
+    'curl --url=https://example.com "--data=pwn"',
+    'curl --stderr err.log https://example.com',
+    'curl --stderr=err.log https://example.com',
+    'gzip Cargo.toml',
+    'gunzip Cargo.toml.gz',
+    'zip out.zip Cargo.toml',
+    'rsync -a src/ dst/',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    "sed 's/[/]/X/g' Cargo.toml",
+    'git log --grep="foo"',
+    'curl -sI --url=https://example.com',
+    'curl -sI "https://example.com"',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    '(Write-Output ok)# "\nRemove-Item a.txt # "',
+    '{ Write-Output ok }# "\nRemove-Item a.txt # "',
+    '& (echo Remove-Item) a.txt',
+    '& (Get-Content cmd.txt) a.txt',
+    '& (Write-Output Remove-Item)',
+    'New-Alias rm2 Remove-Item',
+    'nal rm2 Remove-Item',
+    'Invoke-Item Cargo.toml',
+    'ii Cargo.toml',
+    'iwr -Uri:https://example.com "-OutFile:a.txt"',
+    'iwr -Uri:https://example.com "-Method:Post"',
+    'gzip Cargo.toml',
+    'zip out.zip Cargo.toml',
+    'rsync -a src/ dst/',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    '& (Get-Content Cargo.toml)',
+    '& (Get-Content Cargo.toml) 2>&1',
+    'iwr -Uri:https://example.com -Method:Get',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});

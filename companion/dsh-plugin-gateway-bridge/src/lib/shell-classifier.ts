@@ -43,6 +43,10 @@ const POSIX_MUTATING_COMMANDS = new Set([
   'robocopy',
   'xcopy',
   'wsl',
+  'gzip',
+  'gunzip',
+  'zip',
+  'rsync',
 ]);
 
 const PWSH_MUTATING_COMMANDS = new Set([
@@ -116,9 +120,18 @@ const PWSH_MUTATING_COMMANDS = new Set([
   'set-alias',
   'gal',
   'get-alias',
+  'new-alias',
+  'nal',
+  'invoke-item',
+  'ii',
   'robocopy',
   'xcopy',
   'wsl',
+  'gzip',
+  'gunzip',
+  'zip',
+  'unzip',
+  'rsync',
 ]);
 
 const GIT_READ_ONLY_SUBCOMMANDS = new Set([
@@ -298,7 +311,11 @@ function isObfuscatedToken(
   );
 }
 
-function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+function isMutatingGitInvocation(
+  tokens: readonly string[],
+  tokenLiterals: readonly string[][],
+  toolName: ShellKind,
+): boolean {
   let idx = 1;
   while (idx < tokens.length) {
     const rawTok = tokens[idx];
@@ -361,13 +378,30 @@ function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind)
 
     const rest = tokens.slice(idx + 1);
     if (GIT_READ_ONLY_SUBCOMMANDS.has(tok)) {
-      for (const arg of rest) {
+      for (let offset = 0; offset < rest.length; offset += 1) {
+        const arg = rest[offset];
+        const tokIndex = idx + 1 + offset;
         if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
           return true;
         }
         const lowerArg = arg.toLowerCase();
         if (lowerArg === '--output' || lowerArg.startsWith('--output=')) {
           return true;
+        }
+        if (lowerArg.includes('__str__')) {
+          if (arg === '__STR__') {
+            if (tokenLiterals[tokIndex]?.length !== 1) {
+              return true;
+            }
+            const decoded = decodeShellLiteral(tokenLiterals[tokIndex][0]).toLowerCase();
+            if (decoded.startsWith('-')) {
+              return true;
+            }
+          } else if (
+            !/^(?:--grep=|--author=|--committer=|--format=|--pretty=|-s|-g)/i.test(lowerArg)
+          ) {
+            return true;
+          }
         }
       }
       return false;
@@ -490,6 +524,51 @@ function getPackageManagerMutatingSet(head: string): ReadonlySet<string> | undef
   return undefined;
 }
 
+function scanSedDelimitedPart(script: string, start: number, delim: string, allowBrackets: boolean): number {
+  let i = start;
+  const len = script.length;
+  while (i < len) {
+    const ch = script[i];
+    if (ch === '\\') {
+      if (i + 1 >= len) {
+        return -1;
+      }
+      i += 2;
+      continue;
+    }
+    if (allowBrackets && ch === '[' && delim !== '[') {
+      i += 1;
+      if (i < len && script[i] === '^') {
+        i += 1;
+      }
+      if (i < len && script[i] === ']') {
+        i += 1;
+      }
+      while (i < len && script[i] !== ']') {
+        if (script[i] === '[' && (script[i + 1] === ':' || script[i + 1] === '.' || script[i + 1] === '=')) {
+          const kind = script[i + 1];
+          const closePos = script.indexOf(`${kind}]`, i + 2);
+          if (closePos >= 0) {
+            i = closePos + 2;
+            continue;
+          }
+        }
+        i += 1;
+      }
+      if (i >= len) {
+        return -1;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === delim) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 function isMutatingSedScript(script: string): boolean {
   let i = 0;
   const len = script.length;
@@ -523,21 +602,15 @@ function isMutatingSedScript(script: string): boolean {
       }
       if (ch === '/' || ch === '\\') {
         const delim = ch === '\\' ? script[i + 1] : '/';
-        i += ch === '\\' ? 2 : 1;
+        const patStart = i + (ch === '\\' ? 2 : 1);
         if (!delim) {
           return true;
         }
-        while (i < len) {
-          if (script[i] === '\\') {
-            i += 2;
-            continue;
-          }
-          if (script[i] === delim) {
-            i += 1;
-            break;
-          }
-          i += 1;
+        const nextIdx = scanSedDelimitedPart(script, patStart, delim, true);
+        if (nextIdx < 0) {
+          return true;
         }
+        i = nextIdx;
         continue;
       }
       break;
@@ -565,22 +638,11 @@ function isMutatingSedScript(script: string): boolean {
       }
       i += 1;
       for (let part = 0; part < 2; part += 1) {
-        let closed = false;
-        while (i < len) {
-          if (script[i] === '\\') {
-            i += 2;
-            continue;
-          }
-          if (script[i] === delim) {
-            i += 1;
-            closed = true;
-            break;
-          }
-          i += 1;
-        }
-        if (!closed) {
+        const nextIdx = scanSedDelimitedPart(script, i, delim, cmd === 's' && part === 0);
+        if (nextIdx < 0) {
           return true;
         }
+        i = nextIdx;
       }
       if (cmd === 's') {
         let flags = '';
@@ -930,23 +992,66 @@ function isMutatingWgetInvocation(tokens: readonly string[], toolName: ShellKind
   return false;
 }
 
-function isMutatingCurlInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+function isMutatingCurlInvocation(
+  tokens: readonly string[],
+  tokenLiterals: readonly string[][],
+  toolName: ShellKind,
+): boolean {
   let positionalCount = 0;
   let hasStrPositional = false;
 
   for (let i = 1; i < tokens.length; i += 1) {
-    const arg = tokens[i];
-    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+    const rawArg = tokens[i];
+    if (isObfuscatedToken(rawArg, toolName, { allowStrMask: true })) {
       return true;
+    }
+
+    let arg = rawArg;
+    let fromQuoted = false;
+    if (rawArg.toLowerCase().includes('__str__')) {
+      if (rawArg === '__STR__') {
+        if (tokenLiterals[i]?.length !== 1) {
+          return true;
+        }
+        const decoded = decodeShellLiteral(tokenLiterals[i][0]);
+        if (decoded.startsWith('-')) {
+          arg = decoded;
+          fromQuoted = true;
+        }
+      } else if (!rawArg.startsWith('--url=') && !rawArg.startsWith('-H') && !rawArg.startsWith('--header=')) {
+        // Mixed __STR__ inside flags like -o__STR__ or --output=__STR__
+        const unmaskedPrefix = rawArg.split('__STR__')[0];
+        if (!unmaskedPrefix.startsWith('-')) {
+          return true;
+        }
+      }
     }
 
     if (arg.startsWith('--')) {
       if (
-        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|cookie-jar|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
+        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|cookie-jar|stderr|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
           arg,
         )
       ) {
         return true;
+      }
+      if (arg === '--url') {
+        if (i + 1 >= tokens.length) {
+          return true;
+        }
+        positionalCount += 1;
+        if (tokens[i + 1].toLowerCase().includes('__str__')) {
+          hasStrPositional = true;
+        }
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--url=')) {
+        positionalCount += 1;
+        if (arg.toLowerCase().includes('__str__')) {
+          hasStrPositional = true;
+        }
+        continue;
       }
       if (arg === '--request') {
         if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
@@ -1003,9 +1108,9 @@ function isMutatingCurlInvocation(tokens: readonly string[], toolName: ShellKind
       continue;
     }
 
-    if (!arg.startsWith('-')) {
+    if (!arg.startsWith('-') || fromQuoted) {
       positionalCount += 1;
-      if (arg.toLowerCase().includes('__str__')) {
+      if (rawArg.toLowerCase().includes('__str__')) {
         hasStrPositional = true;
       }
     }
@@ -1014,15 +1119,35 @@ function isMutatingCurlInvocation(tokens: readonly string[], toolName: ShellKind
   return hasStrPositional && positionalCount > 1;
 }
 
-function isMutatingPwshWebInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+function isMutatingPwshWebInvocation(
+  tokens: readonly string[],
+  tokenLiterals: readonly string[][],
+  toolName: ShellKind,
+): boolean {
   let positionalCount = 0;
   let hasStrPositional = false;
 
   for (let i = 1; i < tokens.length; i += 1) {
-    const arg = tokens[i];
-    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+    const rawArg = tokens[i];
+    if (isObfuscatedToken(rawArg, toolName, { allowStrMask: true })) {
       return true;
     }
+
+    let arg = rawArg;
+    if (rawArg.toLowerCase().includes('__str__')) {
+      if (rawArg === '__STR__') {
+        if (tokenLiterals[i]?.length !== 1) {
+          return true;
+        }
+        const decoded = decodeShellLiteral(tokenLiterals[i][0]);
+        if (decoded.startsWith('-')) {
+          arg = decoded;
+        }
+      } else if (!/^-(?:uri|headers|useragent|contenttype):/i.test(rawArg)) {
+        return true;
+      }
+    }
+
     if (/^-(?:outfile|body|infile)(?::|$)/i.test(arg)) {
       return true;
     }
@@ -1036,6 +1161,13 @@ function isMutatingPwshWebInvocation(tokens: readonly string[], toolName: ShellK
     if (/^-method:/i.test(arg)) {
       if (!isAllowedHttpMethod(arg.slice('-method:'.length), toolName)) {
         return true;
+      }
+      continue;
+    }
+    if (/^-uri:/i.test(arg)) {
+      positionalCount += 1;
+      if (rawArg.toLowerCase().includes('__str__')) {
+        hasStrPositional = true;
       }
       continue;
     }
@@ -1054,7 +1186,7 @@ function isMutatingPwshWebInvocation(tokens: readonly string[], toolName: ShellK
     }
     if (!arg.startsWith('-')) {
       positionalCount += 1;
-      if (arg.toLowerCase().includes('__str__')) {
+      if (rawArg.toLowerCase().includes('__str__')) {
         hasStrPositional = true;
       }
     }
@@ -1066,15 +1198,16 @@ function isMutatingPwshWebInvocation(tokens: readonly string[], toolName: ShellK
 function isMutatingHttpFetchInvocation(
   head: 'curl' | 'invoke-webrequest' | 'iwr' | 'wget',
   tokens: readonly string[],
+  tokenLiterals: readonly string[][],
   toolName: ShellKind,
 ): boolean {
   if (head === 'wget') {
     return isMutatingWgetInvocation(tokens, toolName);
   }
   if (head === 'curl') {
-    return isMutatingCurlInvocation(tokens, toolName);
+    return isMutatingCurlInvocation(tokens, tokenLiterals, toolName);
   }
-  return isMutatingPwshWebInvocation(tokens, toolName);
+  return isMutatingPwshWebInvocation(tokens, tokenLiterals, toolName);
 }
 
 function mapSegmentTokenLiterals(segment: string, literals: readonly string[], remainingTokenCount: number): string[][] {
@@ -1331,8 +1464,19 @@ function hasSuspiciousPwshCallExpression(unquoted: string): boolean {
         }
         const inner = unquoted.slice(bodyStart, j - 1);
         if (
-          /\b(?:gal|get-alias|gi|get-item|get-childitem|gci|gcm|get-command)\b|__sub__|__str__/i.test(inner)
+          /\b(?:echo|write-output|gal|get-alias|gi|get-item|get-childitem|gci|gcm|get-command)\b|(?:function|alias|variable|env):|__sub__|__str__/i.test(
+            inner,
+          )
         ) {
+          return true;
+        }
+        // Fail closed if trailing arguments follow `&(...)` before the next separator
+        const cleanedAfter = unquoted
+          .slice(j)
+          .replace(/(?:^|(?<=[\s;|&({]))(?:\d+)?>&[012](?=$|[\s;|&)}])/g, ' ');
+        const sepMatch = /[;|&}\r\n)]/.exec(cleanedAfter);
+        const trailing = (sepMatch ? cleanedAfter.slice(0, sepMatch.index) : cleanedAfter).trim();
+        if (trailing.length > 0) {
           return true;
         }
       }
@@ -1373,6 +1517,7 @@ function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boole
 
   if (
     normalizedHead.startsWith('-') ||
+    normalizedHead.startsWith('__') ||
     normalizedHead.includes('__str__') ||
     normalizedHead.includes('__sub__') ||
     normalizedHead.includes('$') ||
@@ -1418,7 +1563,8 @@ function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boole
   }
 
   if (normalizedHead === 'git') {
-    return isMutatingGitInvocation(tokens, toolName);
+    const tokenLiterals = mapSegmentTokenLiterals(entry.text, entry.literals, tokens.length);
+    return isMutatingGitInvocation(tokens, tokenLiterals, toolName);
   }
 
   if (AWK_HEADS.has(normalizedHead)) {
@@ -1461,7 +1607,8 @@ function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boole
     normalizedHead === 'iwr' ||
     normalizedHead === 'wget'
   ) {
-    return isMutatingHttpFetchInvocation(normalizedHead, tokens, toolName);
+    const tokenLiterals = mapSegmentTokenLiterals(entry.text, entry.literals, tokens.length);
+    return isMutatingHttpFetchInvocation(normalizedHead, tokens, tokenLiterals, toolName);
   }
 
   return false;
