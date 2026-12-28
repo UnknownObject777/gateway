@@ -9,7 +9,7 @@ import {
   type WorkflowScene,
 } from './types.js';
 
-const MUTATING_FILE_TOOLS = new Set(['edit', 'write', 'apply_patch']);
+export const MUTATING_FILE_TOOLS: ReadonlySet<string> = new Set(['edit', 'write', 'apply_patch']);
 
 export function evaluateToolLock(
   scene: WorkflowScene,

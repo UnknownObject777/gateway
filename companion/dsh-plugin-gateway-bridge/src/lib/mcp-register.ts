@@ -43,6 +43,15 @@ export function registerGatewayMcpServer(
   let unregister: (() => void | Promise<void>) | undefined;
   let disposed = false;
 
+  const disposeRegistered = (): void | Promise<void> => {
+    if (typeof unregister === 'function') {
+      const fn = unregister;
+      unregister = undefined;
+      return fn();
+    }
+    return undefined;
+  };
+
   const registerOnContext = (targetCtx: GatewayBridgePluginContext): void => {
     if (disposed || unregister !== undefined) {
       return;
@@ -51,24 +60,15 @@ export function registerGatewayMcpServer(
       (targetCtx.mcpManager as McpManagerService | undefined) ??
       (targetCtx.get?.('mcpManager') as McpManagerService | undefined);
     unregister = tryRegisterGatewayMcp(manager, gatewayUrl, ctx.logger);
-    if (disposed && typeof unregister === 'function') {
-      const fn = unregister;
-      unregister = undefined;
-      void fn();
+    if (disposed) {
+      void disposeRegistered();
     }
   };
 
   if (typeof ctx.inject === 'function') {
     ctx.inject(['mcpManager'], (childCtx) => {
       registerOnContext(childCtx);
-      return () => {
-        if (typeof unregister === 'function') {
-          const fn = unregister;
-          unregister = undefined;
-          return fn();
-        }
-        return undefined;
-      };
+      return () => disposeRegistered();
     });
   } else {
     registerOnContext(ctx);
@@ -76,11 +76,6 @@ export function registerGatewayMcpServer(
 
   return () => {
     disposed = true;
-    if (typeof unregister === 'function') {
-      const fn = unregister;
-      unregister = undefined;
-      return fn();
-    }
-    return undefined;
+    return disposeRegistered();
   };
 }

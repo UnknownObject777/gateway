@@ -769,3 +769,85 @@ test('BridgeStateStore bounds runIdBySession/policyByRunId at 256, clears on dis
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('tools/pre-execute enforces shell-aware quoting, unclosed-quote fail-closed, and grouping delimiters', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'echo "`echo hello`" && rm -rf .',
+    'echo "$(echo \'"\')" && rm -rf .',
+    "echo 'foo\\' && rm -rf .",
+    'git status && (rm -rf .)',
+    '{ rm -rf .; }',
+    '{rm -rf .;}',
+    '$(echo rm) -rf .',
+    'r$(echo m) -rf .',
+    '{r,m}m -rf .',
+    'r{m,v} -rf .',
+    'echo "hello',
+    "echo 'hello",
+    'echo "hello\\"',
+    'echo $(touch pwned',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'echo "`echo hello`"',
+    'echo "$(echo \'"\')"',
+    "echo 'foo\\'",
+    '(git status)',
+    '{ git status; }',
+    'ls src/{lib,tests}',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'Write-Output "C:\\" ; Remove-Item a.txt',
+    'Get-ChildItem "C:\\dir\\" ; Remove-Item a.txt',
+    'Write-Output \\$(Remove-Item a.txt)',
+    '&(Remove-Item a.txt)',
+    '& (Remove-Item a.txt)',
+    '&{Remove-Item a.txt}',
+    'Get-Content Cargo.toml; (Remove-Item a.txt)',
+    'Write-Output "a""b" ; Remove-Item a.txt',
+    "Write-Output 'a''b' ; Remove-Item a.txt",
+    'Write-Output "C:\\',
+    "Write-Output 'unclosed",
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    'Write-Output "C:\\"',
+    'Get-ChildItem "C:\\dir\\"',
+    '& (Get-Content Cargo.toml)',
+    'Write-Output "a""b"',
+    "Write-Output 'a''b'",
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});

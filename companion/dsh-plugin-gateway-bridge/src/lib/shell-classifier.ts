@@ -127,119 +127,269 @@ const CARGO_MUTATING_SUBCOMMANDS = new Set([
 ]);
 
 const NESTED_SHELL_PATTERN =
-  /(?:^|[;&|(\s])(?:(?:\/usr\/bin\/|\/bin\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\b|cmd(?:\.exe)?\s+\/[ck]\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:-[a-z]*\s+)*(?:-(?:c|command|encodedcommand|enc|file|f)\b))/i;
+  /(?:^|[;&|({}\s])(?:(?:\/usr\/bin\/|\/bin\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\b|cmd(?:\.exe)?\s+\/[ck]\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:-[a-z]*\s+)*(?:-(?:c|command|encodedcommand|enc|file|f)\b))/i;
 
 const INTERPRETER_INLINE_PATTERN =
-  /(?:^|[;&|(\s])(?:python3?|py|node|deno|bun|ruby|perl|php|lua)\s+(?:-[a-z]*\s+)*-[ce]\b/i;
+  /(?:^|[;&|({}\s])(?:python3?|py|node|deno|bun|ruby|perl|php|lua)\s+(?:-[a-z]*\s+)*-[ce]\b/i;
 
 const DOTNET_FILE_WRITE_PATTERN =
   /\[(?:system\.)?io\.(?:file|directory|fileinfo|directoryinfo|streamwriter)\]::(?:write|append|create|delete|move|copy|open|replace)|new-object\s+(?:system\.)?io\.(?:streamwriter|fileinfo|filestream)\b/i;
 
-function extractSubstitutions(command: string): string[] {
-  const extracted: string[] = [];
-  let inSingle = false;
-  let i = 0;
+type ShellKind = 'bash' | 'pwsh';
 
+interface ScanSpanResult {
+  endIndex: number;
+  unclosed: boolean;
+}
+
+interface ShellLexResult {
+  masked: string;
+  substitutions: string[];
+  hasUnclosed: boolean;
+}
+
+function scanSingleQuoted(command: string, start: number, shellKind: ShellKind): ScanSpanResult {
+  let i = start + 1;
   while (i < command.length) {
-    const ch = command[i];
-    if (ch === '\\' && !inSingle) {
-      i += 2;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = !inSingle;
-      i += 1;
-      continue;
-    }
-    if (!inSingle && ch === '$' && command[i + 1] === '(') {
-      let depth = 1;
-      let j = i + 2;
-      let innerSingle = false;
-      let innerDouble = false;
-      while (j < command.length && depth > 0) {
-        const inner = command[j];
-        if (inner === '\\' && !innerSingle) {
-          j += 2;
-          continue;
-        }
-        if (inner === "'" && !innerDouble) {
-          innerSingle = !innerSingle;
-        } else if (inner === '"' && !innerSingle) {
-          innerDouble = !innerDouble;
-        } else if (!innerSingle && !innerDouble) {
-          if (inner === '(') depth += 1;
-          else if (inner === ')') depth -= 1;
-        }
-        j += 1;
+    if (command[i] === "'") {
+      if (shellKind === 'pwsh' && command[i + 1] === "'") {
+        i += 2;
+        continue;
       }
-      extracted.push(command.slice(i + 2, depth === 0 ? j - 1 : j));
-      i = j;
-      continue;
-    }
-    if (!inSingle && ch === '`') {
-      let j = i + 1;
-      while (j < command.length && command[j] !== '`') {
-        if (command[j] === '\\') j += 2;
-        else j += 1;
-      }
-      extracted.push(command.slice(i + 1, j));
-      i = j + 1;
-      continue;
+      return { endIndex: i + 1, unclosed: false };
     }
     i += 1;
   }
-
-  return extracted;
+  return { endIndex: command.length, unclosed: true };
 }
 
-function maskQuotedLiterals(command: string): string {
-  let result = '';
-  let i = 0;
-
+function scanBashBacktick(command: string, start: number, substitutions?: string[]): ScanSpanResult {
+  let i = start + 1;
   while (i < command.length) {
     const ch = command[i];
     if (ch === '\\') {
-      result += ch + (command[i + 1] ?? '');
+      if (i + 1 >= command.length) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      substitutions?.push(command.slice(start + 1, i));
+      return { endIndex: i + 1, unclosed: false };
+    }
+    if (ch === "'") {
+      const sq = scanSingleQuoted(command, i, 'bash');
+      if (sq.unclosed) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i = sq.endIndex;
+      continue;
+    }
+    if (ch === '"') {
+      const dq = scanDoubleQuoted(command, i, 'bash');
+      if (dq.unclosed) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i = dq.endIndex;
+      continue;
+    }
+    i += 1;
+  }
+  return { endIndex: command.length, unclosed: true };
+}
+
+function scanDoubleQuoted(
+  command: string,
+  start: number,
+  shellKind: ShellKind,
+  substitutions?: string[],
+): ScanSpanResult {
+  let i = start + 1;
+  while (i < command.length) {
+    const ch = command[i];
+    if (shellKind === 'bash' && ch === '\\') {
+      if (i + 1 >= command.length) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i += 2;
+      continue;
+    }
+    if (shellKind === 'pwsh' && ch === '`') {
+      if (i + 1 >= command.length) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      if (shellKind === 'pwsh' && command[i + 1] === '"') {
+        i += 2;
+        continue;
+      }
+      return { endIndex: i + 1, unclosed: false };
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      const sub = scanDollarParen(command, i, shellKind, substitutions);
+      if (sub.unclosed) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i = sub.endIndex;
+      continue;
+    }
+    if (shellKind === 'bash' && ch === '`') {
+      const bt = scanBashBacktick(command, i, substitutions);
+      if (bt.unclosed) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i = bt.endIndex;
+      continue;
+    }
+    i += 1;
+  }
+  return { endIndex: command.length, unclosed: true };
+}
+
+function scanDollarParen(
+  command: string,
+  start: number,
+  shellKind: ShellKind,
+  substitutions?: string[],
+): ScanSpanResult {
+  let i = start + 2;
+  let depth = 1;
+  while (i < command.length && depth > 0) {
+    const ch = command[i];
+    if ((shellKind === 'bash' && ch === '\\') || (shellKind === 'pwsh' && ch === '`')) {
+      if (i + 1 >= command.length) {
+        return { endIndex: command.length, unclosed: true };
+      }
       i += 2;
       continue;
     }
     if (ch === "'") {
-      i += 1;
-      while (i < command.length && command[i] !== "'") {
-        i += 1;
+      const sq = scanSingleQuoted(command, i, shellKind);
+      if (sq.unclosed) {
+        return { endIndex: command.length, unclosed: true };
       }
-      i += 1;
-      result += '__STR__';
+      i = sq.endIndex;
       continue;
     }
     if (ch === '"') {
-      i += 1;
-      while (i < command.length && command[i] !== '"') {
-        if (command[i] === '\\' || command[i] === '`') {
-          i += 2;
-        } else {
-          i += 1;
-        }
+      const dq = scanDoubleQuoted(command, i, shellKind);
+      if (dq.unclosed) {
+        return { endIndex: command.length, unclosed: true };
       }
-      i += 1;
-      result += '__STR__';
+      i = dq.endIndex;
       continue;
     }
-    result += ch;
+    if (shellKind === 'bash' && ch === '`') {
+      const bt = scanBashBacktick(command, i);
+      if (bt.unclosed) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i = bt.endIndex;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        substitutions?.push(command.slice(start + 2, i));
+        return { endIndex: i + 1, unclosed: false };
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return { endIndex: command.length, unclosed: true };
+}
+
+function scanShellLexemes(command: string, shellKind: ShellKind): ShellLexResult {
+  const substitutions: string[] = [];
+  let masked = '';
+  let i = 0;
+
+  while (i < command.length) {
+    const ch = command[i];
+    if ((shellKind === 'bash' && ch === '\\') || (shellKind === 'pwsh' && ch === '`')) {
+      if (i + 1 >= command.length) {
+        return { masked, substitutions, hasUnclosed: true };
+      }
+      masked += ch + command[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const sq = scanSingleQuoted(command, i, shellKind);
+      if (sq.unclosed) {
+        return { masked, substitutions, hasUnclosed: true };
+      }
+      masked += '__STR__';
+      i = sq.endIndex;
+      continue;
+    }
+    if (ch === '"') {
+      const dq = scanDoubleQuoted(command, i, shellKind, substitutions);
+      if (dq.unclosed) {
+        return { masked, substitutions, hasUnclosed: true };
+      }
+      masked += '__STR__';
+      i = dq.endIndex;
+      continue;
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      const sub = scanDollarParen(command, i, shellKind, substitutions);
+      if (sub.unclosed) {
+        return { masked, substitutions, hasUnclosed: true };
+      }
+      masked += '__SUB__';
+      i = sub.endIndex;
+      continue;
+    }
+    if (shellKind === 'bash' && ch === '`') {
+      const bt = scanBashBacktick(command, i, substitutions);
+      if (bt.unclosed) {
+        return { masked, substitutions, hasUnclosed: true };
+      }
+      masked += '__SUB__';
+      i = bt.endIndex;
+      continue;
+    }
+    masked += ch;
     i += 1;
   }
 
-  return result;
+  return { masked, substitutions, hasUnclosed: false };
+}
+
+function extractSubstitutions(command: string, shellKind: ShellKind): { substitutions: string[]; hasUnclosed: boolean } {
+  const { substitutions, hasUnclosed } = scanShellLexemes(command, shellKind);
+  return { substitutions, hasUnclosed };
+}
+
+function maskQuotedLiterals(command: string, shellKind: ShellKind): { masked: string; hasUnclosed: boolean } {
+  const { masked, hasUnclosed } = scanShellLexemes(command, shellKind);
+  return { masked, hasUnclosed };
 }
 
 function hasFileRedirection(unquoted: string): boolean {
-  const withoutFdDuplication = unquoted.replace(/(?:^|(?<=[\s;|&(]))(?:\d+)?>&[012](?=$|[\s;|&)])/g, ' ');
+  const withoutFdDuplication = unquoted.replace(/(?:^|(?<=[\s;|&({]))(?:\d+)?>&[012](?=$|[\s;|&)}])/g, ' ');
   return />/.test(withoutFdDuplication);
 }
 
-function splitSegments(unquoted: string): string[] {
+function splitSegments(unquoted: string, shellKind: ShellKind): string[] {
+  const separator =
+    shellKind === 'pwsh'
+      ? /(?:&&|\|\||[;|\r\n(){}])+/
+      : /(?:&&|\|\||[;|\r\n()]|(?:^|(?<=[\s;&|()]))\{(?=$|\s)|(?:^|(?<=[\s;&|()]))\}(?=$|[\s;&|()]))+/;
   return unquoted
-    .split(/(?:&&|\|\||[;|\r\n])+/)
+    .split(separator)
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0);
 }
@@ -250,7 +400,7 @@ function extractCommandTokens(segment: string): string[] {
 
   while (idx < tokens.length) {
     const tok = tokens[idx];
-    if (tok === '&' || tok === 'command' || tok === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+    if (tok === '&' || tok === '@' || tok === 'command' || tok === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
       idx += 1;
       continue;
     }
@@ -291,7 +441,7 @@ function isMutatingGitInvocation(tokens: readonly string[]): boolean {
   return false;
 }
 
-function isMutatingSegment(toolName: 'bash' | 'pwsh', segment: string): boolean {
+function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
   const tokens = extractCommandTokens(segment);
   if (tokens.length === 0) {
     return false;
@@ -308,7 +458,15 @@ function isMutatingSegment(toolName: 'bash' | 'pwsh', segment: string): boolean 
   const baseHead = head.includes('/') ? (head.split('/').pop() ?? head) : head;
   const normalizedHead = baseHead.includes('\\') ? (baseHead.split('\\').pop() ?? baseHead) : baseHead;
 
-  if (normalizedHead === '__str__' || normalizedHead.includes('__str__')) {
+  if (
+    normalizedHead.includes('__str__') ||
+    normalizedHead.includes('__sub__') ||
+    normalizedHead.includes('$') ||
+    normalizedHead.includes('{') ||
+    normalizedHead.includes('}') ||
+    normalizedHead.includes('(') ||
+    normalizedHead.includes(')')
+  ) {
     return true;
   }
 
@@ -366,7 +524,7 @@ function isMutatingSegment(toolName: 'bash' | 'pwsh', segment: string): boolean 
   return false;
 }
 
-export function isMutatingShellCommand(toolName: 'bash' | 'pwsh', command?: string, depth = 0): boolean {
+export function isMutatingShellCommand(toolName: ShellKind, command?: string, depth = 0): boolean {
   if (depth > 4) {
     return true;
   }
@@ -383,18 +541,22 @@ export function isMutatingShellCommand(toolName: 'bash' | 'pwsh', command?: stri
     return true;
   }
 
-  for (const nested of extractSubstitutions(trimmed)) {
+  const extracted = extractSubstitutions(trimmed, toolName);
+  if (extracted.hasUnclosed) {
+    return true;
+  }
+  for (const nested of extracted.substitutions) {
     if (isMutatingShellCommand(toolName, nested, depth + 1)) {
       return true;
     }
   }
 
-  const unquoted = maskQuotedLiterals(trimmed);
-  if (hasFileRedirection(unquoted)) {
+  const { masked: unquoted, hasUnclosed } = maskQuotedLiterals(trimmed, toolName);
+  if (hasUnclosed || hasFileRedirection(unquoted)) {
     return true;
   }
 
-  for (const segment of splitSegments(unquoted)) {
+  for (const segment of splitSegments(unquoted, toolName)) {
     if (isMutatingSegment(toolName, segment)) {
       return true;
     }

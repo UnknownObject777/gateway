@@ -1,6 +1,6 @@
 import { installScopedFetchInterceptor } from './fetch-policy.js';
 import { BridgeStateStore } from './headers.js';
-import { evaluatePreExecuteDecision, evaluateToolLock, toPreToolDenial } from './lock-guard.js';
+import { evaluatePreExecuteDecision, evaluateToolLock, MUTATING_FILE_TOOLS, toPreToolDenial } from './lock-guard.js';
 import { registerGatewayMcpServer } from './mcp-register.js';
 import {
   normalizePluginConfig,
@@ -23,8 +23,6 @@ import {
   type ToolResultContext,
   type WorkflowScene,
 } from './types.js';
-
-const MUTATING_FILE_TOOL_NAMES = new Set(['edit', 'write', 'apply_patch']);
 
 function registerEffectCleanup(
   ctx: GatewayBridgePluginContext,
@@ -118,7 +116,7 @@ function attachStoreToContext(
       if (!exec || !result || result.isError) {
         return;
       }
-      if (MUTATING_FILE_TOOL_NAMES.has(exec.name.trim().toLowerCase())) {
+      if (MUTATING_FILE_TOOLS.has(exec.name.trim().toLowerCase())) {
         store.scheduleGitDirty();
       }
     },
