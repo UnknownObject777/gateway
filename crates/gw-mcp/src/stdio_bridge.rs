@@ -327,12 +327,13 @@ impl SseEventUnwrapper {
         }
         if let Some(rest) = line.strip_prefix("data:") {
             let payload = rest.strip_prefix(' ').unwrap_or(rest);
-            if self.data_bytes.saturating_add(payload.len()) > MAX_SSE_BUFFER_BYTES {
+            let line_cost = payload.len().saturating_add(1);
+            if self.data_bytes.saturating_add(line_cost) > MAX_SSE_BUFFER_BYTES {
                 return Err(McpError::Transport(format!(
                     "SSE event data exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
                 )));
             }
-            self.data_bytes += payload.len();
+            self.data_bytes += line_cost;
             self.data_lines.push(payload.to_string());
         }
         Ok(None)
@@ -361,7 +362,7 @@ mod tests {
     #[test]
     fn sse_unwrapper_rejects_cumulative_data_lines_exceeding_max_buffer_without_flush() {
         let mut unwrapper = SseEventUnwrapper::default();
-        let payload = "a".repeat(1024 * 1024);
+        let payload = "a".repeat(1024 * 1024 - 1);
         let line = format!("data: {payload}\n");
 
         for _ in 0..4 {
@@ -374,6 +375,30 @@ mod tests {
         let err = unwrapper
             .push_bytes(b"data: x\n")
             .expect_err("5th data line exceeding MAX_SSE_BUFFER_BYTES must fail");
+        assert!(
+            matches!(err, McpError::Transport(_)),
+            "expected McpError::Transport, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn sse_unwrapper_rejects_repeated_empty_data_lines_exceeding_max_buffer() {
+        let mut unwrapper = SseEventUnwrapper::default();
+        let chunk = "data:\n".repeat(10_000);
+        let mut hit_err = None;
+
+        for _ in 0..500 {
+            match unwrapper.push_bytes(chunk.as_bytes()) {
+                Ok(events) => assert_eq!(events, Vec::<String>::new()),
+                Err(err) => {
+                    hit_err = Some(err);
+                    break;
+                }
+            }
+        }
+
+        let err =
+            hit_err.expect("repeated empty data: lines exceeding MAX_SSE_BUFFER_BYTES must fail");
         assert!(
             matches!(err, McpError::Transport(_)),
             "expected McpError::Transport, got {err:?}"

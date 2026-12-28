@@ -33,13 +33,17 @@ impl McpError {
 
     #[must_use]
     pub fn scrubbed(&self, redactor: &SecretRedactor) -> Self {
+        self.map_message(|msg| redactor.redact(msg))
+    }
+
+    pub(crate) fn map_message(&self, f: impl FnOnce(&str) -> String) -> Self {
         match self {
-            Self::Serialization(msg) => Self::Serialization(redactor.redact(msg)),
-            Self::InvalidInput(msg) => Self::InvalidInput(redactor.redact(msg)),
-            Self::NotFound(msg) => Self::NotFound(redactor.redact(msg)),
-            Self::PathTraversal(msg) => Self::PathTraversal(redactor.redact(msg)),
-            Self::Io(msg) => Self::Io(redactor.redact(msg)),
-            Self::Transport(msg) => Self::Transport(redactor.redact(msg)),
+            Self::Serialization(msg) => Self::Serialization(f(msg)),
+            Self::InvalidInput(msg) => Self::InvalidInput(f(msg)),
+            Self::NotFound(msg) => Self::NotFound(f(msg)),
+            Self::PathTraversal(msg) => Self::PathTraversal(f(msg)),
+            Self::Io(msg) => Self::Io(f(msg)),
+            Self::Transport(msg) => Self::Transport(f(msg)),
         }
     }
 }

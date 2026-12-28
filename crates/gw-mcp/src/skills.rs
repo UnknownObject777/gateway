@@ -82,14 +82,7 @@ pub(crate) fn scrub_error(
     redactor: &SecretRedactor,
     telemetry: Option<&TelemetrySink>,
 ) -> McpError {
-    let raw = err.to_string();
-    let (_, count) = redactor.redact_and_count(&raw);
-    if count > 0 {
-        if let Some(sink) = telemetry {
-            sink.increment_redactions(count);
-        }
-    }
-    err.scrubbed(redactor)
+    err.map_message(|msg| scrub_text(msg, redactor, telemetry))
 }
 
 fn scrub_text(input: &str, redactor: &SecretRedactor, telemetry: Option<&TelemetrySink>) -> String {
