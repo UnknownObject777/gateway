@@ -40,8 +40,32 @@ export function isGatewayHeaderTarget(
   return typeof request.baseURL === 'string' && isGatewayRequestUrl(request.baseURL, normalizedGatewayUrl);
 }
 
+export const MAX_CACHED_RUN_ENTRIES = 256;
+
 function sanitizeHeaderValue(value: string): string {
-  return value.replace(/[\r\n]+/g, ' ').trim();
+  return value.replace(/[\r\n\0]+/g, ' ').trim();
+}
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next();
+    if (!oldest.done) {
+      map.delete(oldest.value);
+    }
+  }
+  map.set(key, value);
+}
+
+function getBoundedMapEntry<K, V>(map: Map<K, V>, key: K): V | undefined {
+  if (!map.has(key)) {
+    return undefined;
+  }
+  const value = map.get(key) as V;
+  map.delete(key);
+  map.set(key, value);
+  return value;
 }
 
 export class BridgeStateStore {
@@ -62,8 +86,8 @@ export class BridgeStateStore {
     this.gatewayUrl = normalizeGatewayBaseUrl(config.gatewayUrl);
     this.scene = config.scene;
     this.classification = config.classification;
-    this.worktreeId = config.worktreeId;
-    this.runId = config.runId;
+    this.setWorktreeId(config.worktreeId);
+    this.setRunId(config.runId);
     this.activePolicy = defaultPolicyForScene(config.scene);
   }
 
@@ -81,10 +105,11 @@ export class BridgeStateStore {
   }
 
   setRunId(runId: string | undefined, sessionId?: string): void {
-    const normalized = runId && runId.trim().length > 0 ? sanitizeHeaderValue(runId) : undefined;
+    const sanitized = runId ? sanitizeHeaderValue(runId) : '';
+    const normalized = sanitized.length > 0 ? sanitized : undefined;
     if (sessionId) {
       if (normalized) {
-        this.runIdBySession.set(sessionId, normalized);
+        setBoundedMapEntry(this.runIdBySession, sessionId, normalized, MAX_CACHED_RUN_ENTRIES);
       } else {
         this.runIdBySession.delete(sessionId);
       }
@@ -94,8 +119,13 @@ export class BridgeStateStore {
   }
 
   setWorktreeId(worktreeId: string | undefined): void {
-    this.worktreeId =
-      worktreeId && worktreeId.trim().length > 0 ? sanitizeHeaderValue(worktreeId) : undefined;
+    const sanitized = worktreeId ? sanitizeHeaderValue(worktreeId) : '';
+    this.worktreeId = sanitized.length > 0 ? sanitized : undefined;
+  }
+
+  clear(): void {
+    this.runIdBySession.clear();
+    this.policyByRunId.clear();
   }
 
   updateDiagnostics(patch: Partial<LocalDiagnostics>): LocalDiagnostics {
@@ -126,31 +156,39 @@ export class BridgeStateStore {
 
   recordResponseHeaders(headers: Headers, requestRunId?: string): void {
     const policyHeader = headers.get('x-harness-policy')?.trim();
-    const tierHeader = headers.get('x-active-tier')?.trim();
-    const trustHeader = headers.get('x-route-trust-level')?.trim();
+    const tierHeader = headers.get('x-active-tier');
+    const trustHeader = headers.get('x-route-trust-level');
 
     if (policyHeader && VALID_HARNESS_POLICIES.has(policyHeader as HarnessPolicy)) {
       this.activePolicy = policyHeader as HarnessPolicy;
     }
-    if (tierHeader && tierHeader.length > 0) {
-      this.activeTier = sanitizeHeaderValue(tierHeader);
+    const sanitizedTier = tierHeader ? sanitizeHeaderValue(tierHeader) : '';
+    if (sanitizedTier.length > 0) {
+      this.activeTier = sanitizedTier;
     }
-    if (trustHeader && trustHeader.length > 0) {
-      this.routeTrustLevel = sanitizeHeaderValue(trustHeader);
+    const sanitizedTrust = trustHeader ? sanitizeHeaderValue(trustHeader) : '';
+    if (sanitizedTrust.length > 0) {
+      this.routeTrustLevel = sanitizedTrust;
     }
 
-    if (requestRunId && requestRunId.trim().length > 0) {
-      this.policyByRunId.set(requestRunId.trim(), {
-        activePolicy: this.activePolicy,
-        ...(this.activeTier !== undefined ? { activeTier: this.activeTier } : {}),
-        ...(this.routeTrustLevel !== undefined ? { routeTrustLevel: this.routeTrustLevel } : {}),
-      });
+    const sanitizedRunId = requestRunId ? sanitizeHeaderValue(requestRunId) : '';
+    if (sanitizedRunId.length > 0) {
+      setBoundedMapEntry(
+        this.policyByRunId,
+        sanitizedRunId,
+        {
+          activePolicy: this.activePolicy,
+          ...(this.activeTier !== undefined ? { activeTier: this.activeTier } : {}),
+          ...(this.routeTrustLevel !== undefined ? { routeTrustLevel: this.routeTrustLevel } : {}),
+        },
+        MAX_CACHED_RUN_ENTRIES,
+      );
     }
   }
 
   getPolicyState(runId?: string): BridgePolicyState {
     if (runId) {
-      const scoped = this.policyByRunId.get(runId);
+      const scoped = getBoundedMapEntry(this.policyByRunId, runId);
       if (scoped) {
         return { ...scoped };
       }
@@ -188,10 +226,14 @@ export class BridgeStateStore {
       'X-Local-Diagnostics': `lsp_errors=${lspErrors};git_dirty=${gitDirty}`,
     };
 
+    const rawSessionRunId = request?.sessionId
+      ? getBoundedMapEntry(this.runIdBySession, request.sessionId)
+      : undefined;
+    const sanitizedSessionId = request?.sessionId ? sanitizeHeaderValue(request.sessionId) : '';
     const resolvedRunId =
-      (request?.sessionId ? this.runIdBySession.get(request.sessionId) : undefined) ??
+      rawSessionRunId ??
       this.runId ??
-      (request?.sessionId ? sanitizeHeaderValue(request.sessionId) : undefined);
+      (sanitizedSessionId.length > 0 ? sanitizedSessionId : undefined);
     if (resolvedRunId) {
       headers['X-Workflow-Run-Id'] = resolvedRunId;
     }

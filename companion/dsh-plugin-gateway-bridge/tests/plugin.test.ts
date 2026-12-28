@@ -628,3 +628,144 @@ test('bridge supports URL/Request fetch inputs, gateway-bridge/* events, and sus
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('tools/pre-execute fails closed on quoted and backslash-escaped command heads', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    "'rm' -rf ./tmp",
+    '"rm" -rf ./tmp',
+    'r\\m -rf ./tmp',
+    '\\rm -rf ./tmp',
+    "r'm' -rf ./tmp",
+    'env "rm" -rf ./tmp',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected obfuscated bash command to be denied: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    "& 'Remove-Item' a.txt",
+    '& "Set-Content" a.txt x',
+    "'Remove-Item' a.txt",
+    'r`m a.txt',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected obfuscated pwsh command to be denied: ${cmd}`);
+  }
+
+  // Legitimate read-only commands with quoted args or env assignments remain allowed
+  assert.equal((await runPreExecute('bash', 'rg "a > b" src/')).kind, 'allow');
+  assert.equal((await runPreExecute('bash', "FOO='bar' git status")).kind, 'allow');
+  assert.equal((await runPreExecute('pwsh', 'Get-Content Cargo.toml')).kind, 'allow');
+
+  await harness.dispose();
+});
+
+test('BridgeStateStore bounds runIdBySession/policyByRunId at 256, clears on dispose, and strips NUL bytes', async () => {
+  const originalFetch = globalThis.fetch;
+  const server = http.createServer((req, res) => {
+    const reqRunId = req.headers['x-workflow-run-id'];
+    const tier =
+      reqRunId === 'run_0' ? 'tier_0' : reqRunId === 'run_4' ? 'tier_4' : 'tier_recent';
+    const policy = reqRunId === 'run_0' ? 'lock_file_edit' : 'allow_scoped_write';
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'X-Harness-Policy': policy,
+      'X-Active-Tier': tier,
+    });
+    res.end('{}');
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const gatewayUrl = `http://127.0.0.1:${port}`;
+  const harness = createMockCordisContext();
+
+  try {
+    apply(harness.ctx, {
+      gatewayUrl,
+      scene: 'refactor',
+      classification: 'internal_L2',
+      runId: 'wf_default',
+    });
+
+    const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+
+    // Insert 260 sessions (> 256 limit): oldest 4 (sess_0..sess_3) must evict
+    for (let i = 0; i < 260; i += 1) {
+      controller.setRunId(`wf_${i}`, `sess_${i}`);
+    }
+
+    const evictedSessionHeaders = controller.buildRequestHeaders(undefined, {
+      baseURL: gatewayUrl,
+      sessionId: 'sess_0',
+    });
+    assert.equal(evictedSessionHeaders['X-Workflow-Run-Id'], 'wf_default');
+
+    const retainedSessionHeaders = controller.buildRequestHeaders(undefined, {
+      baseURL: gatewayUrl,
+      sessionId: 'sess_4',
+    });
+    assert.equal(retainedSessionHeaders['X-Workflow-Run-Id'], 'wf_4');
+
+    // Insert 260 run policy entries via scoped fetch (> 256 limit): run_0..run_3 must evict
+    for (let i = 0; i < 260; i += 1) {
+      const res = await globalThis.fetch(`${gatewayUrl}/v1/chat/completions`, {
+        headers: { 'X-Workflow-Run-Id': `run_${i}` },
+      });
+      await res.text();
+    }
+
+    // run_0 was evicted so getPolicyState('run_0') falls back to latest global state (allow_scoped_write / tier_recent)
+    assert.equal(controller.getPolicyState('run_0').activePolicy, 'allow_scoped_write');
+    assert.equal(controller.getPolicyState('run_0').activeTier, 'tier_recent');
+    // run_4 (entry #256 from end) is still retained with its scoped tier
+    assert.equal(controller.getPolicyState('run_4').activeTier, 'tier_4');
+
+    // NUL (\0) and CR/LF sanitization in header setters and waterfall injection
+    controller.setRunId('wf_nul\0evil\r\n');
+    controller.setWorktreeId('wt_\0\r\n_safe');
+    controller.setRunId('\0\r\n', 'sess_empty_after_sanitize');
+
+    const sanitizedHeaders = new Headers();
+    harness.waterfallSync(
+      'llm-pi-ai/request-headers',
+      { provider: 'gateway', model: 'm', baseURL: `${gatewayUrl}/v1`, sessionId: 'sess_empty_after_sanitize' },
+      sanitizedHeaders,
+      () => sanitizedHeaders,
+    );
+    assert.equal(sanitizedHeaders.get('x-workflow-run-id'), 'wf_nul evil');
+    assert.equal(sanitizedHeaders.get('x-worktree-id'), 'wt_ _safe');
+    assert.equal(sanitizedHeaders.get('x-workflow-run-id')?.includes('\0'), false);
+
+    // dispose() invokes ctx.effect cleanup to clear cached session/run maps
+    await harness.dispose();
+    assert.equal(globalThis.fetch, originalFetch);
+
+    const afterDisposeHeaders = controller.buildRequestHeaders(undefined, {
+      baseURL: gatewayUrl,
+      sessionId: 'sess_259',
+    });
+    assert.equal(afterDisposeHeaders['X-Workflow-Run-Id'], 'wf_nul evil');
+    assert.equal(controller.getPolicyState('run_4').activeTier, 'tier_recent');
+  } finally {
+    await harness.dispose();
+    assert.equal(globalThis.fetch, originalFetch);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

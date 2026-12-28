@@ -209,7 +209,7 @@ function maskQuotedLiterals(command: string): string {
         i += 1;
       }
       i += 1;
-      result += ' __STR__ ';
+      result += '__STR__';
       continue;
     }
     if (ch === '"') {
@@ -222,7 +222,7 @@ function maskQuotedLiterals(command: string): string {
         }
       }
       i += 1;
-      result += ' __STR__ ';
+      result += '__STR__';
       continue;
     }
     result += ch;
@@ -297,9 +297,20 @@ function isMutatingSegment(toolName: 'bash' | 'pwsh', segment: string): boolean 
     return false;
   }
 
+  if (toolName === 'bash' && tokens[0].includes('\\')) {
+    return true;
+  }
+  if (toolName === 'pwsh' && tokens[0].includes('`')) {
+    return true;
+  }
+
   const head = tokens[0].toLowerCase().replace(/\.exe$/, '');
   const baseHead = head.includes('/') ? (head.split('/').pop() ?? head) : head;
   const normalizedHead = baseHead.includes('\\') ? (baseHead.split('\\').pop() ?? baseHead) : baseHead;
+
+  if (normalizedHead === '__str__' || normalizedHead.includes('__str__')) {
+    return true;
+  }
 
   if (toolName === 'bash' && POSIX_MUTATING_COMMANDS.has(normalizedHead)) {
     return true;

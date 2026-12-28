@@ -78,6 +78,15 @@ function attachStoreToContext(
     'gateway-bridge: mcpManager registration',
   );
 
+  registerEffectCleanup(
+    ctx,
+    () => () => {
+      store.clear();
+    },
+    fallbackDisposers,
+    'gateway-bridge: clear cached state',
+  );
+
   subscribeEvent(
     ctx,
     'llm-pi-ai/request-headers',
