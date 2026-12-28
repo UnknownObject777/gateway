@@ -29,6 +29,7 @@ pub(crate) struct SkillsListArgs {
 #[schemars(crate = "rmcp::schemars")]
 pub(crate) struct SkillsReadArgs {
     /// Canonical skill directory name (e.g., 'tdd').
+    #[schemars(length(min = 1))]
     pub name: String,
 }
 

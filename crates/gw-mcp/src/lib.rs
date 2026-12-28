@@ -78,12 +78,7 @@ impl ControlPlane {
         let status = HealthStatus::with_runtime(&self.bind_addr, tracks, telemetry);
         let payload = serde_json::to_string(&status)
             .map_err(|err| McpError::Serialization(self.redact_str(&err.to_string())))?;
-        let (scrubbed, count) = self.redactor.redact_and_count(&payload);
-        if count > 0 {
-            if let Some(sink) = &self.telemetry {
-                sink.increment_redactions(count);
-            }
-        }
+        let scrubbed = self.redact_str(&payload);
         serde_json::from_str(&scrubbed)
             .map_err(|err| McpError::Serialization(self.redact_str(&err.to_string())))
     }

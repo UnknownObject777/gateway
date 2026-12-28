@@ -204,9 +204,10 @@ async fn streamable_http_mcp_initialize_tools_list_and_gateway_health() {
     .await;
     assert_eq!(list_resp.status(), 200);
     let list_frames = parse_sse_json_frames(&list_resp.text().await.expect("list body"));
-    let mut tool_names: Vec<&str> = list_frames[0]["result"]["tools"]
+    let tools = list_frames[0]["result"]["tools"]
         .as_array()
-        .expect("tools array")
+        .expect("tools array");
+    let mut tool_names: Vec<&str> = tools
         .iter()
         .map(|t| t["name"].as_str().expect("tool name"))
         .collect();
@@ -214,6 +215,14 @@ async fn streamable_http_mcp_initialize_tools_list_and_gateway_health() {
     assert_eq!(
         tool_names,
         vec!["gateway_health", "skills_list", "skills_read"]
+    );
+    let skills_read_tool = tools
+        .iter()
+        .find(|t| t["name"] == "skills_read")
+        .expect("skills_read tool schema");
+    assert_eq!(
+        skills_read_tool["inputSchema"]["properties"]["name"]["minLength"],
+        json!(1)
     );
 
     let health_raw = post_mcp_json(
@@ -635,4 +644,96 @@ async fn mcp_stdio_emits_valid_jsonrpc_error_and_returns_err_when_unreachable() 
     assert!(err_frame["error"]["message"]
         .as_str()
         .is_some_and(|m| !m.is_empty()));
+}
+
+#[tokio::test]
+async fn mcp_stdio_emits_jsonrpc_error_on_invalid_utf8_truncated_json_and_oversized_body() {
+    let app = Router::new()
+        .route(
+            "/invalid-utf8",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    vec![0xff_u8, 0xfe, 0xfd],
+                )
+            }),
+        )
+        .route(
+            "/truncated-json",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    r#"{"jsonrpc":"2.0","id":77,"result":"#,
+                )
+            }),
+        )
+        .route(
+            "/oversized-body",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    vec![b' '; 4 * 1024 * 1024 + 64],
+                )
+            }),
+        )
+        .route(
+            "/bad-sse",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    vec![b'd', b'a', b't', b'a', b':', b' ', 0xff, b'\n', b'\n'],
+                )
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    for (path, req_id) in [
+        ("/invalid-utf8", json!(101)),
+        ("/truncated-json", json!("req-trunc")),
+        ("/oversized-body", json!(202)),
+        ("/bad-sse", json!(303)),
+    ] {
+        let input = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "tools/list",
+            "params": {}
+        })
+        .to_string()
+            + "\n";
+        let mut output = Vec::new();
+        let res = run_mcp_stdio(
+            &format!("http://{addr}{path}"),
+            input.as_bytes(),
+            &mut output,
+            &client,
+        )
+        .await;
+
+        assert!(res.is_err(), "expected Err for {path}");
+        let text = String::from_utf8(output).expect("utf8 stdout");
+        let line = text
+            .lines()
+            .next()
+            .unwrap_or_else(|| panic!("expected JSON-RPC error line for {path}"));
+        let err_frame: Value = serde_json::from_str(line).expect("valid JSON-RPC error object");
+        assert_eq!(err_frame["jsonrpc"], "2.0");
+        assert_eq!(err_frame["id"], req_id);
+        assert_eq!(err_frame["error"]["code"], -32000);
+        assert!(err_frame["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()));
+    }
+
+    handle.abort();
 }

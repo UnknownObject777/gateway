@@ -124,24 +124,49 @@ async fn forward_jsonrpc_frame<W: AsyncWrite + Unpin>(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
-    if is_sse {
-        stream_sse_to_ndjson(&mut response, stdout).await?;
+    let mut emitted_any = false;
+    let forward_res = if is_sse {
+        stream_sse_to_ndjson(&mut response, stdout, &mut emitted_any).await
     } else {
-        let bytes = read_bounded_body(&mut response, MAX_SSE_BUFFER_BYTES).await?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| McpError::Transport("non-UTF-8 JSON response from MCP".to_string()))?;
-        let trimmed_resp = text.trim();
-        if !trimmed_resp.is_empty() {
-            write_ndjson_line(stdout, &compact_json_line(trimmed_resp)).await?;
+        emit_json_response(&mut response, stdout, &mut emitted_any).await
+    };
+
+    if let Err(err) = forward_res {
+        if !emitted_any {
+            let err_msg = err.to_string();
+            let _ = emit_jsonrpc_error(stdout, request_id.unwrap_or(Value::Null), -32000, &err_msg)
+                .await;
         }
+        return Err(err);
     }
 
+    Ok(())
+}
+
+async fn emit_json_response<W: AsyncWrite + Unpin>(
+    response: &mut reqwest::Response,
+    stdout: &mut W,
+    emitted_any: &mut bool,
+) -> Result<(), McpError> {
+    let bytes = read_bounded_body(response, MAX_SSE_BUFFER_BYTES).await?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| McpError::Transport("non-UTF-8 JSON response from MCP".to_string()))?;
+    let trimmed_resp = text.trim();
+    if !trimmed_resp.is_empty() {
+        let val: Value = serde_json::from_str(trimmed_resp)
+            .map_err(|err| McpError::Transport(format!("invalid JSON response from MCP: {err}")))?;
+        let compacted =
+            serde_json::to_string(&val).map_err(|err| McpError::Serialization(err.to_string()))?;
+        write_ndjson_line(stdout, &compacted).await?;
+        *emitted_any = true;
+    }
     Ok(())
 }
 
 async fn stream_sse_to_ndjson<W: AsyncWrite + Unpin>(
     response: &mut reqwest::Response,
     stdout: &mut W,
+    emitted_any: &mut bool,
 ) -> Result<(), McpError> {
     let mut unwrapper = SseEventUnwrapper::default();
 
@@ -153,11 +178,13 @@ async fn stream_sse_to_ndjson<W: AsyncWrite + Unpin>(
         let events = unwrapper.push_bytes(&chunk)?;
         for event_payload in events {
             write_ndjson_line(stdout, &compact_json_line(&event_payload)).await?;
+            *emitted_any = true;
         }
     }
 
     if let Some(trailing) = unwrapper.finish()? {
         write_ndjson_line(stdout, &compact_json_line(&trailing)).await?;
+        *emitted_any = true;
     }
 
     Ok(())
@@ -247,6 +274,7 @@ fn compact_json_line(raw: &str) -> String {
 struct SseEventUnwrapper {
     byte_buf: Vec<u8>,
     data_lines: Vec<String>,
+    data_bytes: usize,
 }
 
 impl SseEventUnwrapper {
@@ -269,7 +297,7 @@ impl SseEventUnwrapper {
             }
             let line = String::from_utf8(raw_line)
                 .map_err(|_| McpError::Transport("non-UTF-8 SSE line from MCP".to_string()))?;
-            if let Some(ev) = self.process_line(&line) {
+            if let Some(ev) = self.process_line(&line)? {
                 events.push(ev);
             }
         }
@@ -283,28 +311,35 @@ impl SseEventUnwrapper {
             }
             let line = String::from_utf8(std::mem::take(&mut self.byte_buf))
                 .map_err(|_| McpError::Transport("non-UTF-8 trailing SSE bytes".to_string()))?;
-            if let Some(ev) = self.process_line(&line) {
+            if let Some(ev) = self.process_line(&line)? {
                 return Ok(Some(ev));
             }
         }
         Ok(self.flush_event())
     }
 
-    fn process_line(&mut self, line: &str) -> Option<String> {
+    fn process_line(&mut self, line: &str) -> Result<Option<String>, McpError> {
         if line.is_empty() {
-            return self.flush_event();
+            return Ok(self.flush_event());
         }
         if line.starts_with(':') {
-            return None;
+            return Ok(None);
         }
         if let Some(rest) = line.strip_prefix("data:") {
             let payload = rest.strip_prefix(' ').unwrap_or(rest);
+            if self.data_bytes.saturating_add(payload.len()) > MAX_SSE_BUFFER_BYTES {
+                return Err(McpError::Transport(format!(
+                    "SSE event data exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+                )));
+            }
+            self.data_bytes += payload.len();
             self.data_lines.push(payload.to_string());
         }
-        None
+        Ok(None)
     }
 
     fn flush_event(&mut self) -> Option<String> {
+        self.data_bytes = 0;
         if self.data_lines.is_empty() {
             return None;
         }
@@ -315,6 +350,47 @@ impl SseEventUnwrapper {
             None
         } else {
             Some(trimmed.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_unwrapper_rejects_cumulative_data_lines_exceeding_max_buffer_without_flush() {
+        let mut unwrapper = SseEventUnwrapper::default();
+        let payload = "a".repeat(1024 * 1024);
+        let line = format!("data: {payload}\n");
+
+        for _ in 0..4 {
+            let events = unwrapper
+                .push_bytes(line.as_bytes())
+                .expect("chunks up to MAX_SSE_BUFFER_BYTES should fit");
+            assert_eq!(events, Vec::<String>::new());
+        }
+
+        let err = unwrapper
+            .push_bytes(b"data: x\n")
+            .expect_err("5th data line exceeding MAX_SSE_BUFFER_BYTES must fail");
+        assert!(
+            matches!(err, McpError::Transport(_)),
+            "expected McpError::Transport, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn sse_unwrapper_resets_data_bytes_on_flush() {
+        let mut unwrapper = SseEventUnwrapper::default();
+        let payload = "b".repeat(1024 * 1024);
+        let event = format!("data: {payload}\ndata: {payload}\n\n");
+
+        for _ in 0..3 {
+            let events = unwrapper
+                .push_bytes(event.as_bytes())
+                .expect("flushed events should reset data_bytes");
+            assert_eq!(events.len(), 1);
         }
     }
 }
