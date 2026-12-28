@@ -45,11 +45,21 @@ impl SecretSource {
 }
 
 /// Result of resolving a credential reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SecretResolution {
     pub key_name: String,
     pub value: String,
     pub source: SecretSource,
+}
+
+impl std::fmt::Debug for SecretResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretResolution")
+            .field("key_name", &self.key_name)
+            .field("value", &"[REDACTED]")
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 /// Zero-plaintext `Credential Broker` resolving `vault://<key_name>` via `SecretProvider` with

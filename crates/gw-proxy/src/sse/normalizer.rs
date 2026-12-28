@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -6,322 +6,26 @@ use bytes::Bytes;
 use gw_core::{
     calculate_cost_and_savings, ActiveTier, MiddlewareContext, OutboundStreamHook,
     ProjectClassification, ResolvedModelPricing, RouteTrustLevel, StreamChunkIr, TelemetryEvent,
-    TelemetrySink, ToolCallDeltaIr, TrackHealthRegistry, UsageIr, WorkflowScene,
+    TelemetrySink, TrackHealthRegistry, UsageIr, WorkflowScene,
 };
 use gw_vault::{SecretRedactor, StreamingRedactor};
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+use super::splitter::{SseLineSplitter, SseSplitError, MAX_SSE_FRAME_BYTES};
+use super::think::ThinkState;
+use super::tool_calls::ToolCallTracker;
 use crate::nim::{
     estimate_tokens_from_chars, normalize_finish_reason, parse_usage_value, FinishReasonOutcome,
 };
-
-/// Hard cap (`1 MiB`) on a single SSE line or accumulated event block before a delimiter.
-pub(crate) const MAX_SSE_FRAME_BYTES: usize = 1_048_576;
-
-const MAX_THINK_HOLDBACK_BYTES: usize = 18;
-
-const THINK_TAGS: [(&str, &str); 3] = [
-    ("<think>", "</think>"),
-    ("<thinking>", "</thinking>"),
-    ("<budget:thinking>", "</budget:thinking>"),
-];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SseSplitError {
-    FrameSizeLimitExceeded,
-    InvalidUtf8,
-}
-
-/// Strict WHATWG SSE line splitter (`\r\n`, `\r`, `\n` only) with byte-0 UTF-8 BOM stripping
-/// and a hard `MAX_SSE_FRAME_BYTES` (`1 MiB`) memory bound.
-#[derive(Debug)]
-pub(crate) struct SseLineSplitter {
-    bom_resolved: bool,
-    bom_buf: Vec<u8>,
-    after_cr: bool,
-    line_buf: Vec<u8>,
-    event_bytes: usize,
-    max_bytes: usize,
-}
-
-impl SseLineSplitter {
-    pub fn new(max_bytes: usize) -> Self {
-        Self {
-            bom_resolved: false,
-            bom_buf: Vec::with_capacity(3),
-            after_cr: false,
-            line_buf: Vec::new(),
-            event_bytes: 0,
-            max_bytes,
-        }
-    }
-
-    pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<Vec<String>, SseSplitError> {
-        let mut slice = chunk;
-        let mut leftover_bom: Option<Vec<u8>> = None;
-
-        if !self.bom_resolved {
-            let needed = 3 - self.bom_buf.len();
-            let take = slice.len().min(needed);
-            self.bom_buf.extend_from_slice(&slice[..take]);
-            slice = &slice[take..];
-
-            if self.bom_buf.len() == 3 {
-                self.bom_resolved = true;
-                if self.bom_buf == [0xEF, 0xBB, 0xBF] {
-                    self.bom_buf.clear();
-                } else {
-                    leftover_bom = Some(std::mem::take(&mut self.bom_buf));
-                }
-            } else if !self.bom_buf.is_empty() && ![0xEF, 0xBB, 0xBF].starts_with(&self.bom_buf) {
-                self.bom_resolved = true;
-                leftover_bom = Some(std::mem::take(&mut self.bom_buf));
-            } else {
-                return Ok(Vec::new());
-            }
-        }
-
-        let mut lines = Vec::new();
-        if let Some(prefix) = leftover_bom {
-            self.process_slice(&prefix, &mut lines)?;
-        }
-        self.process_slice(slice, &mut lines)?;
-        Ok(lines)
-    }
-
-    fn process_slice(
-        &mut self,
-        slice: &[u8],
-        lines: &mut Vec<String>,
-    ) -> Result<(), SseSplitError> {
-        for &b in slice {
-            if self.after_cr {
-                self.after_cr = false;
-                if b == b'\n' {
-                    continue;
-                }
-            }
-
-            match b {
-                b'\r' => {
-                    self.after_cr = true;
-                    let line = self.take_line()?;
-                    if line.is_empty() {
-                        self.event_bytes = 0;
-                    }
-                    lines.push(line);
-                }
-                b'\n' => {
-                    let line = self.take_line()?;
-                    if line.is_empty() {
-                        self.event_bytes = 0;
-                    }
-                    lines.push(line);
-                }
-                other => {
-                    if self.line_buf.len() + 1 > self.max_bytes
-                        || self.event_bytes + 1 > self.max_bytes
-                    {
-                        return Err(SseSplitError::FrameSizeLimitExceeded);
-                    }
-                    self.line_buf.push(other);
-                    self.event_bytes += 1;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn take_line(&mut self) -> Result<String, SseSplitError> {
-        let bytes = std::mem::take(&mut self.line_buf);
-        String::from_utf8(bytes).map_err(|_| SseSplitError::InvalidUtf8)
-    }
-
-    pub fn finish(&mut self) -> Result<Option<String>, SseSplitError> {
-        if !self.bom_resolved && !self.bom_buf.is_empty() {
-            self.bom_resolved = true;
-            let prefix = std::mem::take(&mut self.bom_buf);
-            let mut lines = Vec::new();
-            self.process_slice(&prefix, &mut lines)?;
-        }
-        if self.line_buf.is_empty() {
-            Ok(None)
-        } else {
-            self.take_line().map(Some)
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum ThinkState {
-    OutsideTag {
-        buf: String,
-    },
-    InsideThink {
-        close_tag: &'static str,
-        holdback: String,
-    },
-    PassedBody,
-}
-
-impl Default for ThinkState {
-    fn default() -> Self {
-        Self::OutsideTag { buf: String::new() }
-    }
-}
-
-impl ThinkState {
-    /// Splits incoming `delta.content` into `(emitted_reasoning, emitted_content)`.
-    fn push(&mut self, input: &str) -> (String, String) {
-        let mut out_reasoning = String::new();
-        let mut out_content = String::new();
-
-        match self {
-            Self::PassedBody => {
-                out_content.push_str(input);
-            }
-            Self::OutsideTag { buf } => {
-                buf.push_str(input);
-                let trimmed = buf.trim_start();
-                if trimmed.is_empty() {
-                    if buf.len() > MAX_THINK_HOLDBACK_BYTES {
-                        let flushed = std::mem::take(buf);
-                        *self = Self::PassedBody;
-                        out_content.push_str(&flushed);
-                    }
-                    return (out_reasoning, out_content);
-                }
-
-                if !trimmed.starts_with('<') {
-                    let flushed = std::mem::take(buf);
-                    *self = Self::PassedBody;
-                    out_content.push_str(&flushed);
-                    return (out_reasoning, out_content);
-                }
-
-                let mut matched_open: Option<(&'static str, String)> = None;
-                let mut is_prefix = false;
-                for (open, close) in THINK_TAGS {
-                    if let Some(after) = trimmed.strip_prefix(open) {
-                        matched_open = Some((close, after.to_string()));
-                        break;
-                    }
-                    if open.starts_with(trimmed) {
-                        is_prefix = true;
-                    }
-                }
-
-                if let Some((close_tag, after)) = matched_open {
-                    *self = Self::InsideThink {
-                        close_tag,
-                        holdback: String::new(),
-                    };
-                    if !after.is_empty() {
-                        let OwnedAfter(next) = OwnedAfter(after);
-                        let (r, c) = self.push(&next);
-                        out_reasoning.push_str(&r);
-                        out_content.push_str(&c);
-                    }
-                    return (out_reasoning, out_content);
-                }
-
-                if is_prefix && trimmed.len() <= MAX_THINK_HOLDBACK_BYTES {
-                    if buf.len() != trimmed.len() {
-                        *buf = trimmed.to_string();
-                    }
-                    return (out_reasoning, out_content);
-                }
-
-                let flushed = std::mem::take(buf);
-                *self = Self::PassedBody;
-                out_content.push_str(&flushed);
-            }
-            Self::InsideThink {
-                close_tag,
-                holdback,
-            } => {
-                holdback.push_str(input);
-                if let Some(close_idx) = holdback.find(*close_tag) {
-                    out_reasoning.push_str(&holdback[..close_idx]);
-                    let after = holdback[close_idx + close_tag.len()..].to_string();
-                    *self = Self::PassedBody;
-                    out_content.push_str(&after);
-                    return (out_reasoning, out_content);
-                }
-
-                let safe_split = compute_holdback_split(holdback, close_tag);
-                if safe_split > 0 {
-                    out_reasoning.push_str(&holdback[..safe_split]);
-                    holdback.drain(..safe_split);
-                }
-            }
-        }
-
-        (out_reasoning, out_content)
-    }
-
-    fn flush(&mut self) -> (String, String) {
-        match std::mem::replace(self, Self::PassedBody) {
-            Self::OutsideTag { buf } => (String::new(), buf),
-            Self::InsideThink { holdback, .. } => (holdback, String::new()),
-            Self::PassedBody => (String::new(), String::new()),
-        }
-    }
-}
-
-struct OwnedAfter(String);
-
-fn compute_holdback_split(buf: &str, close_tag: &str) -> usize {
-    let max_suffix = close_tag.len().saturating_sub(1).min(buf.len());
-    let mut best_hold = 0usize;
-    let start_search = buf.len().saturating_sub(max_suffix);
-    for (idx, _) in buf.char_indices() {
-        if idx < start_search {
-            continue;
-        }
-        let suffix = &buf[idx..];
-        if close_tag.starts_with(suffix) {
-            best_hold = suffix.len();
-            break;
-        }
-    }
-    let mut split = buf.len().saturating_sub(best_hold);
-    while split > 0 && !buf.is_char_boundary(split) {
-        split -= 1;
-    }
-    split
-}
-
-struct ToolSlotState {
-    id: Option<String>,
-    first_name: Option<String>,
-    saw_distinct_name: bool,
-    args_scrubber: StreamingRedactor,
-}
-
-impl ToolSlotState {
-    fn new(redactor: &SecretRedactor) -> Self {
-        Self {
-            id: None,
-            first_name: None,
-            saw_distinct_name: false,
-            args_scrubber: redactor.new_stream_scrubber(),
-        }
-    }
-}
 
 struct ChoiceStreamState {
     think_state: ThinkState,
     saw_explicit_reasoning: bool,
     content_scrubber: StreamingRedactor,
     reasoning_scrubber: StreamingRedactor,
-    tool_slots: BTreeMap<usize, ToolSlotState>,
-    id_to_index: HashMap<String, usize>,
-    next_tool_index: usize,
-    last_tool_index: Option<usize>,
-    saw_tool_calls: bool,
+    tool_calls: ToolCallTracker,
     saw_finish: bool,
 }
 
@@ -332,11 +36,7 @@ impl ChoiceStreamState {
             saw_explicit_reasoning: false,
             content_scrubber: redactor.new_stream_scrubber(),
             reasoning_scrubber: redactor.new_stream_scrubber(),
-            tool_slots: BTreeMap::new(),
-            id_to_index: HashMap::new(),
-            next_tool_index: 0,
-            last_tool_index: None,
-            saw_tool_calls: false,
+            tool_calls: ToolCallTracker::new(),
             saw_finish: false,
         }
     }
@@ -696,7 +396,7 @@ impl StreamRunner {
                 "upstream stream aborted with finish_reason={raw_fr}"
             )),
             FinishReasonOutcome::Normalized(mut norm_fr) => {
-                if state.saw_tool_calls && norm_fr == "stop" {
+                if state.tool_calls.saw_tool_calls() && norm_fr == "stop" {
                     norm_fr = "tool_calls";
                 }
                 if let Some(flush_delta) = flush_choice_buffers(
@@ -956,211 +656,19 @@ fn normalize_choice_delta(
     }
 
     // 4. Incremental delta.tool_calls repair
-    let mut pre_rotation_deltas = Vec::new();
     if let Some(Value::Array(tool_calls)) = delta.get_mut("tool_calls") {
-        normalize_delta_tool_calls(
+        return state.tool_calls.normalize_delta_tool_calls(
             ctx,
             completion_chars,
             redactions_count,
             choice_index,
-            state,
             tool_calls,
-            &mut pre_rotation_deltas,
         );
     }
-    pre_rotation_deltas
+    Vec::new()
 }
 
-fn normalize_delta_tool_calls(
-    ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    choice_index: usize,
-    state: &mut ChoiceStreamState,
-    tool_calls: &mut [Value],
-    pre_rotation_deltas: &mut Vec<Map<String, Value>>,
-) {
-    for tc in tool_calls.iter_mut() {
-        if let Some(tc_obj) = tc.as_object_mut() {
-            normalize_single_tool_call(
-                ctx,
-                completion_chars,
-                redactions_count,
-                choice_index,
-                state,
-                tc_obj,
-                pre_rotation_deltas,
-            );
-        }
-    }
-}
-
-fn normalize_single_tool_call(
-    ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    choice_index: usize,
-    state: &mut ChoiceStreamState,
-    tc_obj: &mut Map<String, Value>,
-    pre_rotation_deltas: &mut Vec<Map<String, Value>>,
-) {
-    let redactor = Arc::clone(&ctx.redactor);
-    state.saw_tool_calls = true;
-
-    let incoming_id = tc_obj
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let resolved_index = if let Some(idx) = tc_obj
-        .get("index")
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-    {
-        idx
-    } else if let Some(ref id_str) = incoming_id {
-        if let Some(&existing_idx) = state.id_to_index.get(id_str) {
-            existing_idx
-        } else {
-            let assigned = state.next_tool_index;
-            state.next_tool_index = assigned + 1;
-            state.id_to_index.insert(id_str.clone(), assigned);
-            assigned
-        }
-    } else {
-        state.last_tool_index.unwrap_or(0)
-    };
-
-    tc_obj.insert("index".to_string(), json!(resolved_index));
-    state.last_tool_index = Some(resolved_index);
-    state.next_tool_index = state.next_tool_index.max(resolved_index + 1);
-
-    let slot = state
-        .tool_slots
-        .entry(resolved_index)
-        .or_insert_with(|| ToolSlotState::new(&redactor));
-
-    if let Some(ref new_id) = incoming_id {
-        if let Some(ref prev_id) = slot.id {
-            if prev_id != new_id {
-                let before = slot.args_scrubber.redactions_count();
-                let (tail_args, total) =
-                    std::mem::replace(&mut slot.args_scrubber, redactor.new_stream_scrubber())
-                        .finish();
-                *redactions_count = redactions_count.saturating_add(total.saturating_sub(before));
-                if !tail_args.is_empty() {
-                    *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
-                    run_outbound_hooks(
-                        ctx,
-                        StreamChunkIr::ToolCallDelta(ToolCallDeltaIr {
-                            choice_index,
-                            tool_index: resolved_index,
-                            id: Some(prev_id.clone()),
-                            call_type: None,
-                            name: None,
-                            arguments_fragment: Some(tail_args.clone()),
-                        }),
-                    );
-                    let mut flush_delta = Map::new();
-                    flush_delta.insert(
-                        "tool_calls".to_string(),
-                        json!([{
-                            "index": resolved_index,
-                            "id": prev_id,
-                            "function": {
-                                "arguments": tail_args,
-                            }
-                        }]),
-                    );
-                    pre_rotation_deltas.push(flush_delta);
-                }
-                slot.first_name = None;
-                slot.saw_distinct_name = false;
-            }
-        }
-        slot.id = Some(new_id.clone());
-        state.id_to_index.insert(new_id.clone(), resolved_index);
-    }
-
-    let call_type = tc_obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let (emitted_name, emitted_args) = tc_obj
-        .get_mut("function")
-        .and_then(Value::as_object_mut)
-        .map_or((None, None), |func_obj| {
-            normalize_tool_function_fields(func_obj, slot, completion_chars, redactions_count)
-        });
-
-    run_outbound_hooks(
-        ctx,
-        StreamChunkIr::ToolCallDelta(ToolCallDeltaIr {
-            choice_index,
-            tool_index: resolved_index,
-            id: incoming_id,
-            call_type,
-            name: emitted_name,
-            arguments_fragment: emitted_args,
-        }),
-    );
-}
-
-fn normalize_tool_function_fields(
-    func_obj: &mut Map<String, Value>,
-    slot: &mut ToolSlotState,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-) -> (Option<String>, Option<String>) {
-    let mut emitted_name = None;
-    let mut emitted_args = None;
-
-    if let Some(raw_name) = func_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    {
-        if raw_name.is_empty() {
-            func_obj.remove("name");
-        } else if let Some(ref first) = slot.first_name {
-            if *first == raw_name && !slot.saw_distinct_name {
-                func_obj.remove("name");
-            } else {
-                slot.saw_distinct_name = true;
-                *completion_chars = completion_chars.saturating_add(raw_name.chars().count());
-                emitted_name = Some(raw_name);
-            }
-        } else {
-            slot.first_name = Some(raw_name.clone());
-            *completion_chars = completion_chars.saturating_add(raw_name.chars().count());
-            emitted_name = Some(raw_name);
-        }
-    }
-
-    if let Some(raw_args) = func_obj
-        .get("arguments")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    {
-        let before_count = slot.args_scrubber.redactions_count();
-        let scrubbed_args = slot.args_scrubber.push_str(&raw_args);
-        *redactions_count =
-            redactions_count.saturating_add(slot.args_scrubber.redactions_count() - before_count);
-        if scrubbed_args.is_empty() {
-            func_obj.remove("arguments");
-        } else {
-            *completion_chars = completion_chars.saturating_add(scrubbed_args.chars().count());
-            emitted_args = Some(scrubbed_args.clone());
-            func_obj.insert("arguments".to_string(), Value::String(scrubbed_args));
-        }
-    }
-
-    (emitted_name, emitted_args)
-}
-
-fn run_outbound_hooks(ctx: &SseProxyContext, mut chunk: StreamChunkIr) {
+pub(super) fn run_outbound_hooks(ctx: &SseProxyContext, mut chunk: StreamChunkIr) {
     if ctx.outbound_hooks.is_empty() {
         return;
     }
@@ -1267,22 +775,9 @@ fn flush_choice_buffers(
         );
     }
 
-    let mut flushed_tools = Vec::new();
-    for (&tool_idx, slot) in &mut state.tool_slots {
-        let scrubber = std::mem::replace(&mut slot.args_scrubber, redactor.new_stream_scrubber());
-        let before_t = scrubber.redactions_count();
-        let (tail_args, total_t) = scrubber.finish();
-        *redactions_count = redactions_count.saturating_add(total_t.saturating_sub(before_t));
-        if !tail_args.is_empty() {
-            *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
-            flushed_tools.push(json!({
-                "index": tool_idx,
-                "function": {
-                    "arguments": tail_args,
-                }
-            }));
-        }
-    }
+    let flushed_tools = state
+        .tool_calls
+        .flush_tails(redactor, redactions_count, completion_chars);
     if !flushed_tools.is_empty() {
         delta.insert("tool_calls".to_string(), Value::Array(flushed_tools));
     }
@@ -1299,53 +794,4 @@ pub(crate) fn unix_epoch_ms_i64() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn whatwg_sse_splitter_handles_bom_split_crlf_unicode_separators_and_1mib_cap() {
-        let mut splitter = SseLineSplitter::new(MAX_SSE_FRAME_BYTES);
-        // Split UTF-8 BOM across chunks + \r\n split across chunks + U+2028 inside JSON
-        let c1 = b"\xEF\xBB";
-        let c2 = b"\xBFdata: {\"text\":\"a\xE2\x80\xA8b\"}\r";
-        let c3 = b"\n\rdata: [DONE]\n\n";
-
-        assert_eq!(splitter.push_bytes(c1).expect("c1"), Vec::<String>::new());
-        let l2 = splitter.push_bytes(c2).expect("c2");
-        assert_eq!(l2, vec!["data: {\"text\":\"a\u{2028}b\"}"]);
-        let l3 = splitter.push_bytes(c3).expect("c3");
-        assert_eq!(l3, vec!["", "data: [DONE]", ""]);
-
-        // 1 MiB cap enforcement
-        let mut capped = SseLineSplitter::new(64);
-        let err = capped
-            .push_bytes(&[b'x'; 65])
-            .expect_err("exceeds 64 bytes");
-        assert_eq!(err, SseSplitError::FrameSizeLimitExceeded);
-    }
-
-    #[test]
-    fn streaming_think_state_machine_handles_split_tags_and_eof_flush() {
-        let mut sm = ThinkState::default();
-        let (r1, c1) = sm.push("<thi");
-        assert_eq!((r1.as_str(), c1.as_str()), ("", ""));
-        let (r2, c2) = sm.push("nk>step 1");
-        assert_eq!((r2.as_str(), c2.as_str()), ("step 1", ""));
-        let (r3, c3) = sm.push("</thi");
-        assert_eq!((r3.as_str(), c3.as_str()), ("", ""));
-        let (r4, c4) = sm.push("nk>answer");
-        assert_eq!((r4.as_str(), c4.as_str()), ("", "answer"));
-        let (r5, c5) = sm.flush();
-        assert_eq!((r5.as_str(), c5.as_str()), ("", ""));
-
-        // Partial `<t` at EOF without closing tag flushes losslessly
-        let mut eof_sm = ThinkState::default();
-        let (er1, ec1) = eof_sm.push("<t");
-        assert_eq!((er1.as_str(), ec1.as_str()), ("", ""));
-        let (er2, ec2) = eof_sm.flush();
-        assert_eq!((er2.as_str(), ec2.as_str()), ("", "<t"));
-    }
 }

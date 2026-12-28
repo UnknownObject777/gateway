@@ -344,4 +344,18 @@ mod tests {
         broker.delete_secret("nvidia_nim").expect("delete");
         assert!(broker.resolve("vault://nvidia_nim").is_err());
     }
+
+    #[test]
+    fn secret_resolution_debug_redacts_plaintext_value() {
+        let secret_val = "dummy-debug-redact-secret-4242";
+        let res = SecretResolution {
+            key_name: "nvidia_nim".to_string(),
+            value: secret_val.to_string(),
+            source: SecretSource::Provider,
+        };
+        let formatted = format!("{res:?}");
+        assert!(!formatted.contains(secret_val));
+        assert!(formatted.contains("[REDACTED]"));
+        assert!(formatted.contains("nvidia_nim"));
+    }
 }
