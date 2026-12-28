@@ -1,6 +1,6 @@
 # Agentic AI Gateway 架构设计蓝图：双平面解耦、能力自适应编译与极薄看板编排
 
-![Agentic AI Gateway Architecture](./assets/architecture-overview.jpg)
+![Agentic AI Gateway Architecture](../assets/architecture-overview.jpg)
 
 ## 1. 核心愿景与三层解耦哲学
 
@@ -156,10 +156,6 @@ middleware_pipeline:
   * **实验 B（多路并发混沌抗压）**：内置混沌上游模拟器（随机注入 `429` 限流、畸形 SSE 帧与死循环单测），对比直连模式与网关护航模式下的自动完结率与人工干预次数。
   * **实验 C（高并发密级治理压测）**：开启 `Casbin` 三维策略与流式可逆脱敏中间件跑高并发 SSE 压测，输出火焰图、延迟分布与涉密请求对不可信节点的拦截准确率。
 
-### 7.2 分阶段实施路线图（Roadmap）
-1. **Milestone 1：双平面最小闭环与一键纳管（自用爽点立住）**
-   完成 Go/Rust 流式代理微内核（打通跨厂商思考块与 Tool Call 归一化互转 + 多通道熔断兜底 + Colab OCR 弹性挂载）；编写 `dsh-plugin-gateway-bridge` 薄插件与 `gw attach` 命令，一键纳管本机官方 CLI 与 `dsh`，跑通任务结束后的终端遥测省钱战报。
-2. **Milestone 2：能力自适应编译器与极薄看板上线（立住技术辨识度）**
-   上线五大研发场景状态锁、Flash 模型虚拟工具流式宏降级、超长工具日志折叠、死循环单轮旗舰破局，以及内置 SQLite 的 5 列无头看板 MCP 工具集，彻底跑通“官方 CLI 拆卡规划 → 多个后台 `dsh` 抢单并行执行 → 网关异构 AI Review”。
-3. **Milestone 3：常驻 Bot 飞轮与企业 Open-Core 交付（立住商业与架构壁垒）**
-   接入旁路异步事件总线与 `Flywheel / FinOps / Skill-Smith` 常驻拾荒 Bot；嵌入 `Casbin` 三维密级配额引擎、流式 SSE 可逆脱敏沙箱与 `Agentic-Gateway-Bench` 开源压测套件。
+### 7.2 分阶段实施路线图（`M0–M3`）
+本项目按 **`Milestone 0`（工程底座与前置 CI/CD）→ `Milestone 1`（双平面最小闭环与零明文保险箱）→ `Milestone 2`（能力自适应编译器与极薄看板）→ `Milestone 3`（双层密级记忆、常驻拾荒 Bot 与企业 Open-Core 交付）** 四个阶段增量演进。
+各里程碑（`M0–M3`）的详细交付物清单与验收标准统一维护于单一权威路线图 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。

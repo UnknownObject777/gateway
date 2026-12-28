@@ -1,0 +1,56 @@
+# 分阶段实施路线图与验收基准规划（Roadmap）
+
+本规划由系统架构蓝图与工程规范提炼补全，指导各里程碑通过 `to-spec` → `to-tickets` → `implement-spec` 增量落地。每个里程碑须补齐自动化单元/集成测试与流式回放验证后再推进下一阶段；可执行 L0–L4 验收规范与真实语料数据飞轮见 [`acceptance-spec.md`](./acceptance-spec.md)。
+
+---
+
+## Milestone 0 (M0)：工程底座、治理契约与前置 CI/CD 流水线（当前阶段）
+
+- [x] 确立 `docs/` 四大清晰分区（`research/`、`adr/`、`plans/`、`architecture/` + `agents/` + `assets/`）与领域词汇表 [`GLOSSARY.md`](../../GLOSSARY.md)。
+- [x] 完善 [`AGENTS.md`](../../AGENTS.md) 与 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md)，固化 Matt 开发流、自动认领 `ready-for-agent`、零残留 `code-review` 循环与 5–10 非合并提交 / 2,000 行架构重构棘轮。
+- [x] 部署 GitHub Actions CI/CD 流水线（`.github/workflows/ci.yml`、`cd.yml`）与跨平台本地同构门禁脚本（`scripts/check.ps1`、`scripts/check.sh`）。
+- [ ] 基于 [ADR-0004](../adr/0004-rust-axum-microkernel.md)（Rust `Axum` + `Tokio` 微内核决策）初始化最小可编译工程骨架与首个 Tracer-Bullet Issue。
+
+---
+
+## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（MVP 自用闭环）
+
+1. **微内核骨架与零明文保险箱（`core` + `vault`）**
+   - 建立洋葱圈流式中间件接口与统一内部消息表示（IR）。
+   - 接入操作系统原生钥匙串（DPAPI / Keychain / Secret Service）读取 `vault://` 引用凭证，实现基于 Aho-Corasick 自动机的入站响应密钥反向擦除（替换为 `[GATEWAY_REDACTED_SECRET]`）。
+2. **算力路由平面跨协议无损代理（`plane_proxy`）**
+   - 实现兼容 `dsh` 的 `/v1/chat/completions` 流式 SSE 转发，打通 `verified_3rd` 与 `untrusted_relay` 语义池熔断切换。
+   - 完成 OpenAI、Anthropic Claude（含跨轮 `thinking signature` 本地缓存补齐）与 Gemini 思考块及流式 `tool_calls` 的双向无损归一化，修复商业中转站畸形分块帧。
+3. **资产控制平面基础挂载与薄桥接插件（`plane_mcp` + `companion`）**
+   - 暴露本地标准 `MCP Server`（基础健康探针、`SKILL.md` 索引下发与三路 OCR/多模态弹性转发入口）。
+   - 实现 200–300 行 TypeScript 的 `companion/dsh-plugin-gateway-bridge`（注入 `X-Workflow-*` 请求扩展头、响应 `X-Harness-Policy` 控制头并关闭客户端盲目重试）。
+   - 提供 `gw attach --detect` 一键纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy），输出任务结束终端省钱遥测战报。
+4. **Open WebUI 风格组件库底座与本地观测台（`@gateway/ui` + `web/apps/console`）**
+   - 按 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 在 `web/packages/ui` 下净室构建 `@gateway/ui` 基础层（`tokens.css` `base-0..1000` OKLCH/Oklab 双种子动态主题、原子表单控件、焦点陷阱浮层壳层与流光轨迹原语），承载 M1 网关健康/路由遥测观测页并支撑浏览器 E2E 视觉验收。
+
+---
+
+## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（核心技术辨识度）
+
+1. **五大场景状态锁与极薄看板（`workflow` + Thin Kanban）**
+   - 基于内嵌 `SQLite` 实现 `cards` 表（列状态 `Column`、防撞车租约 `Lease`、结构化阻塞提问 `Ask`）与 5 个内置看板 MCP 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`），并基于 `@gateway/ui/agentic` 交付 Open WebUI 风格本地单页 `Thin Kanban` 可视化看板。
+   - 跑通 `ask` / `tutor` / `refactor` / `review` / `migration` 五大场景契约：只读场景下发 `lock_file_edit` 物理阻断写操作，`review` 场景强制跨模型家族异构审查。
+2. **面向模型能力的上下文编译器（`compiler`）**
+   - 守护 Prefix Cache：静态固定 `(模型档位 × 工作流阶段)` 前缀桶，所有动态记忆与提示统一以 `<system-reminder>` 追加在最新 User 消息尾部。
+   - 旗舰档透传极简 `bash`/`edit`；轻量 Flash 档注入 SOP 检查单与强 Schema 虚拟工具，并在出站 SSE 拦截器中安全转义、宏展开为本地 `dsh` 标准 `bash` 命令（Tool Lowering）。
+3. **运行期护栏（`runtime_guards`）**
+   - 入站万行构建/测试日志外科手术折叠（归档原始日志并暴露 `inspect_archived_log(blob_id, range)`）。
+   - 轨迹级“鬼打墙”堆栈指纹检测与三阶破局（复盘提醒 → 单轮借调旗舰模型 Spot Escalation → 挂起卡片呼叫人类）。
+
+---
+
+## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付
+
+1. **双层记忆与密级单向水闸（`memory`）**
+   - 抽象统一存储接口，同时适配本地 `SQLite (FTS5 + sqlite-vec)` 与企业级 `PostgreSQL (pgvector)` + `Redis`。
+   - 实现多 Worktree 并行高层契约变更黑板（Blackboard）、后台异步睡眠蒸馏 Worker，以及严格校验 `记忆密级 <= 当前项目密级` 且 `<= 出口模型信任等级` 的单向水闸。
+2. **常驻拾荒数字员工（Scavenger Bots）**
+   - 基于零热路径阻塞的异步环形事件总线、空闲配额退避策略（Scavenger Policy）与人工确认门禁（`gw bot approve`），落地 `Flywheel & Eval`、`SRE & FinOps`、`Skill-Smith`、`SecOps Auditor`、`Memory Gardener` 五类后台 Bot。
+3. **企业级合规治理与基准评测套件（`Casbin` + Reversible DLP + `Agentic-Gateway-Bench`）**
+   - 嵌入 `Casbin` 实现 `项目密级 × 人员角色 × 看板阶段` 三维配额与出境硬拦截，上线出站标识符可逆替换与入站 SSE 滑动窗口实时还原沙箱，接入 OIDC/SSO 与 OpenTelemetry（对接 Jaeger）。
+   - 构建 `Agentic-Gateway-Bench` 开源基准套件，完成外骨骼增益对照（实验 A）、混沌上游抗压（实验 B）与高并发密级治理压测（实验 C）。

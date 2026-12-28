@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+echo "[pre-push] Running local CI parity gate before pushing to GitHub..."
+
+if command -v powershell.exe >/dev/null 2>&1 && [ "${OS:-}" = "Windows_NT" ]; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$REPO_ROOT/scripts/check.ps1"
+else
+  bash "$REPO_ROOT/scripts/check.sh"
+fi

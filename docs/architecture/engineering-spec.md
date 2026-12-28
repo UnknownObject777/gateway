@@ -125,16 +125,17 @@ agentic-gateway/
 │   ├── memory/                   # SQLite/pgvector 存储抽象、ADE 并行黑板、后台睡眠蒸馏 Worker、密级水闸
 │   ├── multimodal/               # 本地 RapidOCR/VisionKit 调用、托管 VLM 路由、Colab 异步 Task 队列
 │   └── vault/                    # 系统原生 Keychain / Vault 驱动、按场景代填、Aho-Corasick 响应密钥擦除
-└── companion/
-    └── dsh-plugin-gateway-bridge/# 约 200-300 行 TypeScript 的 Cordis 本地桥接插件
+├── companion/
+│   └── dsh-plugin-gateway-bridge/# 约 200-300 行 TypeScript 的 Cordis 本地桥接插件
+└── web/
+    ├── packages/ui/              # @gateway/ui：净室提炼的 Open WebUI 同款设计系统与零业务耦合组件库
+    └── apps/console/             # 单页本地 Thin Kanban 看板、FinOps 遥测与 Scavenger Bot 审批控制台
 ```
 
 ---
 
-## 6. 交付给本地 Coding Agent 的分步执行路线（Roadmap）
+## 6. 分步实施路线与里程碑规划索引
 
-请本地 Agent 严格按以下四个里程碑增量推进，每完成一个里程碑须补齐单元与流式回放测试后再进入下一阶段：
+完整分阶段实施里程碑（`Milestone 0`–`Milestone 3`，即 `M0–M3`）、各阶段验收测试门禁与 `Agentic-Gateway-Bench` 对照实验规划统一归档至待实现规划目录：
 
-* **Milestone 1：双平面骨架、零明文保险箱与跨协议无损代理（MVP 可日常自用）**
-  1. 初始化网关工程骨架与洋葱中间件流水线接口，优先接通系统原生钥匙串读取上游凭证及入站响应密钥反向擦除。
-  2. 实现兼容 `dsh` 的 `/v1/chat/completions` 流式转发，跑通国内正规第三方 API 与备用中转站的熔断切换，完成 Claude/Gemini 思考块与流式 Tool Calls 的归一化转换（含
+- 参见 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。

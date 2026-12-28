@@ -1,0 +1,173 @@
+name: CD
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify and package artifacts without publishing a GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pre-Release Full Verification
+    runs-on: ubuntu-latest
+    outputs:
+      has_rust: ${{ steps.detect.outputs.has_rust }}
+      has_go: ${{ steps.detect.outputs.has_go }}
+      has_node: ${{ steps.detect.outputs.has_node }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect releasable artifacts
+        id: detect
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            echo "has_rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_rust=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f "go.mod" ]; then
+            echo "has_go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_go=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f "package.json" ] || compgen -G "companion/*/package.json" > /dev/null; then
+            echo "has_node=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_node=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Rust if present
+        if: steps.detect.outputs.has_rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Go if present
+        if: steps.detect.outputs.has_go == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node if present
+        if: steps.detect.outputs.has_node == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack if Node is present
+        if: steps.detect.outputs.has_node == 'true'
+        run: corepack enable
+
+      - name: Run full check suite
+        run: bash ./scripts/check.sh
+
+  package-and-release:
+    name: Package Artifacts & Publish Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust if present
+        if: needs.verify.outputs.has_rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Go if present
+        if: needs.verify.outputs.has_go == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node if present
+        if: needs.verify.outputs.has_node == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack if Node is present
+        if: needs.verify.outputs.has_node == 'true'
+        run: corepack enable
+
+      - name: Build & stage release bundle
+        run: |
+          mkdir -p dist-release
+          echo "ref=${GITHUB_REF}" > dist-release/release-manifest.txt
+          echo "sha=${GITHUB_SHA}" >> dist-release/release-manifest.txt
+          echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> dist-release/release-manifest.txt
+
+          if [ "${{ needs.verify.outputs.has_rust }}" = "true" ]; then
+            cargo build --release --locked
+            find target/release -maxdepth 1 -type f -executable ! -name "*.d" -exec cp {} dist-release/ \;
+          fi
+
+          if [ "${{ needs.verify.outputs.has_go }}" = "true" ]; then
+            if [ -f "./scripts/build-release.sh" ]; then
+              bash ./scripts/build-release.sh
+            else
+              go build -trimpath -ldflags="-s -w" -o dist-release/gateway-linux-amd64 ./cmd/gateway
+            fi
+          fi
+
+          if [ "${{ needs.verify.outputs.has_node }}" = "true" ]; then
+            shopt -s nullglob
+            for pkg_json in companion/*/package.json; do
+              [ -f "$pkg_json" ] || continue
+              pkg_dir="$(dirname "$pkg_json")"
+              pkg_name="$(basename "$pkg_dir")"
+              (
+                cd "$pkg_dir"
+                pm="npm"
+                if [ -f "pnpm-lock.yaml" ]; then
+                  pm="pnpm"
+                  pnpm install --frozen-lockfile
+                elif [ -f "package-lock.json" ]; then
+                  npm ci
+                else
+                  npm install --no-audit --no-fund
+                fi
+                if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+                  "$pm" run build
+                fi
+                "$pm" pack --pack-destination ../../dist-release
+              )
+              echo "packaged_companion=${pkg_name}" >> dist-release/release-manifest.txt
+            done
+            shopt -u nullglob
+          fi
+
+          (
+            cd dist-release
+            find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          )
+          cat dist-release/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gateway-release-${{ github.sha }}
+          path: dist-release/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*
+          generate_release_notes: true

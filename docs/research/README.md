@@ -1,0 +1,25 @@
+# 调研档案（`docs/research/`）
+
+本目录存放针对外部协议、上游开源实现、算力网关竞品及底层运行时的**一手调研报告**（由 `research` 技能或 `wayfinder:research` 工单产出）。
+
+## 归档规范
+
+1. **一手信源锚定**：每项结论直接锚定源码文件路径与行号、官方协议规范（如 MCP SEP、OpenAI/Anthropic/Gemini 流式协议文档）或可复现基准数据。
+2. **命名格式**：采用 `YYYY-MM-DD-<topic-slug>.md`（例如 `2026-12-29-cordis-dsh-hook-lifecycle.md`）。
+3. **事实与决策分层**：调研报告专注呈现客观事实、边界约束与候选方案实测对比；最终拍板的关键架构取舍另立 ADR 归档至 [`docs/adr/`](../adr/README.md)，并在 ADR 中反向链接对应调研报告。
+
+## 本地参考源码仓（`.reference/`）调研索引
+
+仓库根目录 `.reference/`（已配置于 `.gitignore`）存放供 Agent 离线查阅的一手开源仓库克隆，调研相关子系统时直接核验其源码并在此目录沉淀报告：
+
+| 本地参考路径 | 调研对标领域 |
+| :--- | :--- |
+| `.reference/cordis` | `dsh` 底层微内核插件机制、依赖注入与生命周期钩子 |
+| `.reference/deepseek-harness` | 本地 Harness 四件套（LSP、受控 PTY/Bash、路径沙箱、Git 快照）与 `tool/before-execute` 拦截点 |
+| `.reference/orca` / `.reference/emdash` | 顶层 ADE 多 `git worktree` 并行编排与人类注意力防火墙交互形态 |
+| `.reference/litellm` / `.reference/llm-gateway` / `.reference/sub2api` | 跨厂商流式 SSE 协议互转、`reasoning_content` / `thinking signature` 归一化、配额熔断与防掺水探针 |
+| `.reference/open-webui` | Open WebUI 无彩色 OKLCH / Oklab 视觉 Token 体系、无障碍交互原语与许可证合规边界 |
+
+## 已归档调研列表
+
+- [`2026-12-28-open-webui-design-system-extraction.md`](./2026-12-28-open-webui-design-system-extraction.md)：Open WebUI (`v0.14.3`) 视觉语言剖析、许可证合规审计与 `@gateway/ui` 净室组件库抽离调研。

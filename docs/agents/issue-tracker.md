@@ -12,7 +12,9 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Close**:
+  - **Feature / bugfix / implementation issues (hard screenshot gate)**: **Never** run bare `gh issue close <number>`. Every delivered feature must first pass real-browser E2E acceptance testing and have at least one passing screenshot (`https://` rendered image URL—such as `https://raw.githubusercontent.com/<owner>/<repo>/<commit-sha>/docs/assets/e2e/issue-<number>-<slug>.png` from a pushed commit or `https://github.com/user-attachments/assets/...` uploaded via browser—never a broken local `file://` path) posted via `gh issue comment <number> --body "..."`. Then close strictly via `powershell -ExecutionPolicy Bypass -File ./scripts/close-issue.ps1 <number>` or `bash ./scripts/close-issue.sh <number>`, which mechanically rejects closure if E2E screenshot proof is missing.
+  - **`wayfinder:*` decision tickets & `wontfix` triage**: post the resolution/explanation with `gh issue comment <number> --body "..."`, then run `./scripts/close-issue.ps1 <number>` (or `gh issue close <number>`). On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
