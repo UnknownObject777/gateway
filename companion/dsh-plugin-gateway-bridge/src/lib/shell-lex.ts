@@ -711,6 +711,10 @@ const BENIGN_ENV_VARS = new Set([
   'CLICOLOR',
 ]);
 
+function isBenignEnvVarName(name: string): boolean {
+  return BENIGN_ENV_VARS.has(name) || /^LC_[A-Z0-9_]+$/.test(name);
+}
+
 export function extractCommandTokens(segment: string, shellKind: ShellKind = 'bash'): string[] {
   const tokens = segment.split(/\s+/).filter((token) => token.length > 0);
   let idx = 0;
@@ -726,7 +730,7 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
 
     const envMatch = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(tok);
     if (envMatch) {
-      if (shellKind === 'bash' && !BENIGN_ENV_VARS.has(envMatch[1])) {
+      if (shellKind === 'bash' && !isBenignEnvVarName(envMatch[1])) {
         return ['__ENV_EXEC__', ...tokens.slice(idx)];
       }
       idx += 1;
@@ -809,7 +813,7 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
         }
         const envAssignMatch = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(arg);
         if (envAssignMatch) {
-          if (!BENIGN_ENV_VARS.has(envAssignMatch[1])) {
+          if (!isBenignEnvVarName(envAssignMatch[1])) {
             blockedFlag = true;
             break;
           }

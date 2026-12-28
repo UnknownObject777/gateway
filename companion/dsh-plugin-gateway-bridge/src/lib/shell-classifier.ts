@@ -312,6 +312,56 @@ const FIND_QUOTED_ARG_PREDECESSORS = new Set([
 ]);
 
 const PWSH_SAFE_CALL_HEADS = new Set(['get-content', 'gc', 'select-string', 'sls', 'test-path']);
+const ENV_ASSIGN_BUILTINS = new Set(['export', 'declare', 'typeset', 'setenv']);
+const BENIGN_ENV_VAR_NAMES = new Set([
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+  'NO_COLOR',
+  'TERM',
+  'CI',
+  'CLICOLOR',
+]);
+
+function isBenignEnvVarName(name: string): boolean {
+  return BENIGN_ENV_VAR_NAMES.has(name) || /^LC_[A-Z0-9_]+$/.test(name);
+}
+
+function isMutatingEnvBuiltin(tokens: readonly string[], toolName: ShellKind): boolean {
+  const head = tokens[0].toLowerCase();
+  if (tokens.length === 1) {
+    return false;
+  }
+  if (head === 'setenv') {
+    if (tokens.length !== 3) {
+      return true;
+    }
+    const varName = tokens[1];
+    const val = tokens[2];
+    if (
+      varName.startsWith('-') ||
+      isObfuscatedToken(varName, toolName) ||
+      isObfuscatedToken(val, toolName, { allowStrMask: true })
+    ) {
+      return true;
+    }
+    return !isBenignEnvVarName(varName);
+  }
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (arg.startsWith('-') || isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+      return true;
+    }
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(arg);
+    if (!match || !isBenignEnvVarName(match[1])) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isObfuscatedToken(
   token: string,
@@ -1058,7 +1108,7 @@ function isMutatingCurlInvocation(
 
     if (arg.startsWith('--')) {
       if (
-        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|cookie-jar|stderr|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
+        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|cookie-jar|stderr|etag-save|libcurl|create-dirs|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
           arg,
         )
       ) {
@@ -1148,6 +1198,46 @@ function isMutatingCurlInvocation(
   return hasStrPositional && positionalCount > 1;
 }
 
+function matchesPwshParamPrefix(paramLower: string, fullLower: string, minLen = 1): boolean {
+  return paramLower.length >= minLen && paramLower.length <= fullLower.length && fullLower.startsWith(paramLower);
+}
+
+const PWSH_SAFE_SWITCH_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ['usebasicparsing', 4],
+  ['disablekeepalive', 2],
+  ['usedefaultcredentials', 5],
+  ['verbose', 2],
+  ['debug', 2],
+];
+
+const PWSH_SAFE_VALUE_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ['uri', 1],
+  ['headers', 2],
+  ['useragent', 5],
+  ['contenttype', 2],
+  ['timeoutsec', 2],
+  ['maximumredirection', 2],
+  ['erroraction', 2],
+  ['warningaction', 2],
+  ['informationaction', 5],
+];
+
+function isPwshWebParam(arg: string): boolean {
+  const colonIdx = arg.indexOf(':');
+  const rawName = (colonIdx >= 0 ? arg.slice(1, colonIdx) : arg.slice(1)).toLowerCase();
+  if (!rawName) {
+    return false;
+  }
+  return (
+    matchesPwshParamPrefix(rawName, 'outfile', 1) ||
+    matchesPwshParamPrefix(rawName, 'body', 1) ||
+    matchesPwshParamPrefix(rawName, 'infile', 3) ||
+    matchesPwshParamPrefix(rawName, 'method', 2) ||
+    PWSH_SAFE_SWITCH_PARAMS.some(([name, minLen]) => matchesPwshParamPrefix(rawName, name, minLen)) ||
+    PWSH_SAFE_VALUE_PARAMS.some(([name, minLen]) => matchesPwshParamPrefix(rawName, name, minLen))
+  );
+}
+
 function isMutatingPwshWebInvocation(
   tokens: readonly string[],
   tokenLiterals: readonly string[][],
@@ -1173,47 +1263,78 @@ function isMutatingPwshWebInvocation(
       }
     }
 
-    if (/^-(?:outfile|body|infile)(?::|$)/i.test(arg)) {
+    if (arg.startsWith('-')) {
+      const colonIdx = arg.indexOf(':');
+      const paramName = (colonIdx >= 0 ? arg.slice(1, colonIdx) : arg.slice(1)).toLowerCase();
+      const inlineValue = colonIdx >= 0 ? arg.slice(colonIdx + 1) : undefined;
+
+      if (
+        !paramName ||
+        matchesPwshParamPrefix(paramName, 'outfile', 1) ||
+        matchesPwshParamPrefix(paramName, 'body', 1) ||
+        matchesPwshParamPrefix(paramName, 'infile', 3)
+      ) {
+        return true;
+      }
+
+      if (matchesPwshParamPrefix(paramName, 'method', 2)) {
+        if (inlineValue !== undefined) {
+          if (!isAllowedHttpMethod(inlineValue, toolName)) {
+            return true;
+          }
+          continue;
+        }
+        if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
+          return true;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (PWSH_SAFE_SWITCH_PARAMS.some(([name, minLen]) => matchesPwshParamPrefix(paramName, name, minLen))) {
+        if (inlineValue !== undefined && !/^(?:true|false|\$true|\$false|0|1)$/i.test(inlineValue)) {
+          return true;
+        }
+        continue;
+      }
+
+      const matchedValueParam = PWSH_SAFE_VALUE_PARAMS.find(([name, minLen]) =>
+        matchesPwshParamPrefix(paramName, name, minLen),
+      );
+      if (matchedValueParam) {
+        const isUri = matchedValueParam[0] === 'uri';
+        if (inlineValue !== undefined) {
+          if (!inlineValue || isObfuscatedToken(inlineValue, toolName, { allowStrMask: true })) {
+            return true;
+          }
+          if (isUri) {
+            positionalCount += 1;
+            if (rawArg.toLowerCase().includes('__str__')) {
+              hasStrPositional = true;
+            }
+          }
+          continue;
+        }
+        if (i + 1 >= tokens.length || isObfuscatedToken(tokens[i + 1], toolName, { allowStrMask: true })) {
+          return true;
+        }
+        if (isUri) {
+          positionalCount += 1;
+          if (tokens[i + 1].toLowerCase().includes('__str__')) {
+            hasStrPositional = true;
+          }
+        }
+        i += 1;
+        continue;
+      }
+
+      // Fail closed on any unrecognized or ambiguous parameter prefix
       return true;
     }
-    if (/^-method$/i.test(arg)) {
-      if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
-        return true;
-      }
-      i += 1;
-      continue;
-    }
-    if (/^-method:/i.test(arg)) {
-      if (!isAllowedHttpMethod(arg.slice('-method:'.length), toolName)) {
-        return true;
-      }
-      continue;
-    }
-    if (/^-uri:/i.test(arg)) {
-      positionalCount += 1;
-      if (rawArg.toLowerCase().includes('__str__')) {
-        hasStrPositional = true;
-      }
-      continue;
-    }
-    if (/^-(?:uri|headers|useragent|contenttype)$/i.test(arg)) {
-      if (i + 1 >= tokens.length) {
-        return true;
-      }
-      if (/^-uri$/i.test(arg)) {
-        positionalCount += 1;
-        if (tokens[i + 1].toLowerCase().includes('__str__')) {
-          hasStrPositional = true;
-        }
-      }
-      i += 1;
-      continue;
-    }
-    if (!arg.startsWith('-')) {
-      positionalCount += 1;
-      if (rawArg.toLowerCase().includes('__str__')) {
-        hasStrPositional = true;
-      }
+
+    positionalCount += 1;
+    if (rawArg.toLowerCase().includes('__str__')) {
+      hasStrPositional = true;
     }
   }
 
@@ -1230,6 +1351,18 @@ function isMutatingHttpFetchInvocation(
     return isMutatingWgetInvocation(tokens, toolName);
   }
   if (head === 'curl') {
+    if (
+      toolName === 'pwsh' &&
+      tokens.slice(1).some((tok, idx) => {
+        const resolved =
+          tok === '__STR__' && tokenLiterals[idx + 1]?.length === 1
+            ? decodeShellLiteral(tokenLiterals[idx + 1][0], toolName)
+            : tok;
+        return resolved.startsWith('-') && !resolved.startsWith('--') && isPwshWebParam(resolved);
+      })
+    ) {
+      return isMutatingPwshWebInvocation(tokens, tokenLiterals, toolName);
+    }
     return isMutatingCurlInvocation(tokens, tokenLiterals, toolName);
   }
   return isMutatingPwshWebInvocation(tokens, tokenLiterals, toolName);
@@ -1639,6 +1772,10 @@ function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boole
       }
     }
     return false;
+  }
+
+  if (toolName === 'bash' && ENV_ASSIGN_BUILTINS.has(normalizedHead)) {
+    return isMutatingEnvBuiltin(tokens, toolName);
   }
 
   if (normalizedHead === 'git') {

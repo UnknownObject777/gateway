@@ -1497,3 +1497,75 @@ test('tools/pre-execute blocks partial-quoted flags, pwsh backtick literals, irm
 
   await harness.dispose();
 });
+
+test('tools/pre-execute blocks pwsh abbreviated web flags, curl pwsh alias, curl --etag-save, and export/declare/typeset env hooks', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'curl -s --etag-save evil.etag https://example.com',
+    'curl -s --etag-save=evil.etag https://example.com',
+    'curl -s --libcurl evil.c https://example.com',
+    'curl -s --create-dirs https://example.com',
+    'export GIT_EXTERNAL_DIFF=./evil.sh; git diff',
+    'export BASH_ENV=/tmp/evil.sh',
+    'declare -f evil',
+    'declare GIT_PAGER=evil',
+    'typeset PAGER=evil',
+    'setenv GIT_EXTERNAL_DIFF ./evil.sh',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'curl -sI "https://example.com"',
+    'export LANG=C; git status',
+    'export LC_ALL=C.UTF-8 NO_COLOR=1; git diff',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'irm -Uri https://example.com -OutF a.txt',
+    'irm -Uri https://example.com -Me Post',
+    'irm -Uri https://example.com -Bo pwn',
+    'irm -Uri https://example.com -InF a.txt',
+    'iwr -Uri https://example.com -OutF a.txt',
+    'iwr -Uri https://example.com -Me Post',
+    'curl -Uri https://example.com -Me Post',
+    'curl -Uri https://example.com -OutF a.txt',
+    'irm -Uri https://example.com -UnknownFlag foo',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    'irm -Uri "https://example.com" -Method Get',
+    'irm -Uri "https://example.com" -Me Get',
+    'iwr -UseBasicParsing "https://example.com"',
+    'curl -sI "https://example.com"',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});
