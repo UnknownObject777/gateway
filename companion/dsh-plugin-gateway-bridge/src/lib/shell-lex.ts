@@ -699,6 +699,18 @@ export function splitSegmentEntries(
 
 const PRIVILEGE_ESCALATION_HEADS = new Set(['sudo', 'doas', 'su', 'pkexec']);
 
+const BENIGN_ENV_VARS = new Set([
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+  'NO_COLOR',
+  'TERM',
+  'CI',
+  'CLICOLOR',
+]);
+
 export function extractCommandTokens(segment: string, shellKind: ShellKind = 'bash'): string[] {
   const tokens = segment.split(/\s+/).filter((token) => token.length > 0);
   let idx = 0;
@@ -707,7 +719,16 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
     const tok = tokens[idx];
     const lower = tok.toLowerCase();
 
-    if (tok === '@' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+    if (tok === '@') {
+      idx += 1;
+      continue;
+    }
+
+    const envMatch = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(tok);
+    if (envMatch) {
+      if (shellKind === 'bash' && !BENIGN_ENV_VARS.has(envMatch[1])) {
+        return ['__ENV_EXEC__', ...tokens.slice(idx)];
+      }
       idx += 1;
       continue;
     }
@@ -786,7 +807,12 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
           next += 2;
           continue;
         }
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
+        const envAssignMatch = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(arg);
+        if (envAssignMatch) {
+          if (!BENIGN_ENV_VARS.has(envAssignMatch[1])) {
+            blockedFlag = true;
+            break;
+          }
           next += 1;
           continue;
         }

@@ -668,9 +668,10 @@ test('tools/pre-execute fails closed on quoted and backslash-escaped command hea
     assert.equal(decision.kind, 'deny', `expected obfuscated pwsh command to be denied: ${cmd}`);
   }
 
-  // Legitimate read-only commands with quoted args or env assignments remain allowed
+  // Legitimate read-only commands with quoted args or benign display/locale env assignments remain allowed
   assert.equal((await runPreExecute('bash', 'rg "a > b" src/')).kind, 'allow');
-  assert.equal((await runPreExecute('bash', "FOO='bar' git status")).kind, 'allow');
+  assert.equal((await runPreExecute('bash', 'LC_ALL=C git status')).kind, 'allow');
+  assert.equal((await runPreExecute('bash', "FOO='bar' git status")).kind, 'deny');
   assert.equal((await runPreExecute('pwsh', 'Get-Content Cargo.toml')).kind, 'allow');
 
   await harness.dispose();
@@ -1134,7 +1135,7 @@ test('tools/pre-execute blocks case-in-) subshell bypasses, wrapper flags, contr
     'git remote -v',
     'git remote show origin',
     "awk '{print $1}' Cargo.toml",
-    "FOO='bar' awk '{print $1}' Cargo.toml",
+    "LC_ALL=C awk '{print $1}' Cargo.toml",
     "awk '$1 == \"a\" || $2 == \"b\" {print $1}' Cargo.toml",
     'echo $(case x in a) echo ok ;; esac)',
     'command -p git status',
@@ -1395,6 +1396,99 @@ test('tools/pre-execute blocks env -S, sed bracket classes, quoted git/curl/iwr 
     '& (Get-Content Cargo.toml)',
     '& (Get-Content Cargo.toml) 2>&1',
     'iwr -Uri:https://example.com -Method:Get',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});
+
+test('tools/pre-execute blocks partial-quoted flags, pwsh backtick literals, irm, env hooks, and Add-Type/compression tools', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'curl --"output=evil.txt" https://example.com',
+    'curl --"data=pwn" https://example.com',
+    'curl --"stderr=err.log" https://example.com',
+    'curl -s"o" evil.txt https://example.com',
+    'wget -O - --"post-data=pwn" https://example.com',
+    'wget -O - --"output-file=pwned.log" https://example.com',
+    'wget -O - --"method=POST" https://example.com',
+    'GIT_EXTERNAL_DIFF=./evil.sh git diff',
+    'GIT_PAGER="sh -c evil" git log',
+    'PAGER="sh -c evil" git diff',
+    'GIT_EXEC_PATH=/tmp git status',
+    'LD_PRELOAD=/tmp/evil.so ls',
+    'DYLD_INSERT_LIBRARIES=/tmp/evil.dylib ls',
+    'BASH_ENV=/tmp/evil.sh echo ok',
+    'ENV=/tmp/evil.sh sh',
+    'NODE_OPTIONS="--require /tmp/evil.js" node --version',
+    'PYTHONSTARTUP=/tmp/evil.py python3 --version',
+    'env GIT_EXTERNAL_DIFF=./evil.sh git diff',
+    'bzip2 Cargo.toml',
+    'bunzip2 Cargo.toml.bz2',
+    'xz Cargo.toml',
+    'unxz Cargo.toml.xz',
+    'lzma Cargo.toml',
+    'unlzma Cargo.toml.lzma',
+    '7z a out.7z Cargo.toml',
+    '7za a out.7z Cargo.toml',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'LC_ALL=C git status',
+    'LANG=en_US.UTF-8 NO_COLOR=1 git diff',
+    'TZ=UTC TERM=xterm-256color CI=true CLICOLOR=0 git log --oneline -n 5',
+    'curl -sI "https://example.com"',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'git diff "`-`-output=evil.patch"',
+    'git diff "`-`-output" evil.patch',
+    'sed "`-i" "s/a/b/" Cargo.toml',
+    'awk "`-f" evil.awk Cargo.toml',
+    'awk "BEGIN{sys`tem(""id"")}" Cargo.toml',
+    'irm -Uri https://example.com -Method Post -Body "pwn" -OutFile a.txt',
+    'Invoke-RestMethod -Uri https://example.com -Method Post',
+    '& (write Remove-Item)',
+    'Add-Type -TypeDefinition "public class X {}"',
+    'bzip2 Cargo.toml',
+    'xz Cargo.toml',
+    '7z a out.7z Cargo.toml',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    '& (Get-Content Cargo.toml)',
+    '& (gc Cargo.toml)',
+    '& (Select-String -Path Cargo.toml -Pattern name)',
+    '& (Test-Path Cargo.toml)',
+    'irm -Uri "https://example.com" -Method Get',
   ];
   for (const cmd of allowedPwsh) {
     const decision = await runPreExecute('pwsh', cmd);

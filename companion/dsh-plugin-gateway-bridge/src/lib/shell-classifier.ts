@@ -47,6 +47,14 @@ const POSIX_MUTATING_COMMANDS = new Set([
   'gunzip',
   'zip',
   'rsync',
+  'bzip2',
+  'bunzip2',
+  'xz',
+  'unxz',
+  'lzma',
+  'unlzma',
+  '7z',
+  '7za',
 ]);
 
 const PWSH_MUTATING_COMMANDS = new Set([
@@ -132,6 +140,15 @@ const PWSH_MUTATING_COMMANDS = new Set([
   'zip',
   'unzip',
   'rsync',
+  'add-type',
+  'bzip2',
+  'bunzip2',
+  'xz',
+  'unxz',
+  'lzma',
+  'unlzma',
+  '7z',
+  '7za',
 ]);
 
 const GIT_READ_ONLY_SUBCOMMANDS = new Set([
@@ -294,14 +311,18 @@ const FIND_QUOTED_ARG_PREDECESSORS = new Set([
   '-iregex',
 ]);
 
+const PWSH_SAFE_CALL_HEADS = new Set(['get-content', 'gc', 'select-string', 'sls', 'test-path']);
+
 function isObfuscatedToken(
   token: string,
   toolName: ShellKind,
   options: { allowStrMask?: boolean } = {},
 ): boolean {
   const lower = token.toLowerCase();
-  if (!options.allowStrMask && lower.includes('__str__')) {
-    return true;
+  if (lower.includes('__str__')) {
+    if (!options.allowStrMask || lower !== '__str__') {
+      return true;
+    }
   }
   return (
     lower.includes('__sub__') ||
@@ -381,10 +402,13 @@ function isMutatingGitInvocation(
       for (let offset = 0; offset < rest.length; offset += 1) {
         const arg = rest[offset];
         const tokIndex = idx + 1 + offset;
-        if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+        const lowerArg = arg.toLowerCase();
+        const isAllowedNamedStrFlag = /^(?:--grep=|--author=|--committer=|--format=|--pretty=)__str__$/i.test(
+          lowerArg,
+        );
+        if (!isAllowedNamedStrFlag && isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
           return true;
         }
-        const lowerArg = arg.toLowerCase();
         if (lowerArg === '--output' || lowerArg.startsWith('--output=')) {
           return true;
         }
@@ -393,13 +417,11 @@ function isMutatingGitInvocation(
             if (tokenLiterals[tokIndex]?.length !== 1) {
               return true;
             }
-            const decoded = decodeShellLiteral(tokenLiterals[tokIndex][0]).toLowerCase();
+            const decoded = decodeShellLiteral(tokenLiterals[tokIndex][0], toolName).toLowerCase();
             if (decoded.startsWith('-')) {
               return true;
             }
-          } else if (
-            !/^(?:--grep=|--author=|--committer=|--format=|--pretty=|-s|-g)/i.test(lowerArg)
-          ) {
+          } else if (!isAllowedNamedStrFlag) {
             return true;
           }
         }
@@ -727,7 +749,13 @@ function isMutatingSedInvocation(
         if (nextTok.toLowerCase().includes('__str__') && (nextTok !== '__STR__' || tokenLiterals[i + 1]?.length !== 1)) {
           return true;
         }
-        const script = nextTok === '__STR__' ? decodeShellLiteral(tokenLiterals[i + 1][0]) : nextTok;
+        const script = nextTok === '__STR__' ? decodeShellLiteral(tokenLiterals[i + 1][0], toolName) : nextTok;
+        if (
+          nextTok === '__STR__' &&
+          (isPwshBacktickLiteral(tokenLiterals[i + 1][0], toolName) || script.startsWith('-'))
+        ) {
+          return true;
+        }
         if (isMutatingSedScript(script)) {
           return true;
         }
@@ -740,7 +768,10 @@ function isMutatingSedInvocation(
         if (rhs.toLowerCase().includes('__str__') && (rhs !== '__STR__' || tokenLiterals[i]?.length !== 1)) {
           return true;
         }
-        const script = rhs === '__STR__' ? decodeShellLiteral(tokenLiterals[i][0]) : rhs;
+        const script = rhs === '__STR__' ? decodeShellLiteral(tokenLiterals[i][0], toolName) : rhs;
+        if (rhs === '__STR__' && isPwshBacktickLiteral(tokenLiterals[i][0], toolName)) {
+          return true;
+        }
         if (isMutatingSedScript(script)) {
           return true;
         }
@@ -776,7 +807,13 @@ function isMutatingSedInvocation(
           if (nextTok.toLowerCase().includes('__str__') && (nextTok !== '__STR__' || tokenLiterals[i + 1]?.length !== 1)) {
             return true;
           }
-          const script = nextTok === '__STR__' ? decodeShellLiteral(tokenLiterals[i + 1][0]) : nextTok;
+          const script = nextTok === '__STR__' ? decodeShellLiteral(tokenLiterals[i + 1][0], toolName) : nextTok;
+          if (
+            nextTok === '__STR__' &&
+            (isPwshBacktickLiteral(tokenLiterals[i + 1][0], toolName) || script.startsWith('-'))
+          ) {
+            return true;
+          }
           if (isMutatingSedScript(script)) {
             return true;
           }
@@ -795,8 +832,8 @@ function isMutatingSedInvocation(
       if (arg.toLowerCase().includes('__str__') && (arg !== '__STR__' || tokenLiterals[i]?.length !== 1)) {
         return true;
       }
-      const script = arg === '__STR__' ? decodeShellLiteral(tokenLiterals[i][0]) : arg;
-      if (arg === '__STR__' && script.startsWith('-')) {
+      const script = arg === '__STR__' ? decodeShellLiteral(tokenLiterals[i][0], toolName) : arg;
+      if (arg === '__STR__' && (script.startsWith('-') || isPwshBacktickLiteral(tokenLiterals[i][0], toolName))) {
         return true;
       }
       if (isMutatingSedScript(script)) {
@@ -810,7 +847,7 @@ function isMutatingSedInvocation(
       if (arg !== '__STR__' || tokenLiterals[i]?.length !== 1) {
         return true;
       }
-      if (decodeShellLiteral(tokenLiterals[i][0]).startsWith('-')) {
+      if (decodeShellLiteral(tokenLiterals[i][0], toolName).startsWith('-')) {
         return true;
       }
     }
@@ -1008,22 +1045,14 @@ function isMutatingCurlInvocation(
 
     let arg = rawArg;
     let fromQuoted = false;
-    if (rawArg.toLowerCase().includes('__str__')) {
-      if (rawArg === '__STR__') {
-        if (tokenLiterals[i]?.length !== 1) {
-          return true;
-        }
-        const decoded = decodeShellLiteral(tokenLiterals[i][0]);
-        if (decoded.startsWith('-')) {
-          arg = decoded;
-          fromQuoted = true;
-        }
-      } else if (!rawArg.startsWith('--url=') && !rawArg.startsWith('-H') && !rawArg.startsWith('--header=')) {
-        // Mixed __STR__ inside flags like -o__STR__ or --output=__STR__
-        const unmaskedPrefix = rawArg.split('__STR__')[0];
-        if (!unmaskedPrefix.startsWith('-')) {
-          return true;
-        }
+    if (rawArg === '__STR__') {
+      if (tokenLiterals[i]?.length !== 1) {
+        return true;
+      }
+      const decoded = decodeShellLiteral(tokenLiterals[i][0], toolName);
+      if (decoded.startsWith('-')) {
+        arg = decoded;
+        fromQuoted = true;
       }
     }
 
@@ -1134,17 +1163,13 @@ function isMutatingPwshWebInvocation(
     }
 
     let arg = rawArg;
-    if (rawArg.toLowerCase().includes('__str__')) {
-      if (rawArg === '__STR__') {
-        if (tokenLiterals[i]?.length !== 1) {
-          return true;
-        }
-        const decoded = decodeShellLiteral(tokenLiterals[i][0]);
-        if (decoded.startsWith('-')) {
-          arg = decoded;
-        }
-      } else if (!/^-(?:uri|headers|useragent|contenttype):/i.test(rawArg)) {
+    if (rawArg === '__STR__') {
+      if (tokenLiterals[i]?.length !== 1) {
         return true;
+      }
+      const decoded = decodeShellLiteral(tokenLiterals[i][0], toolName);
+      if (decoded.startsWith('-')) {
+        arg = decoded;
       }
     }
 
@@ -1196,7 +1221,7 @@ function isMutatingPwshWebInvocation(
 }
 
 function isMutatingHttpFetchInvocation(
-  head: 'curl' | 'invoke-webrequest' | 'iwr' | 'wget',
+  head: 'curl' | 'invoke-webrequest' | 'iwr' | 'invoke-restmethod' | 'irm' | 'wget',
   tokens: readonly string[],
   tokenLiterals: readonly string[][],
   toolName: ShellKind,
@@ -1224,7 +1249,11 @@ function mapSegmentTokenLiterals(segment: string, literals: readonly string[], r
   return perRawToken.slice(Math.max(0, rawTokens.length - remainingTokenCount));
 }
 
-function decodeShellLiteral(raw: string): string {
+function isPwshBacktickLiteral(raw: string, shellKind: ShellKind): boolean {
+  return shellKind === 'pwsh' && raw.startsWith('"') && raw.includes('`');
+}
+
+function decodeShellLiteral(raw: string, shellKind: ShellKind = 'bash'): string {
   if (raw.startsWith("$'") && raw.endsWith("'") && raw.length >= 3) {
     const inner = raw.slice(2, -1);
     let out = '';
@@ -1306,10 +1335,44 @@ function decodeShellLiteral(raw: string): string {
     return out;
   }
   if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
-    return raw.slice(1, -1);
+    const inner = raw.slice(1, -1);
+    return shellKind === 'pwsh' ? inner.replace(/''/g, "'") : inner;
   }
   if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
-    return raw.slice(1, -1).replace(/\\([\\"$`])/g, '$1');
+    const inner = raw.slice(1, -1);
+    if (shellKind === 'pwsh') {
+      const unquotedDoubles = inner.replace(/""/g, '"');
+      let out = '';
+      for (let i = 0; i < unquotedDoubles.length; i += 1) {
+        if (unquotedDoubles[i] !== '`' || i + 1 >= unquotedDoubles.length) {
+          out += unquotedDoubles[i];
+          continue;
+        }
+        const next = unquotedDoubles[i + 1];
+        if (next === 'n') {
+          out += '\n';
+        } else if (next === 'r') {
+          out += '\r';
+        } else if (next === 't') {
+          out += '\t';
+        } else if (next === '0') {
+          out += '\0';
+        } else if (next === 'a') {
+          out += '\x07';
+        } else if (next === 'b') {
+          out += '\b';
+        } else if (next === 'f') {
+          out += '\f';
+        } else if (next === 'v') {
+          out += '\v';
+        } else {
+          out += next;
+        }
+        i += 1;
+      }
+      return out;
+    }
+    return inner.replace(/\\([\\"$`])/g, '$1');
   }
   return raw;
 }
@@ -1365,7 +1428,10 @@ function isMutatingAwkInvocation(
         if (!nextTok || nextTok !== '__STR__' || tokenLiterals[i + 1]?.length !== 1) {
           return true;
         }
-        if (isMutatingAwkScript(decodeShellLiteral(tokenLiterals[i + 1][0]))) {
+        if (
+          isPwshBacktickLiteral(tokenLiterals[i + 1][0], toolName) ||
+          isMutatingAwkScript(decodeShellLiteral(tokenLiterals[i + 1][0], toolName))
+        ) {
           return true;
         }
         sawScript = true;
@@ -1376,7 +1442,10 @@ function isMutatingAwkInvocation(
         if (arg !== '--source=__STR__' || tokenLiterals[i]?.length !== 1) {
           return true;
         }
-        if (isMutatingAwkScript(decodeShellLiteral(tokenLiterals[i][0]))) {
+        if (
+          isPwshBacktickLiteral(tokenLiterals[i][0], toolName) ||
+          isMutatingAwkScript(decodeShellLiteral(tokenLiterals[i][0], toolName))
+        ) {
           return true;
         }
         sawScript = true;
@@ -1404,7 +1473,10 @@ function isMutatingAwkInvocation(
         if (!nextTok || nextTok !== '__STR__' || tokenLiterals[i + 1]?.length !== 1) {
           return true;
         }
-        if (isMutatingAwkScript(decodeShellLiteral(tokenLiterals[i + 1][0]))) {
+        if (
+          isPwshBacktickLiteral(tokenLiterals[i + 1][0], toolName) ||
+          isMutatingAwkScript(decodeShellLiteral(tokenLiterals[i + 1][0], toolName))
+        ) {
           return true;
         }
         sawScript = true;
@@ -1418,8 +1490,12 @@ function isMutatingAwkInvocation(
       if (arg !== '__STR__' || tokenLiterals[i]?.length !== 1) {
         return true;
       }
-      const script = decodeShellLiteral(tokenLiterals[i][0]);
-      if (script.startsWith('-') || isMutatingAwkScript(script)) {
+      const script = decodeShellLiteral(tokenLiterals[i][0], toolName);
+      if (
+        isPwshBacktickLiteral(tokenLiterals[i][0], toolName) ||
+        script.startsWith('-') ||
+        isMutatingAwkScript(script)
+      ) {
         return true;
       }
       sawScript = true;
@@ -1430,7 +1506,7 @@ function isMutatingAwkInvocation(
       if (arg !== '__STR__' || tokenLiterals[i]?.length !== 1) {
         return true;
       }
-      if (decodeShellLiteral(tokenLiterals[i][0]).startsWith('-')) {
+      if (decodeShellLiteral(tokenLiterals[i][0], toolName).startsWith('-')) {
         return true;
       }
     }
@@ -1462,12 +1538,15 @@ function hasSuspiciousPwshCallExpression(unquoted: string): boolean {
         if (depth !== 0) {
           return true;
         }
-        const inner = unquoted.slice(bodyStart, j - 1);
+        const innerTrimmed = unquoted.slice(bodyStart, j - 1).trim();
         if (
-          /\b(?:echo|write-output|gal|get-alias|gi|get-item|get-childitem|gci|gcm|get-command)\b|(?:function|alias|variable|env):|__sub__|__str__/i.test(
-            inner,
-          )
+          !innerTrimmed ||
+          /[;|&()]|__sub__|__str__|[$`]|(?:function|alias|variable|env):/i.test(innerTrimmed)
         ) {
+          return true;
+        }
+        const innerHead = innerTrimmed.split(/\s+/)[0].toLowerCase().replace(/\.exe$/, '');
+        if (!PWSH_SAFE_CALL_HEADS.has(innerHead)) {
           return true;
         }
         // Fail closed if trailing arguments follow `&(...)` before the next separator
@@ -1551,7 +1630,7 @@ function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boole
         if (arg !== '__STR__' || tokenLiterals[i]?.length !== 1) {
           return true;
         }
-        const decoded = decodeShellLiteral(tokenLiterals[i][0]);
+        const decoded = decodeShellLiteral(tokenLiterals[i][0], toolName);
         if (/^(?:alias|function|variable|env):/i.test(decoded)) {
           return true;
         }
@@ -1605,6 +1684,8 @@ function isMutatingSegment(toolName: ShellKind, entry: ShellSegmentEntry): boole
     normalizedHead === 'curl' ||
     normalizedHead === 'invoke-webrequest' ||
     normalizedHead === 'iwr' ||
+    normalizedHead === 'invoke-restmethod' ||
+    normalizedHead === 'irm' ||
     normalizedHead === 'wget'
   ) {
     const tokenLiterals = mapSegmentTokenLiterals(entry.text, entry.literals, tokens.length);
