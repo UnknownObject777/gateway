@@ -30,7 +30,7 @@
 | `POST /v1/chat/completions` | OpenAI Chat Completions JSON -> JSON 或 `text/event-stream` | 校验扩展头、执行 **Classification Sluice** 与轨道选择、NIM 参数归一化、有界 SSE Stream IR 转换、密钥擦除、故障切换与非阻塞遥测上报 |
 | `GET /v1/models` | `application/json` (`{"object":"list","data":[...]}`) | 合并已配置模型别名与 `ModelPricingCatalog` 4 级元数据（`context_window`、`max_output_tokens`、`pricing`、`supports_reasoning`、`supports_function_calling`） |
 | `GET /healthz` | 严格 `application/json` (`200 OK`) | 返回经 `SecretRedactor` 擦除的实时 `HealthStatus`（含 `tracks` 健康状态与 `TelemetrySnapshot`）及 `X-Active-Tier` / `X-Route-Trust-Level` / `X-Harness-Policy` |
-| `GET /` & `GET /console` | `text/html` (`200 OK`) | 零外部前端依赖的 Open WebUI 无彩色 `base-0..1000`（`light`/`dark`）观测与实时探针台，展示 `/healthz`、轨道熔断状态、Token/成本/省钱指标、擦除计数、`/v1/models` 目录及交互式 `/healthz` 与 `/mcp` 探针 |
+| `GET /` & `GET /console` | `text/html` (`200 OK`) | 零外部前端依赖的 Open WebUI 无彩色 `base-0..1000`（`light`/`dark`）观测与实时探针台，展示 `/healthz`、轨道熔断状态、Token/成本/省钱指标、擦除计数、`/v1/models` 目录及交互式 `/healthz`、`/v1/models` 与 `/mcp` 探针 |
 | `ANY /mcp`（由 `gw-cli` 组合路由挂载） | MCP Streamable HTTP | 委托给 [`control-plane-mcp.md`](./control-plane-mcp.md) 定义的 `gw-mcp` 服务路由 |
 
 ### 2.2 `X-Workflow-*` / `X-Harness-*` 双向扩展头协议
@@ -99,5 +99,16 @@
    - 在**响应头尚未发往客户端前**，若上游返回 `429`、`5xx` 或发生连接/TLS 传输错误（不含已在同轨道触发的 `stream_options` 400/422 单次剥离重试），更新 `TrackHealthRegistry` 失败计数（连续达阈值进入 `Open` 冷却），并按 `priority` 升序切换至下一合法候选轨道。
 3. **非阻塞遥测上报**：
    - 每次请求完结（成功、切换后成功或最终失败）通过 `TelemetrySink::record_non_blocking` 提交事件，不阻塞请求返回或流关闭。
+
+---
+
+## 6. `gw-proxy` 公开接口接缝（Public Seams）
+
+- **`ProxyRuntime`**：显式注入 `bind_addr`、`Arc<GatewayConfig>`、`Arc<CredentialBroker>`、`Arc<SecretRedactor>`、`Arc<TrackHealthRegistry>`、`Arc<ModelPricingCatalog>`、`Option<TelemetrySink>` 与共享 `reqwest::Client`。
+- **`ProxyState`**：
+  - `ProxyState::new(bind_addr, redactor)`：向后兼容极简启动入口（用于 `/healthz` / `/console` 基础测试与 M0 兼容）。
+  - `ProxyState::from_runtime(runtime: ProxyRuntime)`：构建完整 M1 **Compute Plane** 运行时状态，并确保已配置轨道在 `TrackHealthRegistry` 中完成初始化注册。
+  - `ProxyState::with_middleware_hook(hook: Arc<H>)`：注册预留 Tower 洋葱圈钩子（`GatewayMiddlewareHook`）。
+- **服务与路由入口**：`router(ProxyState) -> Router`、`serve(bind_addr, redactor)`、`serve_with_state(bind_addr, state)` 与 `ProxyError`。
 
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->

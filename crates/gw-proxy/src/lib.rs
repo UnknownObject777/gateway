@@ -1,204 +1,195 @@
-//! `Compute Plane` HTTP router (`GET /healthz`, `GET /`, `GET /console`).
+//! `Compute Plane` HTTP router (`POST /v1/chat/completions`, `GET /v1/models`, `GET /healthz`, `GET /`, `GET /console`).
+
+mod completions;
+mod console;
+mod error;
+mod headers;
+mod models;
+mod nim;
+mod router;
+mod sse;
 
 use std::sync::Arc;
 
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::{Html, Json};
-use axum::routing::get;
 use axum::Router;
-use gw_core::HealthStatus;
-use gw_vault::SecretRedactor;
-use thiserror::Error;
+use gw_core::{
+    GatewayConfig, GatewayMiddlewareHook, InboundRequestHook, ModelPricingCatalog,
+    OutboundStreamHook, TelemetrySink, TrackHealthRegistry,
+};
+use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
 use tokio::net::TcpListener;
 
-const CONSOLE_HTML: &str = r#"<!doctype html>
-<html lang="en" class="light">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agentic AI Gateway — Console</title>
-  <style>
-    :root {
-      --color-base-0: #ffffff;
-      --color-base-50: oklch(0.98 0 0);
-      --color-base-100: oklch(0.94 0 0);
-      --color-base-200: oklch(0.92 0 0);
-      --color-base-500: oklch(0.69 0 0);
-      --color-base-700: oklch(0.42 0 0);
-      --color-base-850: oklch(0.27 0 0);
-      --color-base-900: oklch(0.18 0 0);
-      --color-base-950: oklch(0.14 0 0);
-      --color-base-1000: #000000;
-      --bg: var(--color-base-0);
-      --surface: var(--color-base-50);
-      --border: var(--color-base-200);
-      --fg: var(--color-base-900);
-      --muted: var(--color-base-500);
-      --cta-bg: var(--color-base-900);
-      --cta-fg: var(--color-base-0);
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+pub use error::ProxyError;
+
+/// Explicit runtime dependencies required to construct a full M1 [`ProxyState`].
+#[derive(Clone)]
+pub struct ProxyRuntime {
+    pub bind_addr: String,
+    pub config: Arc<GatewayConfig>,
+    pub broker: Arc<CredentialBroker>,
+    pub redactor: Arc<SecretRedactor>,
+    pub health_registry: Arc<TrackHealthRegistry>,
+    pub pricing_catalog: Arc<ModelPricingCatalog>,
+    pub telemetry: Option<TelemetrySink>,
+    pub http_client: reqwest::Client,
+}
+
+impl std::fmt::Debug for ProxyRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyRuntime")
+            .field("bind_addr", &self.bind_addr)
+            .field("tracks_count", &self.config.tracks.len())
+            .field("has_telemetry", &self.telemetry.is_some())
+            .finish_non_exhaustive()
     }
-    html.dark {
-      --bg: var(--color-base-900);
-      --surface: var(--color-base-950);
-      --border: var(--color-base-850);
-      --fg: var(--color-base-0);
-      --muted: var(--color-base-500);
-      --cta-bg: var(--color-base-0);
-      --cta-fg: var(--color-base-1000);
+}
+
+impl ProxyRuntime {
+    /// Creates a [`ProxyRuntime`] using `config.server.bind_addr` as the default bind address.
+    #[must_use]
+    pub fn new(
+        config: Arc<GatewayConfig>,
+        broker: Arc<CredentialBroker>,
+        redactor: Arc<SecretRedactor>,
+        health_registry: Arc<TrackHealthRegistry>,
+        pricing_catalog: Arc<ModelPricingCatalog>,
+        telemetry: Option<TelemetrySink>,
+        http_client: reqwest::Client,
+    ) -> Self {
+        let bind_addr = config.server.bind_addr.clone();
+        Self {
+            bind_addr,
+            config,
+            broker,
+            redactor,
+            health_registry,
+            pricing_catalog,
+            telemetry,
+            http_client,
+        }
     }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--fg);
-      font-family: var(--font-sans);
-      padding: 2rem;
+
+    /// Overrides the advertised bind address on `/healthz`.
+    #[must_use]
+    pub fn with_bind_addr(mut self, bind_addr: impl Into<String>) -> Self {
+        self.bind_addr = bind_addr.into();
+        self
     }
-    .shell {
-      max-width: 56rem;
-      margin: 0 auto;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 1.5rem;
-    }
-    .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 1rem;
-    }
-    h1 { font-size: 1.125rem; font-weight: 500; margin: 0; }
-    .badge {
-      font-size: 0.75rem;
-      padding: 0.25rem 0.625rem;
-      border-radius: 9999px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-    }
-    .actions { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
-    button {
-      font-family: var(--font-sans);
-      font-size: 0.8125rem;
-      font-weight: 500;
-      padding: 0.45rem 0.9rem;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--cta-bg);
-      color: var(--cta-fg);
-      cursor: pointer;
-    }
-    button.secondary {
-      background: var(--bg);
-      color: var(--fg);
-    }
-    pre {
-      margin: 0;
-      padding: 1rem;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      overflow-x: auto;
-    }
-    .muted { color: var(--muted); font-size: 0.8125rem; margin-top: 0.5rem; }
-  </style>
-</head>
-<body>
-  <main class="shell">
-    <div class="header">
-      <h1>Agentic AI Gateway — Observability Console</h1>
-      <span id="status-badge" class="badge">probing…</span>
-    </div>
-    <div class="actions">
-      <button id="probe-healthz" type="button">Probe /healthz</button>
-      <button id="toggle-theme" type="button" class="secondary">Toggle Dark</button>
-    </div>
-    <pre id="healthz-output">Waiting for /healthz probe…</pre>
-    <p class="muted">Dual-plane microkernel: Compute Plane (/v1/*) + Control Plane (/mcp)</p>
-  </main>
-  <script>
-    const out = document.getElementById('healthz-output');
-    const badge = document.getElementById('status-badge');
-    async function probeHealthz() {
-      try {
-        const res = await fetch('/healthz');
-        const data = await res.json();
-        out.textContent = JSON.stringify(data, null, 2);
-        badge.textContent = res.ok ? `status: ${data.status}` : `http ${res.status}`;
-      } catch (err) {
-        badge.textContent = 'unreachable';
-        out.textContent = String(err);
-      }
-    }
-    document.getElementById('probe-healthz').addEventListener('click', probeHealthz);
-    document.getElementById('toggle-theme').addEventListener('click', () => {
-      const isDark = document.documentElement.classList.toggle('dark');
-      document.documentElement.classList.toggle('light', !isDark);
-    });
-    probeHealthz();
-  </script>
-</body>
-</html>
-"#;
+}
 
 /// Shared runtime state for the `Compute Plane` router.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProxyState {
     pub bind_addr: String,
     pub redactor: Arc<SecretRedactor>,
+    pub(crate) config: Arc<GatewayConfig>,
+    pub(crate) broker: Arc<CredentialBroker>,
+    pub(crate) health_registry: Arc<TrackHealthRegistry>,
+    pub(crate) pricing_catalog: Arc<ModelPricingCatalog>,
+    pub(crate) telemetry: Option<TelemetrySink>,
+    pub(crate) http_client: reqwest::Client,
+    pub(crate) inbound_hooks: Vec<Arc<dyn InboundRequestHook>>,
+    pub(crate) outbound_hooks: Vec<Arc<dyn OutboundStreamHook>>,
+}
+
+impl std::fmt::Debug for ProxyState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyState")
+            .field("bind_addr", &self.bind_addr)
+            .field("tracks_count", &self.config.tracks.len())
+            .field("has_telemetry", &self.telemetry.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProxyState {
+    /// Minimal backward-compatible constructor for health/console smoke tests.
     #[must_use]
     pub fn new(bind_addr: impl Into<String>, redactor: Arc<SecretRedactor>) -> Self {
+        let bind_addr = bind_addr.into();
+        let mut config = GatewayConfig::default();
+        config.server.bind_addr.clone_from(&bind_addr);
+        let broker = Arc::new(CredentialBroker::new(
+            Arc::new(InMemorySecretProvider::new()),
+            Arc::clone(&redactor),
+            CredentialBrokerOptions::default(),
+        ));
+        let pricing_catalog = Arc::new(ModelPricingCatalog::from_embedded().unwrap_or_else(|_| {
+            ModelPricingCatalog::from_json_str("{}").expect("empty pricing catalog")
+        }));
         Self {
-            bind_addr: bind_addr.into(),
+            bind_addr,
             redactor,
+            config: Arc::new(config),
+            broker,
+            health_registry: Arc::new(TrackHealthRegistry::default()),
+            pricing_catalog,
+            telemetry: None,
+            http_client: reqwest::Client::new(),
+            inbound_hooks: Vec::new(),
+            outbound_hooks: Vec::new(),
         }
+    }
+
+    /// Constructs a full M1 [`ProxyState`] from explicit [`ProxyRuntime`] dependencies.
+    #[must_use]
+    pub fn from_runtime(runtime: ProxyRuntime) -> Self {
+        for track in &runtime.config.tracks {
+            if runtime.health_registry.get(&track.id).is_none() {
+                runtime.health_registry.set_configured(&track.id, true);
+            }
+        }
+        Self {
+            bind_addr: runtime.bind_addr,
+            redactor: runtime.redactor,
+            config: runtime.config,
+            broker: runtime.broker,
+            health_registry: runtime.health_registry,
+            pricing_catalog: runtime.pricing_catalog,
+            telemetry: runtime.telemetry,
+            http_client: runtime.http_client,
+            inbound_hooks: Vec::new(),
+            outbound_hooks: Vec::new(),
+        }
+    }
+
+    /// Registers a reserved Tower onion middleware hook (`GatewayMiddlewareHook`).
+    #[must_use]
+    pub fn with_middleware_hook<H>(mut self, hook: Arc<H>) -> Self
+    where
+        H: GatewayMiddlewareHook + 'static,
+    {
+        let inbound: Arc<dyn InboundRequestHook> = hook.clone();
+        let outbound: Arc<dyn OutboundStreamHook> = hook;
+        self.inbound_hooks.push(inbound);
+        self.outbound_hooks.push(outbound);
+        self
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &Arc<GatewayConfig> {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn health_registry(&self) -> &Arc<TrackHealthRegistry> {
+        &self.health_registry
+    }
+
+    #[must_use]
+    pub fn pricing_catalog(&self) -> &Arc<ModelPricingCatalog> {
+        &self.pricing_catalog
+    }
+
+    #[must_use]
+    pub fn telemetry(&self) -> Option<&TelemetrySink> {
+        self.telemetry.as_ref()
     }
 }
 
 /// Builds the Axum `Router` for `gw-proxy`.
 pub fn router(state: ProxyState) -> Router {
-    Router::new()
-        .route("/healthz", get(healthz_handler))
-        .route("/", get(console_handler))
-        .route("/console", get(console_handler))
-        .with_state(state)
-}
-
-async fn healthz_handler(
-    State(state): State<ProxyState>,
-) -> Result<(StatusCode, HeaderMap, Json<serde_json::Value>), StatusCode> {
-    let status = HealthStatus::ok(state.bind_addr);
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "X-Active-Tier",
-        HeaderValue::from_static(status.active_tier.as_header_value()),
-    );
-    headers.insert(
-        "X-Route-Trust-Level",
-        HeaderValue::from_static(status.route_trust_level.as_header_value()),
-    );
-    headers.insert(
-        "X-Harness-Policy",
-        HeaderValue::from_static(status.harness_policy.as_header_value()),
-    );
-    let serialized =
-        serde_json::to_string(&status).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let scrubbed = state.redactor.redact(&serialized);
-    let value: serde_json::Value =
-        serde_json::from_str(&scrubbed).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok((StatusCode::OK, headers, Json(value)))
-}
-
-async fn console_handler() -> Html<&'static str> {
-    Html(CONSOLE_HTML)
+    router::build_router(state)
 }
 
 /// Binds `bind_addr` and serves the gateway using the shared `redactor` until Ctrl+C.
@@ -230,17 +221,6 @@ pub async fn serve_with_state(bind_addr: &str, mut state: ProxyState) -> Result<
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("shutdown signal received");
-}
-
-#[derive(Debug, Error)]
-pub enum ProxyError {
-    #[error("failed to bind {addr}: {source}")]
-    Bind {
-        addr: String,
-        source: std::io::Error,
-    },
-    #[error("axum server error: {0}")]
-    Serve(std::io::Error),
 }
 
 #[cfg(test)]
