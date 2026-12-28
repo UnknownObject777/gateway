@@ -77,4 +77,4 @@ python scripts/flywheel_ingest.py --self-test
 - `proxy_baseline.json`：来自 `newmax.db` 的 2026 代理请求与工具调用基线统计
 - `report.md`：聚合统计报表（不含原始私人对话正文）
 
-后续演进：当 M1 微内核（`plane_proxy`）与 M2 编译器（`compiler`）就绪后，直接将 `triage_dataset.jsonl` 与 `sample_100_review.jsonl` 作为 **Shadow Replay** 输入，对比“规则基线 vs Gateway 真路由”的准确率、缓存命中率与成本下降幅度。
+后续演进：当 M1 微内核（`gw-proxy`）与 M2 编译器（`compiler`）就绪后，直接将 `triage_dataset.jsonl` 与 `sample_100_review.jsonl` 作为 **Shadow Replay** 输入，对比“规则基线 vs Gateway 真路由”的准确率、缓存命中率与成本下降幅度。

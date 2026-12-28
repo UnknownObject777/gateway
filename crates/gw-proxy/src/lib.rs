@@ -35,6 +35,8 @@ const CONSOLE_HTML: &str = r#"<!doctype html>
       --border: var(--color-base-200);
       --fg: var(--color-base-900);
       --muted: var(--color-base-500);
+      --cta-bg: var(--color-base-900);
+      --cta-fg: var(--color-base-0);
       --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     }
@@ -44,6 +46,8 @@ const CONSOLE_HTML: &str = r#"<!doctype html>
       --border: var(--color-base-850);
       --fg: var(--color-base-0);
       --muted: var(--color-base-500);
+      --cta-bg: var(--color-base-0);
+      --cta-fg: var(--color-base-1000);
     }
     * { box-sizing: border-box; }
     body {
@@ -83,8 +87,8 @@ const CONSOLE_HTML: &str = r#"<!doctype html>
       padding: 0.45rem 0.9rem;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--color-base-900);
-      color: var(--color-base-0);
+      background: var(--cta-bg);
+      color: var(--cta-fg);
       cursor: pointer;
     }
     button.secondary {
@@ -318,6 +322,8 @@ mod tests {
             .expect("body bytes");
         let html = String::from_utf8(body.to_vec()).expect("utf8");
         assert!(html.contains("--color-base-900"));
+        assert!(html.contains("--cta-bg: var(--color-base-0)"));
+        assert!(html.contains("--cta-fg: var(--color-base-1000)"));
         assert!(html.contains("/healthz"));
         assert!(html.contains("classList.toggle('light', !isDark)"));
     }

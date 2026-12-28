@@ -92,7 +92,7 @@ gh issue edit <n> --add-assignee @me
 3. 持续迭代步骤 1–2，直至双轴零遗留问题且本地 `scripts/check` 全绿。
 4. **按工单类型执行浏览器 E2E 验收与 `scripts/close-issue.{ps1,sh}` 受控关单**：
    - **前端 / UI 切片**（`@gateway/ui`、`web/apps/console`、`Thin Kanban` 等）：使用真实浏览器（`browser` 子 Agent、Chrome DevTools MCP 或 Playwright）验证交互与主题渲染，将 `https://` 验收截图（推送 `docs/assets/e2e/issue-<n>-<slug>.png` 后的 `raw.githubusercontent.com` 链接或浏览器上传的 `user-attachments` 链接）附带 E2E 说明评论至 Issue 后调用 `close-issue.{ps1,sh}`。
-   - **后端 / API / CLI 切片**（`core`、`vault`、`plane_proxy`、`plane_mcp`、`companion`、`gw` CLI）：通过真实浏览器访问本地控制台健康/遥测观测页、HTTP/SSE/MCP 调试端点、Jaeger Trace UI 或生成的 HTML E2E 验收报告完成实机验证并附上 `https://` 截图后关单。
+   - **后端 / API / CLI 切片**（`gw-core`、`gw-vault`、`gw-proxy`、`gw-mcp`、`companion/dsh-plugin-gateway-bridge`、`gw-cli`）：通过真实浏览器访问本地控制台健康/遥测观测页、HTTP/SSE/MCP 调试端点、Jaeger Trace UI 或生成的 HTML E2E 验收报告完成实机验证并附上 `https://` 截图后关单。
    - **父级 `Spec` 伞状工单**（`sub_issues_summary.total > 0`）：`close-issue.{ps1,sh}` 会自动查询子工单进度——若仍有未关闭子工单（`completed < total`）则直接阻断关单；当全部子工单均已附截图关闭（`completed == total`）后，附上集成交付总结评论即可通过 `close-issue.{ps1,sh}` 干净关单（无需重复上传冗余截图）。
    - **规划 / 分诊 / 显式豁免工单**（`wayfinder:*`、`wontfix` 或经人工批准无浏览器观测面的 `e2e:exempt` 标签）：附上决议或说明评论后统一经 `close-issue.{ps1,sh}` 受控关闭。
 
