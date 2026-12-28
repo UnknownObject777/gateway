@@ -56,6 +56,26 @@ export function scanAnsiCSingleQuoted(command: string, start: number): ScanSpanR
   return { endIndex: command.length, unclosed: true };
 }
 
+function isCommentPredecessor(ch: string | undefined): boolean {
+  return ch === undefined || /\s/.test(ch) || ';|&({'.includes(ch);
+}
+
+function skipLineComment(command: string, start: number): number {
+  let j = start + 1;
+  while (j < command.length && command[j] !== '\n' && command[j] !== '\r') {
+    j += 1;
+  }
+  return j;
+}
+
+function scanPwshBlockComment(command: string, start: number): ScanSpanResult {
+  const closeIdx = command.indexOf('#>', start + 2);
+  if (closeIdx < 0) {
+    return { endIndex: command.length, unclosed: true };
+  }
+  return { endIndex: closeIdx + 2, unclosed: false };
+}
+
 export function scanBashBacktick(command: string, start: number, substitutions?: string[]): ScanSpanResult {
   let i = start + 1;
   while (i < command.length) {
@@ -65,6 +85,10 @@ export function scanBashBacktick(command: string, start: number, substitutions?:
         return { endIndex: command.length, unclosed: true };
       }
       i += 2;
+      continue;
+    }
+    if (ch === '#' && (i === start + 1 || isCommentPredecessor(command[i - 1]))) {
+      i = skipLineComment(command, i);
       continue;
     }
     if (ch === '`') {
@@ -244,6 +268,20 @@ export function scanDollarParen(
       wordDirty = true;
       word += ch + command[i + 1];
       i += 2;
+      continue;
+    }
+    if (shellKind === 'pwsh' && ch === '<' && command[i + 1] === '#') {
+      flushWord();
+      const bc = scanPwshBlockComment(command, i);
+      if (bc.unclosed) {
+        return { endIndex: command.length, unclosed: true };
+      }
+      i = bc.endIndex;
+      continue;
+    }
+    if (ch === '#' && (i === start + 2 || isCommentPredecessor(command[i - 1]))) {
+      flushWord();
+      i = skipLineComment(command, i);
       continue;
     }
     if (shellKind === 'bash' && ch === '$' && command[i + 1] === "'") {
@@ -444,6 +482,22 @@ export function scanShellLexemes(command: string, shellKind: ShellKind): ShellLe
       wordDirty = true;
       masked += ch + command[i + 1];
       i += 2;
+      continue;
+    }
+    if (shellKind === 'pwsh' && ch === '<' && command[i + 1] === '#') {
+      flushWord();
+      const bc = scanPwshBlockComment(command, i);
+      if (bc.unclosed) {
+        return { masked, substitutions, hasUnclosed: true, literals };
+      }
+      masked += ' ';
+      i = bc.endIndex;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || isCommentPredecessor(command[i - 1]))) {
+      flushWord();
+      masked += ' ';
+      i = skipLineComment(command, i);
       continue;
     }
     if (shellKind === 'bash' && ch === '$' && command[i + 1] === "'") {
@@ -664,7 +718,7 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
       return tokens.slice(idx);
     }
 
-    if (lower === 'command') {
+    if (lower === 'command' || lower === 'builtin') {
       let next = idx + 1;
       while (next < tokens.length) {
         const arg = tokens[next];
@@ -672,9 +726,12 @@ export function extractCommandTokens(segment: string, shellKind: ShellKind = 'ba
           next += 1;
           break;
         }
-        if (arg === '-p' || arg === '-v' || arg === '-V') {
+        if (lower === 'command' && (arg === '-p' || arg === '-v' || arg === '-V')) {
           next += 1;
           continue;
+        }
+        if (arg.startsWith('-')) {
+          return tokens.slice(next);
         }
         break;
       }

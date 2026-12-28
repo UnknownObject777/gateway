@@ -78,7 +78,7 @@ pub trait SecretProvider: Send + Sync {
 
 - **最小可擦除长度**：`MIN_REDACTABLE_SECRET_LEN = 8` 字节（忽略短于 8 字节的值以防误伤常规文本与状态字）。
 - **匹配语义**：`aho_corasick::MatchKind::LeftmostLongest`，防止短前缀凭证抢先匹配导致长密钥尾部残余明文泄露。
-- **统一替换标记**：`REDACTION_MARKER = "[GATEWAY_REDACTED_SECRET]"`（参见 [`GLOSSARY.md`](../../GLOSSARY.md)）。
+- **统一替换标记**：`REDACTION_MARKER = "[GATEWAY_REDACTED_SECRET]"`（参见 [`GLOSSARY.md`](../../GLOSSARY.md)）；`SecretRedactor::redact_and_count` 对已包含 `REDACTION_MARKER` 的片段保持原样幂等跳过，不触发重复计数或二次破坏。
 - **原子快照**：`register_secret(&str)` 在 `write_lock` 内去重追加模式，重建 `AhoCorasick` 并通过 `ArcSwap::store` 原子切换，同时维护 `max_secret_len: usize`（空模式表时为 `0`）。
 
 ### 5.2 流式分片重叠尾（Overlap Tail）不变式

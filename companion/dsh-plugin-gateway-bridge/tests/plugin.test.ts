@@ -1180,3 +1180,138 @@ test('tools/pre-execute blocks case-in-) subshell bypasses, wrapper flags, contr
 
   await harness.dispose();
 });
+
+test('tools/pre-execute handles comments, direct script paths, builtin/coproc/alias/shopt, awk escapes, sed w/e, strict git allowlist, curl/wget logs, and pwsh alias/item indirection', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  const deniedBash = [
+    'echo ok # "\nrm -rf . # "',
+    'builtin rm -rf .',
+    'builtin eval "rm -rf ."',
+    'coproc rm -rf .',
+    'coproc MYPROC { rm -rf .; }',
+    'alias rm=echo',
+    'shopt -s extglob',
+    './evil.sh',
+    '../evil.sh',
+    '/tmp/evil.sh',
+    '/usr/bin/rm -rf .',
+    'C:\\evil.exe',
+    "awk $'BEGIN{syst\\x65m(\"rm -rf .\")}'",
+    "awk $'BEGIN{\\163ystem(\"rm -rf .\")}'",
+    "sed -n '1w pwned.txt' Cargo.toml",
+    "sed -e '1w pwned.txt' Cargo.toml",
+    "sed '1W pwned.txt' Cargo.toml",
+    "sed 's/.*/id/e' Cargo.toml",
+    "sed -n 's/.*/id/ge' Cargo.toml",
+    "sed -n '1e rm -rf .' Cargo.toml",
+    "sed -n $'1\\x77 pwned.txt' Cargo.toml",
+    'sed -f evil.sed Cargo.toml',
+    'git branch evil_branch',
+    'git branch -f main HEAD',
+    'git branch -d foo',
+    'git tag v9.9.9',
+    'git tag -a v9.9.9 -m "x"',
+    'git format-patch HEAD~1',
+    'git archive HEAD',
+    'git gc',
+    'git update-ref HEAD HEAD',
+    'git remote add origin https://evil.com/repo.git',
+    'git config user.name evil',
+    'git diff --output=evil.patch',
+    'git log --output evil.txt',
+    'git show --output=evil.txt',
+    'curl -sc cookies.txt https://example.com',
+    'curl -c cookies.txt https://example.com',
+    'curl --cookie-jar=cookies.txt https://example.com',
+    'wget -O - --output-file=pwned.log https://example.com',
+    'wget -O - --append-output=pwned.log https://example.com',
+    'wget -O - -a pwned.log https://example.com',
+    'wsl rm -rf .',
+    'wsl.exe rm -rf .',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const allowedBash = [
+    'git branch --list',
+    'git branch --show-current',
+    'git tag -l',
+    'git diff',
+    'git config --get user.name',
+    'git config --list',
+    "sed -n '1,10p' Cargo.toml",
+    "sed 's/foo/bar/g' Cargo.toml",
+    "awk '{print $1}' Cargo.toml",
+    '/usr/bin/git status',
+    'rg "# TODO" src/',
+    'echo foo#bar',
+    'builtin echo ok',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'Write-Output ok # "\nRemove-Item a.txt # "',
+    'Write-Output ok <# "\n#> ; Remove-Item a.txt # "',
+    'Write-Output ok <# unclosed',
+    '.\\evil.ps1',
+    '..\\evil.ps1',
+    'C:\\evil.exe',
+    'sal x Remove-Item',
+    'Set-Alias x Remove-Item',
+    'gal rm',
+    'Get-Alias rm',
+    'gi Alias:\\rm',
+    "gi 'Alias:\\rm'",
+    'Get-Item Function:prompt',
+    'robocopy src dst',
+    'xcopy src dst',
+    'wsl rm -rf .',
+    'wsl.exe rm -rf .',
+    '& (gal rm) a.txt',
+    '& (Get-Alias rm) a.txt',
+    '& (gi Alias:\\rm) a.txt',
+    '& (Get-Item Function:prompt) a.txt',
+    '& (gci Alias:) a.txt',
+    '& (Get-ChildItem Alias:) a.txt',
+    'git branch evil_branch',
+    'git tag v9.9.9',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    'git branch --list',
+    'git branch --show-current',
+    'git tag -l',
+    'git diff',
+    'Get-Item Cargo.toml',
+    '& (Get-Content Cargo.toml)',
+    'Write-Output "ok # not a comment"',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  await harness.dispose();
+});

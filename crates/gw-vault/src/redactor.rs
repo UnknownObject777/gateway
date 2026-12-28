@@ -92,6 +92,7 @@ impl SecretRedactor {
     }
 
     /// Replaces all registered secret patterns in `input` and returns `(scrubbed, replacement_count)`.
+    /// Preserves existing `REDACTION_MARKER` spans intact so repeated invocations are idempotent.
     #[must_use]
     pub fn redact_and_count(&self, input: &str) -> (String, u64) {
         let guard = self.inner.state.load();
@@ -100,11 +101,31 @@ impl SecretRedactor {
         };
         let mut count: u64 = 0;
         let mut output = String::with_capacity(input.len());
-        automaton.replace_all_with(input, &mut output, |_, _, dst| {
-            count += 1;
-            dst.push_str(REDACTION_MARKER);
-            true
-        });
+        let mut cursor = 0usize;
+        while cursor < input.len() {
+            let search_slice = &input[cursor..];
+            if let Some(rel_marker) = search_slice.find(REDACTION_MARKER) {
+                let marker_start = cursor + rel_marker;
+                let marker_end = marker_start + REDACTION_MARKER.len();
+                let prefix = &input[cursor..marker_start];
+                if !prefix.is_empty() {
+                    automaton.replace_all_with(prefix, &mut output, |_, _, dst| {
+                        count += 1;
+                        dst.push_str(REDACTION_MARKER);
+                        true
+                    });
+                }
+                output.push_str(REDACTION_MARKER);
+                cursor = marker_end;
+            } else {
+                automaton.replace_all_with(search_slice, &mut output, |_, _, dst| {
+                    count += 1;
+                    dst.push_str(REDACTION_MARKER);
+                    true
+                });
+                break;
+            }
+        }
         (output, count)
     }
 
@@ -159,9 +180,13 @@ impl StreamingRedactor {
                 self.redactions_count += 1;
                 cursor = m.end();
             } else {
-                // A longer overlapping prefix secret starting at `m.start()` may arrive in a later chunk.
-                out.push_str(&self.pending[cursor..m.start()]);
-                cursor = m.start();
+                // A longer overlapping or shifted-prefix secret may arrive in a later chunk;
+                // never flush past `safe_limit` while waiting for additional bytes.
+                let flush_to = floor_char_boundary(&self.pending, m.start().min(safe_limit));
+                if flush_to > cursor {
+                    out.push_str(&self.pending[cursor..flush_to]);
+                    cursor = flush_to;
+                }
                 held_at_tentative = true;
                 break;
             }

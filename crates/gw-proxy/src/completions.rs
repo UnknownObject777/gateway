@@ -9,7 +9,7 @@ use gw_core::{
     calculate_cost_and_savings, MiddlewareContext, ResolvedModelPricing, TelemetryEvent,
     TrackConfig, UsageIr,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::error::ApiError;
 use crate::headers::{build_gateway_response_headers, InboundWorkflowHeaders};
@@ -559,18 +559,24 @@ fn build_scrubbed_upstream_error(
         return resp;
     }
 
-    ApiError {
-        status,
-        code: "upstream_client_error",
-        error_type: "upstream_error",
-        message: if scrubbed_body.trim().is_empty() {
-            format!("upstream returned HTTP {}", status.as_u16())
-        } else {
-            scrubbed_body
-        },
-        headers: ctx.gw_headers.clone(),
+    let message = if scrubbed_body.trim().is_empty() {
+        format!("upstream returned HTTP {}", status.as_u16())
+    } else {
+        scrubbed_body
+    };
+    let body = json!({
+        "error": {
+            "message": message,
+            "type": "upstream_error",
+            "param": Value::Null,
+            "code": "upstream_client_error",
+        }
+    });
+    let mut resp = (status, axum::Json(body)).into_response();
+    for (name, val) in &ctx.gw_headers {
+        resp.headers_mut().insert(name, val.clone());
     }
-    .into_scrubbed_response(&ctx.state.redactor, None)
+    resp
 }
 
 fn record_failed_telemetry(

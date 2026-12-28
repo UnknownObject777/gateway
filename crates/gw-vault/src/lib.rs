@@ -299,6 +299,72 @@ mod tests {
     }
 
     #[test]
+    fn streaming_redactor_shifted_prefix_secret_never_leaks() {
+        let redactor = SecretRedactor::new();
+        redactor.register_secret("secret_a").expect("short");
+        redactor
+            .register_secret("xsecret_a_longer")
+            .expect("shifted long");
+
+        let input = "pre:xsecret_a_longer:post";
+        let expected = format!("pre:{REDACTION_MARKER}:post");
+
+        for split in 0..=input.len() {
+            if !input.is_char_boundary(split) {
+                continue;
+            }
+            let mut stream = redactor.new_stream_scrubber();
+            let p1 = stream.push_str(&input[..split]);
+            let p2 = stream.push_str(&input[split..]);
+            let (tail, count) = stream.finish();
+            let combined = format!("{p1}{p2}{tail}");
+            assert_eq!(combined, expected, "split={split}");
+            assert!(
+                !combined.contains("_longer"),
+                "leaked suffix at split={split}"
+            );
+            assert_eq!(count, 1, "split={split}");
+        }
+
+        let mut stream = redactor.new_stream_scrubber();
+        let mut streamed = String::new();
+        for ch in input.chars() {
+            let mut buf = [0_u8; 4];
+            streamed.push_str(&stream.push_str(ch.encode_utf8(&mut buf)));
+        }
+        let (tail, count) = stream.finish();
+        streamed.push_str(&tail);
+        assert_eq!(streamed, expected);
+        assert!(!streamed.contains("_longer"));
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn redactor_redact_and_count_is_idempotent_with_marker_overlapping_secret() {
+        let redactor = SecretRedactor::new();
+        redactor
+            .register_secret("ED_SECRET]")
+            .expect("marker overlap");
+        redactor.register_secret("tok_12345678").expect("token");
+
+        let input = "prefix tok_12345678 suffix";
+        let (first, count1) = redactor.redact_and_count(input);
+        assert_eq!(first, format!("prefix {REDACTION_MARKER} suffix"));
+        assert_eq!(count1, 1);
+
+        let (second, count2) = redactor.redact_and_count(&first);
+        assert_eq!(second, first);
+        assert_eq!(count2, 0);
+
+        let (mixed, count3) = redactor.redact_and_count(&format!("{first} and tok_12345678"));
+        assert_eq!(
+            mixed,
+            format!("prefix {REDACTION_MARKER} suffix and {REDACTION_MARKER}")
+        );
+        assert_eq!(count3, 1);
+    }
+
+    #[test]
     fn broker_falls_back_from_unavailable_provider_to_process_env_then_dotenv() {
         let temp = TempDir::new().expect("tempdir");
         let dotenv_path = temp.path().join(".env");
