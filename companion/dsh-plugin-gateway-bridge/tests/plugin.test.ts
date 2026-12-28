@@ -925,3 +925,77 @@ test("tools/pre-execute blocks bash ANSI-C $'...', background &, and quoted/esca
 
   await harness.dispose();
 });
+
+test('tools/pre-execute handles git -C vs -c, pwsh &, quoted search strings, and tar/curl/wget flags', async () => {
+  const harness = createMockCordisContext();
+  apply(harness.ctx, {
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+  });
+
+  const runPreExecute = (toolName: string, command: string) =>
+    harness.waterfallAsync<PreToolDecision>(
+      'tools/pre-execute',
+      makeToolExec(toolName, { command }),
+      async () => ({ kind: 'allow' }),
+    );
+
+  // Allowed read-only cases
+  const allowedBash = [
+    'git -C /repo status',
+    'rg "run bash -c" docs/',
+    'tar -tf archive.tar',
+    'tar -tvf archive.tar',
+    'curl -sI "https://example.com"',
+    'curl -X GET "https://example.com"',
+    'wget -O - "https://example.com"',
+    'bun --version',
+  ];
+  for (const cmd of allowedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'allow', `expected bash command to be allowed: ${cmd}`);
+  }
+
+  const allowedPwsh = [
+    'git -C C:\\repo status',
+    '& (Get-Content Cargo.toml)',
+    'Get-Content Cargo.toml 2>&1',
+    'iwr -Uri "https://example.com" -Method Get',
+  ];
+  for (const cmd of allowedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'allow', `expected pwsh command to be allowed: ${cmd}`);
+  }
+
+  // Denied mutating / obfuscated cases
+  const deniedBash = [
+    'git -c alias.s=status s',
+    'curl "-o" evil.sh https://example.com',
+    'curl --output=evil.sh https://example.com',
+    'curl -oevil.sh https://example.com',
+    'curl -X POST https://example.com',
+    'curl -d "a=1" https://example.com',
+    'wget "-O" evil.sh https://example.com',
+    'tar "-xf" evil.tar',
+    'tar xzf evil.tar',
+  ];
+  for (const cmd of deniedBash) {
+    const decision = await runPreExecute('bash', cmd);
+    assert.equal(decision.kind, 'deny', `expected bash command to be denied: ${cmd}`);
+  }
+
+  const deniedPwsh = [
+    'Get-Content Cargo.toml & Remove-Item a.txt',
+    "& 'Remove-Item' a.txt",
+    'git -c alias.s=status s',
+    'iwr "https://example.com" -OutFile a.txt',
+    'iwr -Uri "https://example.com" -Method Post',
+  ];
+  for (const cmd of deniedPwsh) {
+    const decision = await runPreExecute('pwsh', cmd);
+    assert.equal(decision.kind, 'deny', `expected pwsh command to be denied: ${cmd}`);
+  }
+
+  await harness.dispose();
+});

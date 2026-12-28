@@ -126,12 +126,6 @@ const CARGO_MUTATING_SUBCOMMANDS = new Set([
   'fix',
 ]);
 
-const NESTED_SHELL_PATTERN =
-  /(?:^|[;&|({}\s])(?:(?:\/usr\/bin\/|\/bin\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\b|cmd(?:\.exe)?\s+\/[ck]\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:-[a-z]*\s+)*(?:-(?:c|command|encodedcommand|enc|file|f)\b))/i;
-
-const INTERPRETER_INLINE_PATTERN =
-  /(?:^|[;&|({}\s])(?:python3?|py|node|deno|bun|ruby|perl|php|lua)\s+(?:-[a-z]*\s+)*-[ce]\b/i;
-
 const DOTNET_FILE_WRITE_PATTERN =
   /\[(?:system\.)?io\.(?:file|directory|fileinfo|directoryinfo|streamwriter)\]::(?:write|append|create|delete|move|copy|open|replace)|new-object\s+(?:system\.)?io\.(?:streamwriter|fileinfo|filestream)\b/i;
 
@@ -449,7 +443,7 @@ function hasFileRedirection(unquoted: string): boolean {
 function splitSegments(unquoted: string, shellKind: ShellKind): string[] {
   const separator =
     shellKind === 'pwsh'
-      ? /(?:&&|\|\||[;|\r\n(){}])+/
+      ? /(?:&&|\|\||(?<![>&<])&(?![>&])|[;|\r\n(){}])+/
       : /(?:&&|\|\||(?<![>&<])&(?![>&])|[;|\r\n()]|(?:^|(?<=[\s;&|()]))\{(?=$|\s)|(?:^|(?<=[\s;&|()]))\}(?=$|[\s;&|()]))+/;
   return unquoted
     .split(separator)
@@ -473,10 +467,16 @@ function extractCommandTokens(segment: string): string[] {
   return tokens.slice(idx);
 }
 
-function isObfuscatedToken(token: string, toolName: ShellKind): boolean {
+function isObfuscatedToken(
+  token: string,
+  toolName: ShellKind,
+  options: { allowStrMask?: boolean } = {},
+): boolean {
   const lower = token.toLowerCase();
+  if (!options.allowStrMask && lower.includes('__str__')) {
+    return true;
+  }
   return (
-    lower.includes('__str__') ||
     lower.includes('__sub__') ||
     lower.includes('$') ||
     (toolName === 'bash' && lower.includes('\\')) ||
@@ -491,6 +491,13 @@ function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind)
     if (isObfuscatedToken(rawTok, toolName)) {
       return true;
     }
+    if (rawTok === '-C') {
+      if (idx + 1 >= tokens.length) {
+        return true;
+      }
+      idx += 2;
+      continue;
+    }
     const tok = rawTok.toLowerCase();
     if (
       tok === '-c' ||
@@ -499,13 +506,6 @@ function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind)
       tok.startsWith('--exec-path=')
     ) {
       return true;
-    }
-    if (rawTok === '-C') {
-      if (idx + 1 >= tokens.length) {
-        return true;
-      }
-      idx += 2;
-      continue;
     }
     if (tok === '--git-dir' || tok === '--work-tree' || tok === '--namespace') {
       if (idx + 1 >= tokens.length) {
@@ -546,6 +546,16 @@ function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind)
   return false;
 }
 
+function getPackageManagerMutatingSet(head: string): ReadonlySet<string> | undefined {
+  if (JS_PKG_MANAGERS.has(head) || SYSTEM_PKG_MANAGERS.has(head)) {
+    return JS_PKG_MUTATING_SUBCOMMANDS;
+  }
+  if (head === 'cargo') {
+    return CARGO_MUTATING_SUBCOMMANDS;
+  }
+  return undefined;
+}
+
 function isMutatingSedInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
   let quotedCount = 0;
   for (let i = 1; i < tokens.length; i += 1) {
@@ -553,12 +563,7 @@ function isMutatingSedInvocation(tokens: readonly string[], toolName: ShellKind)
     if (/^-[a-z]*i/i.test(arg) || arg === '--in-place' || arg.startsWith('--in-place=')) {
       return true;
     }
-    if (
-      arg.toLowerCase().includes('__sub__') ||
-      arg.includes('$') ||
-      (toolName === 'bash' && arg.includes('\\')) ||
-      (toolName === 'pwsh' && arg.includes('`'))
-    ) {
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
       return true;
     }
     if (arg.toLowerCase().includes('__str__')) {
@@ -580,12 +585,7 @@ function isMutatingFindInvocation(tokens: readonly string[], toolName: ShellKind
     if (FIND_MUTATING_FLAGS.has(arg)) {
       return true;
     }
-    if (
-      arg.toLowerCase().includes('__sub__') ||
-      arg.includes('$') ||
-      (toolName === 'bash' && arg.includes('\\')) ||
-      (toolName === 'pwsh' && arg.includes('`'))
-    ) {
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
       return true;
     }
     if (arg.toLowerCase().includes('__str__')) {
@@ -594,6 +594,172 @@ function isMutatingFindInvocation(tokens: readonly string[], toolName: ShellKind
         return true;
       }
     }
+  }
+  return false;
+}
+
+const TAR_SAFE_LONG_FLAGS = new Set([
+  '--list',
+  '--verbose',
+  '--version',
+  '--help',
+  '--file',
+  '--gzip',
+  '--gunzip',
+  '--bzip2',
+  '--xz',
+  '--zstd',
+  '--auto-compress',
+]);
+
+function isMutatingTarInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+  let expectFile = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    const isFileArg = expectFile;
+    expectFile = false;
+
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: isFileArg })) {
+      return true;
+    }
+    if (isFileArg) {
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      if (arg.startsWith('--file=')) {
+        continue;
+      }
+      if (arg === '--file') {
+        expectFile = true;
+        continue;
+      }
+      if (TAR_SAFE_LONG_FLAGS.has(arg)) {
+        continue;
+      }
+      return true;
+    }
+    if (arg.startsWith('-')) {
+      if (!/^-[tvzjJaJf]+$/.test(arg)) {
+        return true;
+      }
+      if (arg.endsWith('f')) {
+        expectFile = true;
+      }
+      continue;
+    }
+    if (i === 1) {
+      if (!/^[tvzjJaJf]+$/.test(arg)) {
+        return true;
+      }
+      if (arg.endsWith('f')) {
+        expectFile = true;
+      }
+    }
+  }
+  return false;
+}
+
+function isMutatingHttpFetchInvocation(
+  head: 'curl' | 'invoke-webrequest' | 'iwr' | 'wget',
+  tokens: readonly string[],
+  toolName: ShellKind,
+): boolean {
+  let positionalCount = 0;
+  let hasStrPositional = false;
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+      return true;
+    }
+
+    if (head === 'wget') {
+      if (arg === '-O' || arg === '--output-document') {
+        const target = tokens[i + 1];
+        if (target !== '-') {
+          return true;
+        }
+        i += 1;
+        continue;
+      }
+      if (/^--output-document=/i.test(arg)) {
+        if (arg.slice('--output-document='.length) !== '-') {
+          return true;
+        }
+        continue;
+      }
+      if (/^-O.+/.test(arg) || /^--(?:post-data|post-file|body-data|body-file)(?:=|$)/i.test(arg)) {
+        return true;
+      }
+      if (/^--method=/i.test(arg)) {
+        const method = arg.slice('--method='.length).toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') {
+          return true;
+        }
+        continue;
+      }
+    } else {
+      if (
+        /^-o/i.test(arg) ||
+        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
+          arg,
+        ) ||
+        /^-[dFTKD]/.test(arg) ||
+        /^-(?:outfile|body)(?::|$)/i.test(arg)
+      ) {
+        return true;
+      }
+
+      if (arg === '-X' || arg === '--request' || /^-method$/i.test(arg)) {
+        const method = tokens[i + 1];
+        if (!method || isObfuscatedToken(method, toolName)) {
+          return true;
+        }
+        const upper = method.toUpperCase();
+        if (upper !== 'GET' && upper !== 'HEAD') {
+          return true;
+        }
+        i += 1;
+        continue;
+      }
+      if (/^-X.+/i.test(arg) || /^--request=/i.test(arg) || /^-method:/i.test(arg)) {
+        const rawMethod = arg.startsWith('--')
+          ? arg.slice('--request='.length)
+          : arg.toLowerCase().startsWith('-method:')
+            ? arg.slice('-method:'.length)
+            : arg.slice(2);
+        const upper = rawMethod.toUpperCase();
+        if (upper !== 'GET' && upper !== 'HEAD') {
+          return true;
+        }
+        continue;
+      }
+
+      if (arg === '-H' || arg === '--header' || arg === '-A' || arg === '--user-agent' || /^-uri$/i.test(arg)) {
+        if (i + 1 >= tokens.length) {
+          return true;
+        }
+        if (/^-uri$/i.test(arg)) {
+          positionalCount += 1;
+          if (tokens[i + 1].toLowerCase().includes('__str__')) {
+            hasStrPositional = true;
+          }
+        }
+        i += 1;
+        continue;
+      }
+    }
+
+    if (!arg.startsWith('-')) {
+      positionalCount += 1;
+      if (arg.toLowerCase().includes('__str__')) {
+        hasStrPositional = true;
+      }
+    }
+  }
+
+  if (hasStrPositional && positionalCount > 1) {
+    return true;
   }
   return false;
 }
@@ -627,10 +793,6 @@ function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
     return true;
   }
 
-  if (NESTED_SHELL_HEADS.has(normalizedHead) || INTERPRETER_HEADS.has(normalizedHead)) {
-    return !(tokens.length === 1 || (tokens.length === 2 && SAFE_INSPECTION_FLAGS.has(tokens[1])));
-  }
-
   if (toolName === 'bash' && POSIX_MUTATING_COMMANDS.has(normalizedHead)) {
     return true;
   }
@@ -641,29 +803,24 @@ function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
   if (normalizedHead === 'git') {
     return isMutatingGitInvocation(tokens, toolName);
   }
-  if (JS_PKG_MANAGERS.has(normalizedHead)) {
+
+  const pkgMutatingSubcommands = getPackageManagerMutatingSet(normalizedHead);
+  if (pkgMutatingSubcommands) {
     const rawSub = tokens[1];
     if (rawSub !== undefined && isObfuscatedToken(rawSub, toolName)) {
       return true;
     }
     const sub = rawSub?.toLowerCase();
-    return sub !== undefined && JS_PKG_MUTATING_SUBCOMMANDS.has(sub);
+    if (sub !== undefined && pkgMutatingSubcommands.has(sub)) {
+      return true;
+    }
+    if (!INTERPRETER_HEADS.has(normalizedHead)) {
+      return false;
+    }
   }
-  if (normalizedHead === 'cargo') {
-    const rawSub = tokens[1];
-    if (rawSub !== undefined && isObfuscatedToken(rawSub, toolName)) {
-      return true;
-    }
-    const sub = rawSub?.toLowerCase();
-    return sub !== undefined && CARGO_MUTATING_SUBCOMMANDS.has(sub);
-  }
-  if (SYSTEM_PKG_MANAGERS.has(normalizedHead)) {
-    const rawSub = tokens[1];
-    if (rawSub !== undefined && isObfuscatedToken(rawSub, toolName)) {
-      return true;
-    }
-    const sub = rawSub?.toLowerCase();
-    return sub !== undefined && JS_PKG_MUTATING_SUBCOMMANDS.has(sub);
+
+  if (NESTED_SHELL_HEADS.has(normalizedHead) || INTERPRETER_HEADS.has(normalizedHead)) {
+    return !(tokens.length === 1 || (tokens.length === 2 && SAFE_INSPECTION_FLAGS.has(tokens[1])));
   }
 
   if (normalizedHead === 'sed') {
@@ -672,23 +829,16 @@ function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
   if (normalizedHead === 'find') {
     return isMutatingFindInvocation(tokens, toolName);
   }
-  if (
-    normalizedHead === 'tar' &&
-    tokens.some((arg) => /^-[a-z]*[xc]/.test(arg) || arg === '--extract' || arg === '--create')
-  ) {
-    return true;
+  if (normalizedHead === 'tar') {
+    return isMutatingTarInvocation(tokens, toolName);
   }
   if (
-    (normalizedHead === 'curl' || normalizedHead === 'invoke-webrequest' || normalizedHead === 'iwr') &&
-    tokens.some((arg) => /^(-o|-O|--output|-outfile)$/i.test(arg))
+    normalizedHead === 'curl' ||
+    normalizedHead === 'invoke-webrequest' ||
+    normalizedHead === 'iwr' ||
+    normalizedHead === 'wget'
   ) {
-    return true;
-  }
-  if (
-    normalizedHead === 'wget' &&
-    tokens.some((arg, index) => (/^(-O|--output-document|-outfile)$/i.test(arg) && tokens[index + 1] !== '-'))
-  ) {
-    return true;
+    return isMutatingHttpFetchInvocation(normalizedHead, tokens, toolName);
   }
 
   return false;
@@ -703,14 +853,6 @@ export function isMutatingShellCommand(toolName: ShellKind, command?: string, de
     return true;
   }
 
-  if (
-    NESTED_SHELL_PATTERN.test(trimmed) ||
-    INTERPRETER_INLINE_PATTERN.test(trimmed) ||
-    DOTNET_FILE_WRITE_PATTERN.test(trimmed)
-  ) {
-    return true;
-  }
-
   const { masked: unquoted, substitutions, hasUnclosed } = scanShellLexemes(trimmed, toolName);
   if (hasUnclosed) {
     return true;
@@ -721,7 +863,7 @@ export function isMutatingShellCommand(toolName: ShellKind, command?: string, de
     }
   }
 
-  if (hasFileRedirection(unquoted)) {
+  if (DOTNET_FILE_WRITE_PATTERN.test(unquoted) || hasFileRedirection(unquoted)) {
     return true;
   }
 
