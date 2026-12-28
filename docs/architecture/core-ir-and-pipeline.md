@@ -4,7 +4,7 @@
 
 - **决策依据**：[ADR-0002](../adr/0002-single-core-open-core-storage-split.md)、[ADR-0004](../adr/0004-rust-axum-microkernel.md)
 - **一手调研溯源**：[`docs/research/nvidia-nim-and-stream-ir.md`](../research/nvidia-nim-and-stream-ir.md)
-- **当前代码锚点**：[`crates/gw-core/src/lib.rs`](../../crates/gw-core/src/lib.rs)
+- **当前代码锚点**：[`crates/gw-core/src/lib.rs`](../../crates/gw-core/src/lib.rs)、[`configs/gateway.example.yaml`](../../configs/gateway.example.yaml)、[`configs/model_prices_trimmed.json`](../../configs/model_prices_trimmed.json)
 
 ---
 
@@ -30,14 +30,14 @@
 | `WorkflowScene` | `Ask` \| `Tutor` \| `Refactor` \| `Review` \| `Migration`；`parse_header(&str)` 大小写敏感精确解析 `snake_case`，未知值返回 `CoreError::InvalidWorkflowScene`（**Fail-Closed**）。`harness_policy()` 映射：`Ask \| Tutor \| Review -> LockFileEdit`，`Refactor \| Migration -> AllowScopedWrite`。 |
 | `HarnessPolicy` | `LockFileEdit` (`lock_file_edit`) \| `AllowScopedWrite` (`allow_scoped_write`) \| `SuspendThrashing` (`suspend_thrashing`，M1 保留枚举变体，M2 激活)。 |
 | `ProjectClassification` | `PublicL1 = 1` (`public_L1`) `<` `InternalL2 = 2` (`internal_L2`) `<` `SecretL3 = 3` (`secret_L3`)；M1 新增 `parse_header(&str)` 严格失败关闭校验。 |
-| `RouteTrustLevel` | `UntrustedRelay` (`untrusted_relay`) \| `Verified3rd` (`verified_3rd`) \| `IntranetPrivate` (`intranet_private`)。**Classification Sluice** 判定：仅允许 `project_classification <= track.trust_level`（即 `InternalL2` / `SecretL3` 禁止路由至 `UntrustedRelay`；`PublicL1` 可路由至任意等级）。 |
+| `RouteTrustLevel` | `UntrustedRelay` (`untrusted_relay`, `1`) \| `Verified3rd` (`verified_3rd`, `2`) \| `IntranetPrivate` (`intranet_private`, `3`)。**Classification Sluice** 判定（`allows`）：仅允许 `project_classification <= track.trust_level`（`PublicL1` 可路由至任意等级；`InternalL2` 禁止 `UntrustedRelay`；`SecretL3` 仅允许 `IntranetPrivate`）。 |
 | `ActiveTier` | `FlagshipMinimal` (`flagship_minimal`) \| `FlashGuided` (`flash_guided`)。 |
 | `HealthStatus` | `GET /healthz` 与 `gateway_health` 的基础状态快照（M1 扩展挂载 `tracks` 与 `telemetry` 快照字段）。 |
 
 ### 2.2 M1 配置、轨道注册表与 IR 公开结构
 
-1. **配置契约（`GatewayConfig`、`TrackConfig`、`ModelAliasConfig`、`StreamOptionsMode`）**：
-   - `GatewayConfig`：包含 `server`（`bind_addr`）、`storage`（`sqlite_path`）、`vault`（`allow_env_fallback`、`env_mappings`）、`tracks`（`Vec<TrackConfig>`）、`model_aliases`（`BTreeMap<String, ModelAliasConfig>`）、`pricing_catalog_path`、`skills_dirs`、`middleware`（`reserved_hooks`）。
+1. **配置契约（`GatewayConfig`、`TrackConfig`、`ModelAliasConfig`、`ModelOverrideConfig`、`StreamOptionsMode`）**：
+   - `GatewayConfig`：包含 `server`（`bind_addr`）、`storage`（`sqlite_path`）、`vault`（`allow_env_fallback`、`env_mappings`）、`tracks`（`Vec<TrackConfig>`）、`model_aliases`（`BTreeMap<String, ModelAliasConfig>`）、`models`（`BTreeMap<String, ModelOverrideConfig>`）、`pricing_catalog_path`、`skills_dirs`、`middleware`（`reserved_hooks`）。
    - `TrackConfig`：`id`、`provider`（如 `nvidia_nim`、`openrouter`）、`base_url`、`api_key_ref`（必须为合法 `vault://<key_name>`）、`trust_level: RouteTrustLevel`、`tier: ActiveTier`、`stream_options_mode: StreamOptionsMode`（`Auto | Always | Never`）、`priority: u32`、`baseline_track: Option<String>`（可选成本对比基线轨道）。
    - `ModelAliasConfig`：定义模型别名到 `track` / `upstream_model` 的映射及显式覆盖字段（`context_window` / `max_input_tokens`、`max_output_tokens`、`input_cost_per_token`、`output_cost_per_token`、`cache_read_input_token_cost`、`output_cost_per_reasoning_token`）。
 
@@ -69,7 +69,7 @@
    - `StreamChunkIr`：统一流式分片枚举/结构（`TextDelta`、`ReasoningDelta`、`ToolCallDelta { choice_index, tool_index, id, name, arguments_fragment }`、`Usage { prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, estimated }`、`Finish { reason }`、`Error { message, code }`、`Done`），供 `gw-proxy` 在 SSE 管道中完成归一化、脱敏与字节计量。
 
 5. **Tower 洋葱圈中间件预留接缝（M1 仅保留 Hook Trait，不实现 M2/M3 业务）**：
-   - 定义可插拔洋葱圈钩子 Trait（如 `InboundRequestHook` 与 `OutboundStreamHook`），按 `middleware.reserved_hooks` 配置顺序挂载，M1 默认为空白透传层（No-Op），为 M2 `Capability-Adaptive Compiler`、`Tool Output Folding`、`Spot Escalation` 与 M3 `Reversible Pseudonymization` 预留零破坏演进接缝（符合 M1 范围边界）。
+   - 定义可插拔洋葱圈钩子 Trait（`InboundRequestHook`、`OutboundStreamHook` 与统一标记 Trait `GatewayMiddlewareHook` 及默认 `NoopMiddlewareHook`），按 `middleware.reserved_hooks` 配置顺序挂载，M1 默认为空白透传层（No-Op），为 M2 `Capability-Adaptive Compiler`、`Tool Output Folding`、`Spot Escalation` 与 M3 `Reversible Pseudonymization` 预留零破坏演进接缝（符合 M1 范围边界）。
 
 ---
 
@@ -150,6 +150,8 @@ model_aliases:
     track: "openrouter"
     upstream_model: "deepseek/deepseek-v4-flash"
 
+models: {}
+
 middleware:
   reserved_hooks: []
 ```
@@ -194,3 +196,5 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_track_id
 - `gw report [--db ./data/gateway.db] [--json]` 直接聚合 `telemetry_events` 生成汇总报告，并在无记录或库文件尚未创建时返回全零安全快照而非崩溃。
 
 <!-- code-anchor: crates/gw-core/src/lib.rs -->
+<!-- code-anchor: configs/gateway.example.yaml -->
+<!-- code-anchor: configs/model_prices_trimmed.json -->

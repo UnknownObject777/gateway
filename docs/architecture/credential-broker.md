@@ -65,10 +65,10 @@ pub trait SecretProvider: Send + Sync {
 ## 4. 启动预注册、局部降级与动态重载
 
 1. **启动预解析（Eager Startup Registration）**：
-   - `gw serve` 启动时遍历已配置的 `tracks[*].api_key_ref`，逐条解析并向共享 `Arc<SecretRedactor>` 注册所有已获取的非空凭证。
+   - `gw serve` 启动时通过 `CredentialBroker::register_tracks` 遍历已配置的 `tracks[*].api_key_ref`，逐条解析并向共享 `Arc<SecretRedactor>` 注册所有已获取的非空凭证。
    - 若某条 **Compute Track** 凭证缺失（`MissingSecret`），在 `TrackHealthRegistry` 中将其标记为 `configured = false` 并记录告警（仅含 `track_id` 与 `key_name`），**不得阻塞或崩溃其他已就绪轨道**的路由服务（若全部轨道均未就绪，请求时返回明确 `503` 错误而非 panic）。
 2. **动态重载（Dynamic Reload / In-Process Update）**：
-   - 暴露 `CredentialBroker::reload_tracks(&self, ...)` / `register_secret` 能力；当配置热加载或同一进程内调用 `set_secret` 更新凭证后，同步更新 `SecretRedactor` 内的 `AhoCorasick` 自动机，立即生效于后续出/入站擦除。
+   - 暴露 `CredentialBroker::reload_options` / `set_secret` / `delete_secret` / `check_secret` 能力；当配置热加载或同一进程内调用 `set_secret` 更新凭证后，同步更新 `SecretRedactor` 内的 `AhoCorasick` 自动机，立即生效于后续出/入站擦除。
 
 ---
 
@@ -85,7 +85,7 @@ pub trait SecretProvider: Send + Sync {
 
 当 SSE 流增量下发 `delta.content`、`delta.reasoning_content`、`delta.tool_calls[*].function.arguments` 或原始文本块时，单个真实密钥可能被 TCP/SSE 分片劈成两段（例如 `"nvapi-abc"` 与 `"def123456"`）。
 
-`SecretRedactor::new_stream_scrubber(&self)`（或等价有状态流式擦除器）必须满足以下不变式：
+`SecretRedactor::new_stream_scrubber(&self) -> StreamingRedactor` 必须满足以下不变式：
 
 1. **有界尾缓冲（Bounded Overlap Tail）**：
    - 每次写入增量分片 `chunk` 后，将其拼在内部 `tail` 缓冲末尾并执行 `redact`；

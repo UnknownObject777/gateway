@@ -1,0 +1,50 @@
+# Agentic AI Gateway — Zero-Plaintext M1 Configuration Template
+# Secrets MUST reference OS keychain entries or env fallback via vault://<key_name>.
+
+server:
+  bind_addr: "127.0.0.1:8787"
+
+storage:
+  sqlite_path: "./data/gateway.db"
+
+vault:
+  allow_env_fallback: true
+  env_mappings:
+    nvidia_nim: "NVIDIA_API_KEY"
+    openrouter: "OPENROUTER_API_KEY"
+
+pricing_catalog_path: "configs/model_prices_trimmed.json"
+skills_dirs:
+  - ".agents/skills"
+
+tracks:
+  - id: "nvidia_nim"
+    provider: "nvidia_nim"
+    base_url: "https://integrate.api.nvidia.com/v1"
+    api_key_ref: "vault://nvidia_nim"
+    trust_level: "verified_3rd"
+    tier: "flagship_minimal"
+    stream_options_mode: "auto"
+    priority: 1
+
+  - id: "openrouter"
+    provider: "openrouter"
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_ref: "vault://openrouter"
+    trust_level: "verified_3rd"
+    tier: "flash_guided"
+    stream_options_mode: "never"
+    priority: 2
+
+model_aliases:
+  flagship-default:
+    track: "nvidia_nim"
+    upstream_model: "deepseek-ai/deepseek-v3.2"
+  flash-default:
+    track: "openrouter"
+    upstream_model: "deepseek/deepseek-v4-flash"
+
+models: {}
+
+middleware:
+  reserved_hooks: []

@@ -1,201 +1,63 @@
-//! `Credential Broker` seam (`SecretProvider`), `vault://` URI validation, and SIMD secret redaction.
+//! `Credential Broker` seam (`SecretProvider`), `vault://` URI validation, `.env` fallback,
+//! and SIMD secret redaction (`SecretRedactor` + `StreamingRedactor`).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+mod broker;
+mod error;
+mod provider;
+mod redactor;
+mod uri;
 
-use aho_corasick::AhoCorasick;
-use arc_swap::ArcSwap;
-use thiserror::Error;
-
-/// Canonical replacement token emitted whenever a managed secret is scrubbed.
-pub const REDACTION_MARKER: &str = "[GATEWAY_REDACTED_SECRET]";
-const VAULT_SCHEME: &str = "vault://";
-const MIN_REDACTABLE_SECRET_LEN: usize = 8;
-
-/// Validated `vault://<key_name>` reference.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct VaultUri {
-    key_name: String,
-}
-
-impl VaultUri {
-    /// Parses a `vault://<key_name>` URI (`^[a-z0-9][a-z0-9_-]{0,63}$`).
-    pub fn parse(raw: &str) -> Result<Self, VaultError> {
-        let Some(name) = raw.strip_prefix(VAULT_SCHEME) else {
-            return Err(VaultError::InvalidUri(raw.to_string()));
-        };
-        if !is_valid_key_name(name) {
-            return Err(VaultError::InvalidUri(raw.to_string()));
-        }
-        Ok(Self {
-            key_name: name.to_string(),
-        })
-    }
-
-    #[must_use]
-    pub fn key_name(&self) -> &str {
-        &self.key_name
-    }
-}
-
-fn is_valid_key_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
-}
-
-/// Abstract secret storage backend seam (OS keyring in production, in-memory fake in tests).
-pub trait SecretProvider: Send + Sync {
-    fn get_secret(&self, key_name: &str) -> Result<Option<String>, VaultError>;
-    fn set_secret(&self, key_name: &str, value: &str) -> Result<(), VaultError>;
-    fn delete_secret(&self, key_name: &str) -> Result<(), VaultError>;
-}
-
-/// Deterministic in-memory `SecretProvider` for unit and integration tests.
-#[derive(Debug, Default)]
-pub struct InMemorySecretProvider {
-    entries: RwLock<HashMap<String, String>>,
-}
-
-impl InMemorySecretProvider {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl SecretProvider for InMemorySecretProvider {
-    fn get_secret(&self, key_name: &str) -> Result<Option<String>, VaultError> {
-        let guard = self
-            .entries
-            .read()
-            .map_err(|_| VaultError::Backend("lock poisoned".to_string()))?;
-        Ok(guard.get(key_name).cloned())
-    }
-
-    fn set_secret(&self, key_name: &str, value: &str) -> Result<(), VaultError> {
-        if !is_valid_key_name(key_name) {
-            return Err(VaultError::InvalidUri(format!("{VAULT_SCHEME}{key_name}")));
-        }
-        let mut guard = self
-            .entries
-            .write()
-            .map_err(|_| VaultError::Backend("lock poisoned".to_string()))?;
-        guard.insert(key_name.to_string(), value.to_string());
-        Ok(())
-    }
-
-    fn delete_secret(&self, key_name: &str) -> Result<(), VaultError> {
-        let mut guard = self
-            .entries
-            .write()
-            .map_err(|_| VaultError::Backend("lock poisoned".to_string()))?;
-        guard.remove(key_name);
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
-struct RedactorState {
-    automaton: Option<AhoCorasick>,
-    patterns: Vec<String>,
-    replacements: Vec<&'static str>,
-}
-
-/// Thread-safe, lock-free Aho-Corasick redactor replacing managed secrets with `[GATEWAY_REDACTED_SECRET]`.
-#[derive(Debug)]
-pub struct SecretRedactor {
-    state: ArcSwap<RedactorState>,
-    write_lock: Mutex<()>,
-}
-
-impl Default for SecretRedactor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SecretRedactor {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            state: ArcSwap::from_pointee(RedactorState {
-                automaton: None,
-                patterns: Vec::new(),
-                replacements: Vec::new(),
-            }),
-            write_lock: Mutex::new(()),
-        }
-    }
-
-    /// Registers a secret value for outbound/inbound scrubbing (ignores values shorter than 8 chars).
-    pub fn register_secret(&self, secret: &str) -> Result<(), VaultError> {
-        if secret.len() < MIN_REDACTABLE_SECRET_LEN {
-            return Ok(());
-        }
-        let _write_guard = self
-            .write_lock
-            .lock()
-            .map_err(|_| VaultError::Backend("redactor write lock poisoned".to_string()))?;
-        let current = self.state.load();
-        if current.patterns.iter().any(|p| p == secret) {
-            return Ok(());
-        }
-        let mut next_patterns = current.patterns.clone();
-        next_patterns.push(secret.to_string());
-        let automaton = AhoCorasick::builder()
-            .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-            .build(&next_patterns)
-            .map_err(|err| VaultError::Backend(format!("aho-corasick build failed: {err}")))?;
-        let replacements = vec![REDACTION_MARKER; next_patterns.len()];
-        self.state.store(Arc::new(RedactorState {
-            automaton: Some(automaton),
-            patterns: next_patterns,
-            replacements,
-        }));
-        Ok(())
-    }
-
-    /// Replaces all registered secret patterns in `input` with `[GATEWAY_REDACTED_SECRET]`.
-    #[must_use]
-    pub fn redact(&self, input: &str) -> String {
-        let guard = self.state.load();
-        let Some(automaton) = &guard.automaton else {
-            return input.to_string();
-        };
-        automaton.replace_all(input, &guard.replacements)
-    }
-}
-
-#[derive(Debug, Error)]
-pub enum VaultError {
-    #[error("invalid vault URI: {0}")]
-    InvalidUri(String),
-    #[error("missing secret: {0}")]
-    MissingSecret(String),
-    #[error("vault backend error: {0}")]
-    Backend(String),
-}
+pub use broker::{CredentialBroker, CredentialBrokerOptions, SecretResolution, SecretSource};
+pub use error::VaultError;
+pub use provider::{
+    InMemorySecretProvider, KeyringSecretProvider, SecretProvider, KEYRING_SERVICE,
+};
+pub use redactor::{
+    SecretRedactor, StreamingRedactor, MIN_REDACTABLE_SECRET_LEN, REDACTION_MARKER,
+};
+pub use uri::VaultUri;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use tempfile::TempDir;
+
     use super::*;
+
+    struct UnavailableSecretProvider;
+
+    impl SecretProvider for UnavailableSecretProvider {
+        fn get_secret(&self, key_name: &str) -> Result<Option<String>, VaultError> {
+            Err(VaultError::Unavailable {
+                key_name: key_name.to_string(),
+                reason: "simulated headless keyring unavailable".to_string(),
+            })
+        }
+
+        fn set_secret(&self, _key_name: &str, _value: &str) -> Result<(), VaultError> {
+            Err(VaultError::Backend(
+                "read-only simulated backend".to_string(),
+            ))
+        }
+
+        fn delete_secret(&self, _key_name: &str) -> Result<(), VaultError> {
+            Err(VaultError::Backend(
+                "read-only simulated backend".to_string(),
+            ))
+        }
+    }
 
     #[test]
     fn vault_uri_validation_rejects_traversal_and_uppercase() {
         let valid = VaultUri::parse("vault://nvidia_nim").expect("valid uri");
         assert_eq!(valid.key_name(), "nvidia_nim");
+        assert_eq!(valid.to_string(), "vault://nvidia_nim");
         assert!(VaultUri::parse("nvidia_nim").is_err());
         assert!(VaultUri::parse("vault://INVALID").is_err());
         assert!(VaultUri::parse("vault://../secret").is_err());
+        assert!(VaultUri::parse("vault://").is_err());
     }
 
     #[test]
@@ -274,5 +136,183 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn streaming_redactor_passes_through_immediately_when_no_secrets_loaded() {
+        let redactor = SecretRedactor::new();
+        assert_eq!(redactor.max_secret_len(), 0);
+        let mut stream = redactor.new_stream_scrubber();
+        assert_eq!(stream.push_str("hello "), "hello ");
+        assert_eq!(stream.push_str("world!"), "world!");
+        let (tail, count) = stream.finish();
+        assert_eq!(tail, "");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn streaming_redactor_scrubs_secrets_split_across_arbitrary_chunks_and_utf8() {
+        let redactor = SecretRedactor::new();
+        let secret = "dummy-split-secret-987654321";
+        redactor.register_secret(secret).expect("register");
+
+        let input = format!("前缀🚀 data={secret} 后缀✅ end");
+        let mut stream = redactor.new_stream_scrubber();
+        let mut output = String::new();
+        for ch in input.chars() {
+            let mut buf = [0_u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            output.push_str(&stream.push_str(s));
+        }
+        let (tail, count) = stream.finish();
+        output.push_str(&tail);
+
+        assert!(!output.contains(secret));
+        assert_eq!(output, format!("前缀🚀 data={REDACTION_MARKER} 后缀✅ end"));
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn streaming_redactor_never_bisects_marker_across_chunks() {
+        let redactor = SecretRedactor::new();
+        let secret = "dummy_long_secret_for_marker_boundary_check";
+        redactor.register_secret(secret).expect("register");
+
+        let mut stream = redactor.new_stream_scrubber();
+        let c1 = stream.push_str(&format!("start:{secret}:middle:"));
+        let c2 = stream.push_str("tail_padding_text_long_enough_to_flush_marker_cleanly");
+        let (c3, count) = stream.finish();
+
+        for piece in [&c1, &c2, &c3] {
+            if piece.contains("[GATEWAY_") {
+                assert!(
+                    piece.contains(REDACTION_MARKER),
+                    "redaction marker was bisected in piece: {piece}"
+                );
+            }
+        }
+        let combined = format!("{c1}{c2}{c3}");
+        assert_eq!(
+            combined,
+            format!("start:{REDACTION_MARKER}:middle:tail_padding_text_long_enough_to_flush_marker_cleanly")
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn broker_falls_back_from_unavailable_provider_to_process_env_then_dotenv() {
+        let temp = TempDir::new().expect("tempdir");
+        let dotenv_path = temp.path().join(".env");
+        std::fs::write(
+            &dotenv_path,
+            "GW_TEST_FALLBACK_ONLY=\"dummy-dotenv-secret-001\"\r\nGW_TEST_PRECEDENCE='dummy-dotenv-shadowed'\r\n",
+        )
+        .expect("write dotenv");
+
+        std::env::set_var("GW_TEST_PRECEDENCE", "dummy-process-env-wins-002");
+
+        let mut env_mappings = BTreeMap::new();
+        env_mappings.insert("track_a".to_string(), "GW_TEST_FALLBACK_ONLY".to_string());
+        env_mappings.insert("track_b".to_string(), "GW_TEST_PRECEDENCE".to_string());
+
+        let redactor = Arc::new(SecretRedactor::new());
+        let broker = CredentialBroker::new(
+            Arc::new(UnavailableSecretProvider),
+            Arc::clone(&redactor),
+            CredentialBrokerOptions {
+                allow_env_fallback: true,
+                env_mappings,
+                dotenv_path: Some(dotenv_path),
+            },
+        );
+
+        let res_a = broker
+            .resolve_with_source("vault://track_a")
+            .expect("dotenv fallback");
+        assert_eq!(res_a.value, "dummy-dotenv-secret-001");
+        assert_eq!(res_a.source, SecretSource::Dotenv);
+
+        let res_b = broker
+            .resolve_with_source("vault://track_b")
+            .expect("process env wins");
+        assert_eq!(res_b.value, "dummy-process-env-wins-002");
+        assert_eq!(res_b.source, SecretSource::ProcessEnv);
+
+        // Both resolved secrets must now be eagerly registered in SecretRedactor
+        let scrubbed =
+            redactor.redact("leaked dummy-dotenv-secret-001 & dummy-process-env-wins-002");
+        assert_eq!(
+            scrubbed,
+            format!("leaked {REDACTION_MARKER} & {REDACTION_MARKER}")
+        );
+
+        std::env::remove_var("GW_TEST_PRECEDENCE");
+    }
+
+    #[test]
+    fn broker_tolerates_missing_dotenv_and_respects_disabled_fallback() {
+        let temp = TempDir::new().expect("tempdir");
+        let missing_dotenv = temp.path().join(".env.nonexistent");
+        let provider = Arc::new(InMemorySecretProvider::new());
+        let redactor = Arc::new(SecretRedactor::new());
+
+        let broker = CredentialBroker::new(
+            provider,
+            redactor,
+            CredentialBrokerOptions {
+                allow_env_fallback: true,
+                env_mappings: BTreeMap::new(),
+                dotenv_path: Some(missing_dotenv),
+            },
+        );
+        let err = broker
+            .resolve("vault://gw_missing_key_999")
+            .expect_err("must fail with MissingSecret");
+        assert!(matches!(err, VaultError::MissingSecret(ref k) if k == "gw_missing_key_999"));
+
+        // With allow_env_fallback = false, even process env must be ignored
+        std::env::set_var("GW_TEST_DISABLED_FALLBACK", "dummy-should-not-resolve");
+        let mut mappings = BTreeMap::new();
+        mappings.insert(
+            "disabled_track".to_string(),
+            "GW_TEST_DISABLED_FALLBACK".to_string(),
+        );
+        broker
+            .reload_options(CredentialBrokerOptions {
+                allow_env_fallback: false,
+                env_mappings: mappings,
+                dotenv_path: None,
+            })
+            .expect("reload");
+        assert!(matches!(
+            broker.resolve("vault://disabled_track"),
+            Err(VaultError::MissingSecret(_))
+        ));
+        std::env::remove_var("GW_TEST_DISABLED_FALLBACK");
+    }
+
+    #[test]
+    fn broker_set_secret_updates_provider_and_registers_redactor() {
+        let provider = Arc::new(InMemorySecretProvider::new());
+        let redactor = Arc::new(SecretRedactor::new());
+        let broker = CredentialBroker::new(
+            provider,
+            Arc::clone(&redactor),
+            CredentialBrokerOptions::default(),
+        );
+
+        let dummy_val = "dummy-newly-stored-secret-777";
+        broker.set_secret("nvidia_nim", dummy_val).expect("set");
+        assert_eq!(
+            broker.check_secret("vault://nvidia_nim").expect("check"),
+            SecretSource::Provider
+        );
+        assert_eq!(
+            redactor.redact(&format!("key={dummy_val}")),
+            format!("key={REDACTION_MARKER}")
+        );
+
+        broker.delete_secret("nvidia_nim").expect("delete");
+        assert!(broker.resolve("vault://nvidia_nim").is_err());
     }
 }
