@@ -11,8 +11,12 @@
    - [`engineering-spec.md`](./engineering-spec.md)：核心子系统职责划分、五大 `Workflow Scene` 状态契约、`Gateway Bridge` HTTP 扩展头与工程目录总索引。
 2. **子系统专题契约（`<subsystem>.md`，随 `wayfinder` 决策孵化、随单工单代码同提交反哺）**
    - 已固化专题契约：
-     - [`ui-design-system.md`](./ui-design-system.md)：Open WebUI 同款视觉语言 Token 体系与 `@gateway/ui`（`web/packages/ui`）四层净室组件库公开边界契约。
-   - 后续按微内核模块边界独立成篇（如 `core-ir-and-pipeline.md`、`compute-plane-proxy.md`、`control-plane-mcp.md`、`credential-broker.md`、`gateway-bridge-protocol.md` 等）；实现或修改某子系统的工单仅需加载与更新所属的 `<subsystem>.md`。
+     - [`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)：`gw-core` 领域枚举、IR 模型、Tower 洋葱圈中间件契约、`TrackHealthRegistry`、`TelemetrySink` / `TelemetrySnapshot`、`ModelPricingCatalog` 4 级查找与 `estimated_savings_usd` 公式、YAML 配置与 SQLite DDL。
+     - [`credential-broker.md`](./credential-broker.md)：`gw-vault` `vault://` URI 语法、`SecretProvider` 接缝、`keyring` → 环境变量 / `.env` 回退规则、启动预加载与动态重载、以及 `SecretRedactor` SIMD 擦除契约。
+     - [`compute-plane-proxy.md`](./compute-plane-proxy.md)：`gw-proxy` HTTP 端点（`/v1/chat/completions`、`/v1/models`、`/healthz`、`/console`）、严格失败关闭（Fail-Closed）请求头校验、`Classification Sluice` 隔离、NIM 归一化、1 MiB 有界 SSE IR 与熔断切换契约。
+     - [`control-plane-mcp.md`](./control-plane-mcp.md)：`gw-mcp` `/mcp` Streamable HTTP（`rmcp`）与 `gw mcp-stdio` 桥接协议、M1 MCP 工具 JSON Schema（`gateway_health`、`skills_list`、`skills_read`）及路径逃逸/脱敏护栏。
+     - [`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)：`companion/dsh-plugin-gateway-bridge` Cordis 插件接缝、`@deepseek-ai/dsh-llm-pi-ai/provider` 路由配置、同步请求头缓存、作用域 `fetch` 响应头捕获、跨平台物理锁及 `gw attach` / `gw report` 契约。
+     - [`ui-design-system.md`](./ui-design-system.md)：Open WebUI 同款视觉语言 Token 体系与 `@gateway/ui`（`web/packages/ui`）四层净室组件库公开边界契约（M1 先由 `gw` 内嵌 `/console` 承接，独立 `web/` 工作区随 M2 `Thin Kanban` 交付）。
 
 ## 契约面边界与分区归属
 
