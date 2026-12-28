@@ -145,7 +145,7 @@ tracks:
 model_aliases:
   flagship-default:
     track: "nvidia_nim"
-    upstream_model: "deepseek-ai/deepseek-v3.2"
+    upstream_model: "qwen/qwen4-35b-a3b"
   flash-default:
     track: "openrouter"
     upstream_model: "deepseek/deepseek-v4-flash"
