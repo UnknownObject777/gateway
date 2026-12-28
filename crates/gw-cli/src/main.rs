@@ -1,42 +1,22 @@
 //! Single-binary CLI entry point (`gw`) for Agentic AI Gateway.
 
-use std::path::{Path, PathBuf};
+mod attach;
+mod cli;
+mod error;
+mod report;
+mod secret;
+mod serve;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
+use gw_vault::{CredentialBroker, CredentialBrokerOptions, SecretRedactor};
 
-#[derive(Debug, Parser)]
-#[command(name = "gw", version, about = "Agentic AI Gateway dual-plane CLI")]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Start the Compute Plane and Control Plane server.
-    Serve {
-        #[arg(long, default_value = "127.0.0.1:8787")]
-        bind: String,
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
-}
-
-fn validate_config_path(config: Option<&Path>) -> Result<(), String> {
-    let Some(path) = config else {
-        return Ok(());
-    };
-    if !path.exists() {
-        return Err(format!("config file not found: {}", path.display()));
-    }
-    tracing::warn!(
-        config = %path.display(),
-        "config parsing is deferred to M1; starting with default M0 settings"
-    );
-    Ok(())
-}
+use crate::attach::AttachEnvironment;
+use crate::cli::{Cli, Command};
+use crate::error::CliError;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -45,52 +25,107 @@ async fn main() -> ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        .with_writer(std::io::stderr)
         .init();
 
     let cli = Cli::parse();
-    match cli.command {
-        Command::Serve { bind, config } => {
-            if let Err(err) = validate_config_path(config.as_deref()) {
-                eprintln!("gw serve error: {err}");
-                return ExitCode::FAILURE;
-            }
-            let redactor = Arc::new(gw_vault::SecretRedactor::new());
-            let mcp_plane = gw_mcp::ControlPlane::new(&bind, Arc::clone(&redactor));
-            if let Ok(health) = mcp_plane.gateway_health() {
-                tracing::info!(mcp_health = %health, "control plane initialized");
-            }
-            if let Err(err) = gw_proxy::serve(&bind, Arc::clone(&redactor)).await {
-                eprintln!("gw serve error: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
+    if let Err(err) = dispatch(cli).await {
+        eprintln!("gw error: {err}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
+async fn dispatch(cli: Cli) -> Result<(), CliError> {
+    match cli.command {
+        Command::Serve(args) => serve::run_serve(&args).await,
+        Command::McpStdio(args) => {
+            let client = reqwest::Client::new();
+            gw_mcp::run_mcp_stdio(&args.url, tokio::io::stdin(), tokio::io::stdout(), &client)
+                .await?;
+            Ok(())
+        }
+        Command::Secret { action } => {
+            let redactor = Arc::new(SecretRedactor::new());
+            let broker = CredentialBroker::with_keyring(
+                redactor,
+                CredentialBrokerOptions {
+                    allow_env_fallback: true,
+                    env_mappings: std::collections::BTreeMap::new(),
+                    dotenv_path: Some(PathBuf::from(".env")),
+                },
+            );
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let mut stdin_lock = stdin.lock();
+            let mut stdout_lock = stdout.lock();
+            secret::run_secret(&action, &broker, &mut stdin_lock, &mut stdout_lock)
+        }
+        Command::Attach(args) => {
+            let env = AttachEnvironment::from_process(args.db.clone())?;
+            let stdout = std::io::stdout();
+            let mut stdout_lock = stdout.lock();
+            attach::run_attach(&args, &env, &mut stdout_lock)
+        }
+        Command::Report(args) => {
+            let stdout = std::io::stdout();
+            let mut stdout_lock = stdout.lock();
+            report::run_report(&args, &mut stdout_lock)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
     use super::*;
 
     #[test]
-    fn cli_parses_serve_subcommand_with_default_bind() {
-        let parsed = Cli::try_parse_from(["gw", "serve"]).expect("parse serve");
-        match parsed.command {
-            Command::Serve { bind, config } => {
-                assert_eq!(bind, "127.0.0.1:8787");
-                assert!(config.is_none());
+    fn cli_parses_all_m1_subcommands() {
+        let serve = Cli::try_parse_from(["gw", "serve"]).expect("parse serve");
+        assert!(matches!(
+            serve.command,
+            Command::Serve(ref a) if a.bind.is_none() && a.config.is_none()
+        ));
+
+        let serve_bind = Cli::try_parse_from([
+            "gw",
+            "serve",
+            "--bind",
+            "127.0.0.1:9999",
+            "--config",
+            "configs/gateway.example.yaml",
+        ])
+        .expect("parse serve with flags");
+        match serve_bind.command {
+            Command::Serve(a) => {
+                assert_eq!(
+                    a.bind,
+                    Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9999))
+                );
+                assert_eq!(
+                    a.config,
+                    Some(PathBuf::from("configs/gateway.example.yaml"))
+                );
             }
+            _ => panic!("expected Serve"),
         }
-    }
 
-    #[test]
-    fn validate_config_path_rejects_missing_file_and_accepts_existing_or_none() {
-        assert!(validate_config_path(None).is_ok());
+        let mcp = Cli::try_parse_from(["gw", "mcp-stdio"]).expect("parse mcp-stdio");
+        assert!(matches!(
+            mcp.command,
+            Command::McpStdio(ref a) if a.url == "http://127.0.0.1:8787/mcp"
+        ));
 
-        let missing = PathBuf::from("nonexistent-gateway-config-test.yaml");
-        assert!(validate_config_path(Some(&missing)).is_err());
+        let attach =
+            Cli::try_parse_from(["gw", "attach", "--detect", "--dry-run"]).expect("parse attach");
+        assert!(matches!(
+            attach.command,
+            Command::Attach(ref a) if a.detect && a.dry_run && !a.apply
+        ));
 
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        assert!(validate_config_path(Some(&manifest)).is_ok());
+        let report = Cli::try_parse_from(["gw", "report", "--json"]).expect("parse report");
+        assert!(matches!(report.command, Command::Report(ref a) if a.json));
     }
 }
