@@ -40,6 +40,16 @@ pub(crate) fn load_gateway_config(config_path: Option<&Path>) -> Result<GatewayC
     Ok(GatewayConfig::default())
 }
 
+/// Builds `CredentialBrokerOptions` from `GatewayConfig` (`vault.allow_env_fallback`,
+/// `vault.env_mappings`, and local `.env` fallback).
+pub(crate) fn broker_options_from_config(config: &GatewayConfig) -> CredentialBrokerOptions {
+    CredentialBrokerOptions {
+        allow_env_fallback: config.vault.allow_env_fallback,
+        env_mappings: config.vault.env_mappings.clone(),
+        dotenv_path: Some(PathBuf::from(".env")),
+    }
+}
+
 /// Composes the unified Compute Plane (`gw_proxy`) and Control Plane (`gw_mcp`) Axum router.
 pub(crate) fn build_unified_router(
     proxy_state: ProxyState,
@@ -70,11 +80,7 @@ where
         .map_or_else(|| config.server.bind_addr.clone(), |addr| addr.to_string());
 
     let redactor = Arc::new(SecretRedactor::new());
-    let broker_opts = CredentialBrokerOptions {
-        allow_env_fallback: config.vault.allow_env_fallback,
-        env_mappings: config.vault.env_mappings.clone(),
-        dotenv_path: Some(PathBuf::from(".env")),
-    };
+    let broker_opts = broker_options_from_config(&config);
     let broker = Arc::new(CredentialBroker::with_keyring(
         Arc::clone(&redactor),
         broker_opts,

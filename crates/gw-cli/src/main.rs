@@ -7,12 +7,11 @@ mod report;
 mod secret;
 mod serve;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use gw_vault::{CredentialBroker, CredentialBrokerOptions, SecretRedactor};
+use gw_vault::{CredentialBroker, SecretRedactor};
 
 use crate::attach::AttachEnvironment;
 use crate::cli::{Cli, Command};
@@ -45,21 +44,18 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
                 .await?;
             Ok(())
         }
-        Command::Secret { action } => {
+        Command::Secret(args) => {
+            let config = serve::load_gateway_config(args.config.as_deref())?;
             let redactor = Arc::new(SecretRedactor::new());
             let broker = CredentialBroker::with_keyring(
                 redactor,
-                CredentialBrokerOptions {
-                    allow_env_fallback: true,
-                    env_mappings: std::collections::BTreeMap::new(),
-                    dotenv_path: Some(PathBuf::from(".env")),
-                },
+                serve::broker_options_from_config(&config),
             );
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             let mut stdin_lock = stdin.lock();
             let mut stdout_lock = stdout.lock();
-            secret::run_secret(&action, &broker, &mut stdin_lock, &mut stdout_lock)
+            secret::run_secret(&args.action, &broker, &mut stdin_lock, &mut stdout_lock)
         }
         Command::Attach(args) => {
             let env = AttachEnvironment::from_process(args.db.clone())?;
@@ -78,6 +74,9 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::path::PathBuf;
+
+    use crate::cli::SecretAction;
 
     use super::*;
 
@@ -127,5 +126,46 @@ mod tests {
 
         let report = Cli::try_parse_from(["gw", "report", "--json"]).expect("parse report");
         assert!(matches!(report.command, Command::Report(ref a) if a.json));
+
+        let secret_default =
+            Cli::try_parse_from(["gw", "secret", "check", "nvidia_nim"]).expect("parse secret");
+        assert!(matches!(
+            secret_default.command,
+            Command::Secret(ref a)
+                if a.config.is_none()
+                    && matches!(a.action, SecretAction::Check { ref name } if name == "nvidia_nim")
+        ));
+
+        let secret_pre = Cli::try_parse_from([
+            "gw",
+            "secret",
+            "--config",
+            "configs/gateway.example.yaml",
+            "check",
+            "nvidia_nim",
+        ])
+        .expect("parse secret --config before subcommand");
+        assert!(matches!(
+            secret_pre.command,
+            Command::Secret(ref a)
+                if a.config == Some(PathBuf::from("configs/gateway.example.yaml"))
+                    && matches!(a.action, SecretAction::Check { ref name } if name == "nvidia_nim")
+        ));
+
+        let secret_post = Cli::try_parse_from([
+            "gw",
+            "secret",
+            "check",
+            "nvidia_nim",
+            "--config",
+            "configs/gateway.example.yaml",
+        ])
+        .expect("parse secret --config after subcommand");
+        assert!(matches!(
+            secret_post.command,
+            Command::Secret(ref a)
+                if a.config == Some(PathBuf::from("configs/gateway.example.yaml"))
+                    && matches!(a.action, SecretAction::Check { ref name } if name == "nvidia_nim")
+        ));
     }
 }

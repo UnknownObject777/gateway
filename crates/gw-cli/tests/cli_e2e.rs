@@ -387,6 +387,75 @@ fn gw_secret_check_reports_missing_without_leaking_and_exits_nonzero() {
 }
 
 #[test]
+fn gw_secret_check_resolves_nvidia_nim_via_example_config_env_mappings_without_leaking() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("canonicalize repo root");
+    let example_config = repo_root.join("configs").join("gateway.example.yaml");
+    assert!(
+        example_config.exists(),
+        "expected example config at {}",
+        example_config.display()
+    );
+
+    let dummy_env_secret = "dummy-nvidia-nim-cli-e2e-secret-42";
+    let env_out = Command::new(gw_bin())
+        .current_dir(&repo_root)
+        .args(["secret", "check", "nvidia_nim"])
+        .env("NVIDIA_API_KEY", dummy_env_secret)
+        .output()
+        .expect("run gw secret check nvidia_nim");
+    assert!(
+        env_out.status.success(),
+        "gw secret check nvidia_nim failed: {}",
+        String::from_utf8_lossy(&env_out.stderr)
+    );
+    let env_stdout = String::from_utf8(env_out.stdout).expect("utf8");
+    let env_stderr = String::from_utf8(env_out.stderr).expect("utf8");
+    assert!(
+        env_stdout.contains("vault://nvidia_nim: ok"),
+        "unexpected stdout: {env_stdout}"
+    );
+    assert!(!env_stdout.contains(dummy_env_secret));
+    assert!(!env_stderr.contains(dummy_env_secret));
+
+    let tmp = TempDir::new().expect("tempdir");
+    let dummy_dotenv_secret = "dummy-nvidia-nim-dotenv-e2e-secret-84";
+    std::fs::write(
+        tmp.path().join(".env"),
+        format!("NVIDIA_API_KEY=\"{dummy_dotenv_secret}\"\n"),
+    )
+    .expect("write .env");
+
+    let cfg_out = Command::new(gw_bin())
+        .current_dir(tmp.path())
+        .args([
+            "secret",
+            "--config",
+            &example_config.display().to_string(),
+            "check",
+            "nvidia_nim",
+        ])
+        .env_remove("NVIDIA_API_KEY")
+        .output()
+        .expect("run gw secret --config check nvidia_nim");
+    assert!(
+        cfg_out.status.success(),
+        "gw secret --config check nvidia_nim failed: {}",
+        String::from_utf8_lossy(&cfg_out.stderr)
+    );
+    let cfg_stdout = String::from_utf8(cfg_out.stdout).expect("utf8");
+    let cfg_stderr = String::from_utf8(cfg_out.stderr).expect("utf8");
+    assert!(
+        cfg_stdout.contains("vault://nvidia_nim: ok"),
+        "unexpected stdout: {cfg_stdout}"
+    );
+    assert!(!cfg_stdout.contains(dummy_dotenv_secret));
+    assert!(!cfg_stderr.contains(dummy_dotenv_secret));
+}
+
+#[test]
 fn gw_mcp_stdio_exits_nonzero_with_jsonrpc_error_when_unreachable() {
     let dead_addr = free_addr();
     let mut child = Command::new(gw_bin())

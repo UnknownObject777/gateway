@@ -17,10 +17,7 @@ pub(crate) enum Command {
     /// Bridge newline-delimited JSON-RPC over stdin/stdout to a Streamable HTTP /mcp endpoint.
     McpStdio(McpStdioArgs),
     /// Manage `vault://` secrets in the OS keyring (`Credential Broker`).
-    Secret {
-        #[command(subcommand)]
-        action: SecretAction,
-    },
+    Secret(SecretArgs),
     /// Detect and idempotently wire Thin Harness (`dsh`) and official AI CLI configs.
     Attach(AttachArgs),
     /// Print terminal or JSON telemetry cost-savings and track health report from SQLite.
@@ -42,6 +39,15 @@ pub(crate) struct McpStdioArgs {
     /// Target Streamable HTTP `/mcp` URL.
     #[arg(long, default_value = "http://127.0.0.1:8787/mcp")]
     pub(crate) url: String,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct SecretArgs {
+    /// Path to `gateway.yaml` configuration file (for `vault.allow_env_fallback` and `vault.env_mappings`).
+    #[arg(long, global = true)]
+    pub(crate) config: Option<PathBuf>,
+    #[command(subcommand)]
+    pub(crate) action: SecretAction,
 }
 
 #[derive(Debug, Clone, Subcommand)]
