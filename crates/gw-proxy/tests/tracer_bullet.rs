@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use gw_proxy::{router, ProxyState};
+use gw_vault::SecretRedactor;
 use tokio::net::TcpListener;
 
 async fn spawn_ephemeral_proxy() -> SocketAddr {
@@ -8,7 +10,10 @@ async fn spawn_ephemeral_proxy() -> SocketAddr {
         .await
         .expect("bind ephemeral port");
     let addr = listener.local_addr().expect("local addr");
-    let app = router(ProxyState::new(addr.to_string()));
+    let app = router(ProxyState::new(
+        addr.to_string(),
+        Arc::new(SecretRedactor::new()),
+    ));
     tokio::spawn(async move {
         axum::serve(listener, app)
             .await
@@ -62,4 +67,7 @@ async fn tracer_bullet_ephemeral_healthz_and_console() {
     assert!(html.contains("--color-base-1000"));
     assert!(html.contains("Probe /healthz"));
     assert!(html.contains("id=\"healthz-output\""));
+    assert!(html.contains("<html lang=\"en\" class=\"light\">"));
+    assert!(html.contains("const isDark = document.documentElement.classList.toggle('dark');"));
+    assert!(html.contains("document.documentElement.classList.toggle('light', !isDark);"));
 }

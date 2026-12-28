@@ -133,7 +133,8 @@ const CONSOLE_HTML: &str = r#"<!doctype html>
     }
     document.getElementById('probe-healthz').addEventListener('click', probeHealthz);
     document.getElementById('toggle-theme').addEventListener('click', () => {
-      document.documentElement.classList.toggle('dark');
+      const isDark = document.documentElement.classList.toggle('dark');
+      document.documentElement.classList.toggle('light', !isDark);
     });
     probeHealthz();
   </script>
@@ -150,10 +151,10 @@ pub struct ProxyState {
 
 impl ProxyState {
     #[must_use]
-    pub fn new(bind_addr: impl Into<String>) -> Self {
+    pub fn new(bind_addr: impl Into<String>, redactor: Arc<SecretRedactor>) -> Self {
         Self {
             bind_addr: bind_addr.into(),
-            redactor: Arc::new(SecretRedactor::new()),
+            redactor,
         }
     }
 }
@@ -169,7 +170,7 @@ pub fn router(state: ProxyState) -> Router {
 
 async fn healthz_handler(
     State(state): State<ProxyState>,
-) -> (StatusCode, HeaderMap, Json<HealthStatus>) {
+) -> Result<(StatusCode, HeaderMap, Json<serde_json::Value>), StatusCode> {
     let status = HealthStatus::ok(state.bind_addr);
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -184,15 +185,25 @@ async fn healthz_handler(
         "X-Harness-Policy",
         HeaderValue::from_static(status.harness_policy.as_header_value()),
     );
-    (StatusCode::OK, headers, Json(status))
+    let serialized =
+        serde_json::to_string(&status).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let scrubbed = state.redactor.redact(&serialized);
+    let value: serde_json::Value =
+        serde_json::from_str(&scrubbed).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::OK, headers, Json(value)))
 }
 
 async fn console_handler() -> Html<&'static str> {
     Html(CONSOLE_HTML)
 }
 
-/// Binds `bind_addr` and serves the gateway until Ctrl+C.
-pub async fn serve(bind_addr: &str) -> Result<(), ProxyError> {
+/// Binds `bind_addr` and serves the gateway using the shared `redactor` until Ctrl+C.
+pub async fn serve(bind_addr: &str, redactor: Arc<SecretRedactor>) -> Result<(), ProxyError> {
+    serve_with_state(bind_addr, ProxyState::new(bind_addr, redactor)).await
+}
+
+/// Binds `bind_addr` and serves the gateway with an explicit [`ProxyState`] until Ctrl+C.
+pub async fn serve_with_state(bind_addr: &str, mut state: ProxyState) -> Result<(), ProxyError> {
     let listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|err| ProxyError::Bind {
@@ -202,9 +213,10 @@ pub async fn serve(bind_addr: &str) -> Result<(), ProxyError> {
     let actual_addr = listener
         .local_addr()
         .map_or_else(|_| bind_addr.to_string(), |addr| addr.to_string());
+    state.bind_addr = actual_addr.clone();
     tracing::info!(bind = %actual_addr, "gateway listening");
 
-    let app = router(ProxyState::new(actual_addr));
+    let app = router(state);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
@@ -236,7 +248,10 @@ mod tests {
 
     #[tokio::test]
     async fn healthz_returns_ok_json() {
-        let app = router(ProxyState::new("127.0.0.1:8787"));
+        let app = router(ProxyState::new(
+            "127.0.0.1:8787",
+            Arc::new(SecretRedactor::new()),
+        ));
         let response = app
             .oneshot(
                 Request::builder()
@@ -257,8 +272,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn healthz_scrubs_registered_secrets() {
+        let redactor = Arc::new(SecretRedactor::new());
+        let dummy = "dummy-proxy-health-secret-9999";
+        redactor.register_secret(dummy).expect("register secret");
+        let app = router(ProxyState::new(format!("127.0.0.1:8787#{dummy}"), redactor));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 64)
+            .await
+            .expect("body bytes");
+        let raw = String::from_utf8(body.to_vec()).expect("utf8");
+        assert!(!raw.contains(dummy));
+        assert!(raw.contains(gw_vault::REDACTION_MARKER));
+    }
+
+    #[tokio::test]
     async fn console_renders_open_webui_base_tokens_and_probe() {
-        let app = router(ProxyState::new("127.0.0.1:8787"));
+        let app = router(ProxyState::new(
+            "127.0.0.1:8787",
+            Arc::new(SecretRedactor::new()),
+        ));
         let response = app
             .oneshot(
                 Request::builder()
@@ -276,5 +319,6 @@ mod tests {
         let html = String::from_utf8(body.to_vec()).expect("utf8");
         assert!(html.contains("--color-base-900"));
         assert!(html.contains("/healthz"));
+        assert!(html.contains("classList.toggle('light', !isDark)"));
     }
 }

@@ -1,7 +1,7 @@
 //! `Credential Broker` seam (`SecretProvider`), `vault://` URI validation, and SIMD secret redaction.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use aho_corasick::AhoCorasick;
 use arc_swap::ArcSwap;
@@ -107,12 +107,14 @@ impl SecretProvider for InMemorySecretProvider {
 struct RedactorState {
     automaton: Option<AhoCorasick>,
     patterns: Vec<String>,
+    replacements: Vec<&'static str>,
 }
 
 /// Thread-safe, lock-free Aho-Corasick redactor replacing managed secrets with `[GATEWAY_REDACTED_SECRET]`.
 #[derive(Debug)]
 pub struct SecretRedactor {
     state: ArcSwap<RedactorState>,
+    write_lock: Mutex<()>,
 }
 
 impl Default for SecretRedactor {
@@ -128,7 +130,9 @@ impl SecretRedactor {
             state: ArcSwap::from_pointee(RedactorState {
                 automaton: None,
                 patterns: Vec::new(),
+                replacements: Vec::new(),
             }),
+            write_lock: Mutex::new(()),
         }
     }
 
@@ -137,17 +141,25 @@ impl SecretRedactor {
         if secret.len() < MIN_REDACTABLE_SECRET_LEN {
             return Ok(());
         }
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| VaultError::Backend("redactor write lock poisoned".to_string()))?;
         let current = self.state.load();
         if current.patterns.iter().any(|p| p == secret) {
             return Ok(());
         }
         let mut next_patterns = current.patterns.clone();
         next_patterns.push(secret.to_string());
-        let automaton = AhoCorasick::new(&next_patterns)
+        let automaton = AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostLongest)
+            .build(&next_patterns)
             .map_err(|err| VaultError::Backend(format!("aho-corasick build failed: {err}")))?;
+        let replacements = vec![REDACTION_MARKER; next_patterns.len()];
         self.state.store(Arc::new(RedactorState {
             automaton: Some(automaton),
             patterns: next_patterns,
+            replacements,
         }));
         Ok(())
     }
@@ -159,8 +171,7 @@ impl SecretRedactor {
         let Some(automaton) = &guard.automaton else {
             return input.to_string();
         };
-        let replacements = vec![REDACTION_MARKER; guard.patterns.len()];
-        automaton.replace_all(input, &replacements)
+        automaton.replace_all(input, &guard.replacements)
     }
 }
 
@@ -209,5 +220,59 @@ mod tests {
         );
         provider.delete_secret("openrouter").expect("delete");
         assert_eq!(provider.get_secret("openrouter").expect("get after"), None);
+    }
+
+    #[test]
+    fn redactor_overlapping_prefix_scrubs_longest_match() {
+        let redactor = SecretRedactor::new();
+        redactor.register_secret("tok_prefix").expect("short");
+        redactor
+            .register_secret("tok_prefix_longer_secret")
+            .expect("long");
+        redactor
+            .register_secret("rev_prefix_longer_secret")
+            .expect("long reverse");
+        redactor
+            .register_secret("rev_prefix")
+            .expect("short reverse");
+
+        let scrubbed = redactor.redact("a=tok_prefix_longer_secret b=rev_prefix_longer_secret");
+        assert_eq!(
+            scrubbed,
+            format!("a={REDACTION_MARKER} b={REDACTION_MARKER}")
+        );
+        assert!(!scrubbed.contains("_longer_secret"));
+    }
+
+    #[test]
+    fn redactor_concurrent_registrations_preserve_all_patterns() {
+        let redactor = Arc::new(SecretRedactor::new());
+        let threads: Vec<_> = (0..8)
+            .map(|tid| {
+                let shared = Arc::clone(&redactor);
+                std::thread::spawn(move || {
+                    for idx in 0..16 {
+                        let secret = format!("dummy-thread-{tid}-secret-{idx:02}");
+                        shared.register_secret(&secret).expect("register");
+                    }
+                })
+            })
+            .collect();
+
+        for handle in threads {
+            handle.join().expect("thread join");
+        }
+
+        for tid in 0..8 {
+            for idx in 0..16 {
+                let secret = format!("dummy-thread-{tid}-secret-{idx:02}");
+                let output = redactor.redact(&format!("leak:{secret}:end"));
+                assert_eq!(
+                    output,
+                    format!("leak:{REDACTION_MARKER}:end"),
+                    "dropped pattern for {secret}"
+                );
+            }
+        }
     }
 }

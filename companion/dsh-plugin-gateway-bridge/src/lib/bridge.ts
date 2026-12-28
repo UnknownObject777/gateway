@@ -33,13 +33,15 @@ export interface GatewayBridge {
   evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision;
 }
 
+const READ_ONLY_SCENES = new Set<WorkflowScene>(['ask', 'tutor', 'review']);
+
 const MUTATING_FILE_TOOLS = new Set(['edit', 'write', 'apply_patch']);
 
 const POSIX_MUTATING_PATTERN =
-  /(?:^|[;&|]\s*|\$\(|\s)(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|tee|dd|truncate|install)\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|checkout|reset|rebase|merge|cherry-pick|clean|apply|add)|npm\s+(?:install|ci|uninstall)|(?:^|[^>])>{1,2}/;
+  /(?:^|[;&|]\s*|\$\(|\s)(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|tee|dd|truncate|install)\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|checkout|reset|rebase|merge|cherry-pick|clean|apply|add)|npm\s+(?:install|ci|uninstall)|(?:^|[^>])>{1,2}(?!&\d)/;
 
 const PWSH_MUTATING_PATTERN =
-  /(?:^|[;&|]\s*|\$\(|\s)(?:set-content|out-file|add-content|remove-item|move-item|copy-item|new-item|clear-content|tee-object|rename-item|set-item|mkdir|rmdir|rm|del|ri|mi|ci|ni|sc|ac|mv|cp)\b|(?:^|[^>])>{1,2}/i;
+  /(?:^|[;&|]\s*|\$\(|\s)(?:set-content|out-file|add-content|remove-item|move-item|copy-item|new-item|clear-content|tee-object|rename-item|set-item|mkdir|rmdir|rm|del|ri|mi|ci|ni|sc|ac|mv|cp)\b|(?:^|[^>])>{1,2}(?!&\d)/i;
 
 function isMutatingShellCommand(toolName: 'bash' | 'pwsh', command?: string): boolean {
   const trimmed = command?.trim() ?? '';
@@ -70,17 +72,23 @@ export function createGatewayBridgeImpl(config: BridgeConfig): GatewayBridge {
       return headers;
     },
     evaluateToolGuard(toolName: string, policy: HarnessPolicy, input?: ToolCallInput): ToolGuardDecision {
-      if (policy === 'lock_file_edit' || policy === 'suspend_thrashing') {
-        if (MUTATING_FILE_TOOLS.has(toolName)) {
+      const normalizedTool = toolName.trim().toLowerCase();
+      const enforceReadOnly =
+        READ_ONLY_SCENES.has(config.scene) || policy === 'lock_file_edit' || policy === 'suspend_thrashing';
+      if (enforceReadOnly) {
+        if (MUTATING_FILE_TOOLS.has(normalizedTool)) {
           return {
             allowed: false,
-            reason: `Gateway Bridge blocked '${toolName}' under X-Harness-Policy: ${policy}`,
+            reason: `Gateway Bridge blocked '${normalizedTool}' in scene '${config.scene}' under X-Harness-Policy: ${policy}`,
           };
         }
-        if ((toolName === 'bash' || toolName === 'pwsh') && isMutatingShellCommand(toolName, input?.command)) {
+        if (
+          (normalizedTool === 'bash' || normalizedTool === 'pwsh') &&
+          isMutatingShellCommand(normalizedTool, input?.command)
+        ) {
           return {
             allowed: false,
-            reason: `Gateway Bridge blocked mutating '${toolName}' command under X-Harness-Policy: ${policy}`,
+            reason: `Gateway Bridge blocked mutating '${normalizedTool}' command in scene '${config.scene}' under X-Harness-Policy: ${policy}`,
           };
         }
       }

@@ -24,20 +24,43 @@ test('bridge injects synchronous X-Workflow-* and X-Local-Diagnostics headers', 
   });
 });
 
-test('bridge blocks mutating file tools under lock_file_edit policy', () => {
-  const bridge = createGatewayBridge({
+test('bridge enforces read-only scenes even under allow_scoped_write and permits writes in refactor scene', () => {
+  const askBridge = createGatewayBridge({
     gatewayUrl: 'http://127.0.0.1:8787',
     scene: 'ask',
     classification: 'internal_L2',
   });
+  const tutorBridge = createGatewayBridge({
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'tutor',
+    classification: 'internal_L2',
+  });
+  const reviewBridge = createGatewayBridge({
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'review',
+    classification: 'internal_L2',
+  });
+  const refactorBridge = createGatewayBridge({
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'refactor',
+    classification: 'internal_L2',
+  });
 
-  assert.equal(bridge.evaluateToolGuard('edit', 'lock_file_edit').allowed, false);
-  assert.equal(bridge.evaluateToolGuard('write', 'lock_file_edit').allowed, false);
-  assert.equal(bridge.evaluateToolGuard('apply_patch', 'lock_file_edit').allowed, false);
-  assert.equal(bridge.evaluateToolGuard('edit', 'allow_scoped_write').allowed, true);
+  assert.equal(askBridge.evaluateToolGuard('edit', 'lock_file_edit').allowed, false);
+  assert.equal(askBridge.evaluateToolGuard('write', 'lock_file_edit').allowed, false);
+  assert.equal(askBridge.evaluateToolGuard('apply_patch', 'lock_file_edit').allowed, false);
+  assert.equal(askBridge.evaluateToolGuard('edit', 'allow_scoped_write').allowed, false);
+  assert.equal(askBridge.evaluateToolGuard('EDIT', 'allow_scoped_write').allowed, false);
+  assert.equal(askBridge.evaluateToolGuard('  Edit ', 'lock_file_edit').allowed, false);
+  assert.equal(tutorBridge.evaluateToolGuard('write', 'allow_scoped_write').allowed, false);
+  assert.equal(reviewBridge.evaluateToolGuard('apply_patch', 'allow_scoped_write').allowed, false);
+
+  assert.equal(refactorBridge.evaluateToolGuard('edit', 'allow_scoped_write').allowed, true);
+  assert.equal(refactorBridge.evaluateToolGuard('edit', 'lock_file_edit').allowed, false);
+  assert.equal(refactorBridge.evaluateToolGuard('edit', 'suspend_thrashing').allowed, false);
 });
 
-test('bridge blocks mutating bash and pwsh commands under lock_file_edit while allowing read-only inspection', () => {
+test('bridge allows read-only fd-duplication while blocking file redirections and mutating shell commands', () => {
   const bridge = createGatewayBridge({
     gatewayUrl: 'http://127.0.0.1:8787',
     scene: 'ask',
@@ -49,11 +72,43 @@ test('bridge blocks mutating bash and pwsh commands under lock_file_edit while a
     false,
   );
   assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'echo hi >> out.txt' }).allowed,
+    false,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'echo hi 1> out.txt' }).allowed,
+    false,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'git status 2> err.txt' }).allowed,
+    false,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'git status &> all.txt' }).allowed,
+    false,
+  );
+  assert.equal(
     bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'rm -rf ./tmp' }).allowed,
     false,
   );
   assert.equal(
+    bridge.evaluateToolGuard('BASH', 'allow_scoped_write', { command: 'git status 2> err.txt' }).allowed,
+    false,
+  );
+  assert.equal(
     bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'git status' }).allowed,
+    true,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'git status 2>&1' }).allowed,
+    true,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'git status >&2' }).allowed,
+    true,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('bash', 'lock_file_edit', { command: 'git status 1>&2' }).allowed,
     true,
   );
 
@@ -66,7 +121,15 @@ test('bridge blocks mutating bash and pwsh commands under lock_file_edit while a
     false,
   );
   assert.equal(
+    bridge.evaluateToolGuard('pwsh', 'lock_file_edit', { command: 'Get-Content Cargo.toml 2> err.txt' }).allowed,
+    false,
+  );
+  assert.equal(
     bridge.evaluateToolGuard('pwsh', 'lock_file_edit', { command: 'Get-Content Cargo.toml' }).allowed,
+    true,
+  );
+  assert.equal(
+    bridge.evaluateToolGuard('pwsh', 'lock_file_edit', { command: 'Get-Content Cargo.toml 2>&1' }).allowed,
     true,
   );
 });

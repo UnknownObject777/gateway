@@ -5,7 +5,7 @@
 本项目旨在构建下一代 **状态感知型智能网关（Harness-Aware Agentic Gateway）**，打通 **ADE（多任务空间编排） → Harness（本地物理沙箱执行） → Gateway（全局模型、工具、记忆与安全治理）** 的三层解耦架构。
 
 ### 1.1 Open-Core 单内核双形态策略
-底层共用同一套高并发异步流式数据面（推荐 **Go** 或 **Rust** 编写，避免纯 Python 在高并发 SSE 长连接下的运行时开销），通过配置开关与存储驱动分化出两种交付形态：
+底层共用同一套高并发异步流式数据面（统一采用 **Rust** 编写，避免纯 Python 在高并发 SSE 长连接下的运行时开销，参见 [`ADR-0004`](../adr/0004-rust-axum-microkernel.md)），通过配置开关与存储驱动分化出两种交付形态：
 * **个人极客版（开源获客与高频打磨）**：单二进制零配置启动，内嵌 `SQLite`（含 `FTS5` + `sqlite-vec`）与操作系统原生钥匙串（Keychain / DPAPI / Secret Service），主打省额度、防断流、跨 CLI 记忆共享与多模态弹性接入。
 * **小团队 / 企业治理版（合规与商业扩展）**：无状态水平扩展集群，对接 `PostgreSQL (pgvector)` + `Redis` + `Vault/KMS` + `OIDC/SSO` + `OpenTelemetry`，内嵌 `Casbin`（RBAC/ABAC）实现 **“项目密级 × 人员分工 × 工作流场景”** 的三维路由与 Token 配额矩阵。
 
@@ -105,32 +105,33 @@ X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 
 ---
 
-## 5. 推荐技术栈与项目目录蓝图
+## 5. 技术栈、M0 契约面与项目目录蓝图
 
-建议优先采用 **Rust**（`Axum` + `Tokio` + `Rusqlite` + `Casbin-rs`）或 **Go**（`net/http` / `Fiber` + `SQLite` + `Casbin`）构建微内核网关：
+统一采用 **Rust**（`Axum` + `Tokio` + `Tower` + `rmcp` + `Rusqlite` + `keyring` + `aho-corasick` + `casbin-rs`，参见 [`ADR-0004`](../adr/0004-rust-axum-microkernel.md)）构建单二进制双平面微内核网关，伴侣桥接插件采用 TypeScript 编写：
 
 ```text
-agentic-gateway/
-├── cmd/gateway/                  # 单二进制启动入口（同时监听 LLM Proxy 端口与本地 MCP 端口）
-├── configs/
-│   ├── gateway.example.yaml      # 零明文语义算力池、洋葱中间件开关与三路多模态路由配置
-│   └── casbin_policy.csv         # [企业开关] 密级 × 角色 × 场景 ABAC 策略表
-├── internal/
-│   ├── core/                     # 洋葱圈流式中间件引擎与统一内部 IR 消息结构
-│   ├── plane_proxy/              # 算力路由平面：OpenAI/Claude/Gemini 协议与思考块无损互转
-│   ├── plane_mcp/                # 资产控制平面：向官方 CLI 与 dsh 暴露记忆/Skills/OCR/工作流 MCP
-│   ├── compiler/                 # 能力自适应编译器：静态前缀桶组装、虚拟工具定义与流式 bash 宏降级
-│   ├── workflow/                 # 五大场景双层状态机、异构扇出 Review 调度器
-│   ├── runtime_guards/           # 鬼打墙检测 + 单轮旗舰破局、超长 tool_result 折叠归档、流式可逆脱敏
-│   ├── memory/                   # SQLite/pgvector 存储抽象、ADE 并行黑板、后台睡眠蒸馏 Worker、密级水闸
-│   ├── multimodal/               # 本地 RapidOCR/VisionKit 调用、托管 VLM 路由、Colab 异步 Task 队列
-│   └── vault/                    # 系统原生 Keychain / Vault 驱动、按场景代填、Aho-Corasick 响应密钥擦除
+gateway/
+├── Cargo.toml                            # Rust workspace 根清单（unsafe_code = "forbid"）
+├── crates/
+│   ├── gw-core/src/lib.rs                # 领域枚举、WorkflowScene 策略映射与 HealthStatus
+│   ├── gw-vault/src/lib.rs               # VaultUri、SecretProvider seam 与 SecretRedactor
+│   ├── gw-proxy/src/lib.rs               # Compute Plane HTTP 路由（/healthz、/、/console）与 ProxyState
+│   ├── gw-mcp/src/lib.rs                 # Control Plane MCP 句柄（ControlPlane::gateway_health）
+│   └── gw-cli/src/main.rs                # 单二进制 gw CLI（共享 SecretRedactor 启动双平面）
+├── configs/                              # [M1+] gateway.example.yaml 与企业版 Casbin 策略表
 ├── companion/
-│   └── dsh-plugin-gateway-bridge/# 约 200-300 行 TypeScript 的 Cordis 本地桥接插件
-└── web/
-    ├── packages/ui/              # @gateway/ui：净室提炼的 Open WebUI 同款设计系统与零业务耦合组件库
-    └── apps/console/             # 单页本地 Thin Kanban 看板、FinOps 遥测与 Scavenger Bot 审批控制台
+│   └── dsh-plugin-gateway-bridge/        # TypeScript Cordis 伴侣插件（Header 注入与 Tool Guard）
+└── web/                                  # [M1+] @gateway/ui 组件库（packages/ui）与控制台应用（apps/console）
 ```
+
+### 5.1 M0 已落地公开契约面（`cdc638b..HEAD`）
+
+* **`gw-core`（核心领域契约）**：定义 `WorkflowScene`（`ask | tutor | refactor | review | migration` -> `HarnessPolicy`）、`ProjectClassification`（`public_L1 < internal_L2 < secret_L3`）、`RouteTrustLevel`、`ActiveTier` 与 `HealthStatus`。
+* **`gw-vault`（Credential Broker 契约）**：定义 `VaultUri::parse`（严格校验 `vault://^[a-z0-9][a-z0-9_-]{0,63}$`）、`SecretProvider` trait（`get_secret` / `set_secret` / `delete_secret`，含测试替身 `InMemorySecretProvider`）以及锁写无锁读的 `SecretRedactor`（`LeftmostLongest` Aho-Corasick 自动机，统一替换为 `[GATEWAY_REDACTED_SECRET]`）。
+* **`gw-mcp`（Control Plane 契约）**：暴露 `ControlPlane::new(bind_addr, Arc<SecretRedactor>)` 与 `ControlPlane::gateway_health()`，输出经 `SecretRedactor` 擦除后的健康检查 JSON。
+* **`gw-proxy`（Compute Plane 契约）**：暴露 `ProxyState::new(bind_addr, Arc<SecretRedactor>)`、`router(ProxyState)`、`serve(bind_addr, Arc<SecretRedactor>)` 与 `serve_with_state(bind_addr, ProxyState)`；`GET /healthz` 注入 `X-Active-Tier` / `X-Route-Trust-Level` / `X-Harness-Policy` 响应头并对序列化 JSON 执行 `state.redactor.redact(...)`；`GET /` 与 `GET /console` 返回内嵌控制台页面（`<html lang="en" class="light">` 与互斥 `light`/`dark` 主题切换）。
+* **`gw-cli`（双平面宿主入口）**：`gw serve [--bind <addr>] [--config <path>]` 校验配置文件存在性，构建单一共享 `Arc<SecretRedactor>` 注入 `ControlPlane` 与 `gw_proxy::serve`。
+* **`dsh-plugin-gateway-bridge`（Thin Harness 桥接契约）**：暴露 `createGatewayBridge(config)`，提供 `buildRequestHeaders(diagnostics?)` 同步注入 `X-Workflow-*` 与 `X-Local-Diagnostics`，以及 `evaluateToolGuard(toolName, policy, input?)`（在只读 `WorkflowScene` `ask`/`tutor`/`review` 或 `lock_file_edit`/`suspend_thrashing` 策略下物理阻断大小写归一化后的写工具与写文件 Shell 重定向，同时放行 `2>&1`/`>&2`/`1>&2` 等文件描述符复制）。
 
 ---
 
@@ -142,6 +143,9 @@ agentic-gateway/
 
 <!-- code-anchor: Cargo.toml -->
 <!-- code-anchor: crates/gw-core/src/lib.rs -->
+<!-- code-anchor: crates/gw-vault/src/lib.rs -->
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->
+<!-- code-anchor: crates/gw-mcp/src/lib.rs -->
+<!-- code-anchor: crates/gw-cli/src/main.rs -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/src/index.ts -->
