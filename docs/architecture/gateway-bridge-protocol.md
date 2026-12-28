@@ -93,7 +93,7 @@
 
 ## 3. `gw attach` 与 `gw report` CLI 契约
 
-### 3.1 `gw attach --detect [--dry-run] [--apply] [--dsh-home <path>] [--gateway-url http://127.0.0.1:8787]`
+### 3.1 `gw attach --detect [--dry-run] [--apply] [--dsh-home <path>] [--gateway-url http://127.0.0.1:8787] [--plugin-path <path>] [--db <path>]`
 
 | 目标客户端 | 探测路径 | `--apply` 原子写入行为（Temp File + Atomic Rename，保留原有配置） |
 | :--- | :--- | :--- |
