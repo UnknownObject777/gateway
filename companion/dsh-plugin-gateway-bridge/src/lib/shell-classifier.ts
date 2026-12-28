@@ -457,7 +457,7 @@ function extractCommandTokens(segment: string): string[] {
 
   while (idx < tokens.length) {
     const tok = tokens[idx];
-    if (tok === '&' || tok === '@' || tok === 'command' || tok === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+    if (tok === '@' || tok === 'command' || tok === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
       idx += 1;
       continue;
     }
@@ -498,12 +498,15 @@ function isMutatingGitInvocation(tokens: readonly string[], toolName: ShellKind)
       idx += 2;
       continue;
     }
+    if (rawTok.startsWith('-c')) {
+      return true;
+    }
     const tok = rawTok.toLowerCase();
     if (
-      tok === '-c' ||
-      tok.startsWith('-c=') ||
       tok === '--exec-path' ||
-      tok.startsWith('--exec-path=')
+      tok.startsWith('--exec-path=') ||
+      tok === '--config-env' ||
+      tok.startsWith('--config-env=')
     ) {
       return true;
     }
@@ -659,11 +662,16 @@ function isMutatingTarInvocation(tokens: readonly string[], toolName: ShellKind)
   return false;
 }
 
-function isMutatingHttpFetchInvocation(
-  head: 'curl' | 'invoke-webrequest' | 'iwr' | 'wget',
-  tokens: readonly string[],
-  toolName: ShellKind,
-): boolean {
+function isAllowedHttpMethod(method: string | undefined, toolName: ShellKind): boolean {
+  if (!method || isObfuscatedToken(method, toolName)) {
+    return false;
+  }
+  const upper = method.toUpperCase();
+  return upper === 'GET' || upper === 'HEAD';
+}
+
+function isMutatingWgetInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+  let explicitNoWrite = false;
   let positionalCount = 0;
   let hasStrPositional = false;
 
@@ -673,81 +681,64 @@ function isMutatingHttpFetchInvocation(
       return true;
     }
 
-    if (head === 'wget') {
-      if (arg === '-O' || arg === '--output-document') {
-        const target = tokens[i + 1];
-        if (target !== '-') {
-          return true;
-        }
-        i += 1;
-        continue;
-      }
-      if (/^--output-document=/i.test(arg)) {
-        if (arg.slice('--output-document='.length) !== '-') {
-          return true;
-        }
-        continue;
-      }
-      if (/^-O.+/.test(arg) || /^--(?:post-data|post-file|body-data|body-file)(?:=|$)/i.test(arg)) {
+    if (/^--(?:post-data|post-file|body-data|body-file)(?:=|$)/i.test(arg)) {
+      return true;
+    }
+    if (arg === '--method') {
+      if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
         return true;
       }
-      if (/^--method=/i.test(arg)) {
-        const method = arg.slice('--method='.length).toUpperCase();
-        if (method !== 'GET' && method !== 'HEAD') {
-          return true;
-        }
-        continue;
-      }
-    } else {
-      if (
-        /^-o/i.test(arg) ||
-        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
-          arg,
-        ) ||
-        /^-[dFTKD]/.test(arg) ||
-        /^-(?:outfile|body)(?::|$)/i.test(arg)
-      ) {
+      i += 1;
+      continue;
+    }
+    if (/^--method=/i.test(arg)) {
+      if (!isAllowedHttpMethod(arg.slice('--method='.length), toolName)) {
         return true;
       }
-
-      if (arg === '-X' || arg === '--request' || /^-method$/i.test(arg)) {
-        const method = tokens[i + 1];
-        if (!method || isObfuscatedToken(method, toolName)) {
-          return true;
-        }
-        const upper = method.toUpperCase();
-        if (upper !== 'GET' && upper !== 'HEAD') {
-          return true;
-        }
-        i += 1;
-        continue;
+      continue;
+    }
+    if (arg === '--spider' || arg === '--version' || arg === '-V' || arg === '--help' || arg === '-h') {
+      explicitNoWrite = true;
+      continue;
+    }
+    if (arg === '-O' || arg === '--output-document') {
+      if (tokens[i + 1] !== '-') {
+        return true;
       }
-      if (/^-X.+/i.test(arg) || /^--request=/i.test(arg) || /^-method:/i.test(arg)) {
-        const rawMethod = arg.startsWith('--')
-          ? arg.slice('--request='.length)
-          : arg.toLowerCase().startsWith('-method:')
-            ? arg.slice('-method:'.length)
-            : arg.slice(2);
-        const upper = rawMethod.toUpperCase();
-        if (upper !== 'GET' && upper !== 'HEAD') {
-          return true;
-        }
-        continue;
+      explicitNoWrite = true;
+      i += 1;
+      continue;
+    }
+    if (/^--output-document=/i.test(arg)) {
+      if (arg.slice('--output-document='.length) !== '-') {
+        return true;
       }
+      explicitNoWrite = true;
+      continue;
+    }
 
-      if (arg === '-H' || arg === '--header' || arg === '-A' || arg === '--user-agent' || /^-uri$/i.test(arg)) {
-        if (i + 1 >= tokens.length) {
-          return true;
+    if (arg.startsWith('-') && !arg.startsWith('--')) {
+      if (arg.includes('o')) {
+        return true;
+      }
+      const oIdx = arg.indexOf('O');
+      if (oIdx >= 1) {
+        const suffix = arg.slice(oIdx + 1);
+        if (suffix === '-') {
+          explicitNoWrite = true;
+          continue;
         }
-        if (/^-uri$/i.test(arg)) {
-          positionalCount += 1;
-          if (tokens[i + 1].toLowerCase().includes('__str__')) {
-            hasStrPositional = true;
+        if (suffix === '') {
+          if (tokens[i + 1] !== '-') {
+            return true;
           }
+          explicitNoWrite = true;
+          i += 1;
+          continue;
         }
-        i += 1;
-        continue;
+        return true;
       }
+      continue;
     }
 
     if (!arg.startsWith('-')) {
@@ -758,10 +749,157 @@ function isMutatingHttpFetchInvocation(
     }
   }
 
-  if (hasStrPositional && positionalCount > 1) {
+  if (!explicitNoWrite || (hasStrPositional && positionalCount > 1)) {
     return true;
   }
   return false;
+}
+
+function isMutatingCurlInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+  let positionalCount = 0;
+  let hasStrPositional = false;
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+      return true;
+    }
+
+    if (arg.startsWith('--')) {
+      if (
+        /^--(?:output|remote-name|remote-name-all|dump-header|trace|trace-ascii|config|upload-file|data|data-raw|data-binary|data-urlencode|data-ascii|json|form|form-string)(?:=|$)/i.test(
+          arg,
+        )
+      ) {
+        return true;
+      }
+      if (arg === '--request') {
+        if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
+          return true;
+        }
+        i += 1;
+        continue;
+      }
+      if (/^--request=/i.test(arg)) {
+        if (!isAllowedHttpMethod(arg.slice('--request='.length), toolName)) {
+          return true;
+        }
+        continue;
+      }
+      if (arg === '--header' || arg === '--user-agent') {
+        if (i + 1 >= tokens.length) {
+          return true;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (arg.startsWith('-') && arg.length > 1) {
+      for (let j = 1; j < arg.length; j += 1) {
+        const flag = arg[j];
+        if ('oOdFTKD'.includes(flag)) {
+          return true;
+        }
+        if (flag === 'X') {
+          const inlineMethod = arg.slice(j + 1);
+          if (inlineMethod.length > 0) {
+            if (!isAllowedHttpMethod(inlineMethod, toolName)) {
+              return true;
+            }
+          } else {
+            if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
+              return true;
+            }
+            i += 1;
+          }
+          break;
+        }
+        if (flag === 'H' || flag === 'A') {
+          if (j === arg.length - 1) {
+            if (i + 1 >= tokens.length) {
+              return true;
+            }
+            i += 1;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (!arg.startsWith('-')) {
+      positionalCount += 1;
+      if (arg.toLowerCase().includes('__str__')) {
+        hasStrPositional = true;
+      }
+    }
+  }
+
+  return hasStrPositional && positionalCount > 1;
+}
+
+function isMutatingPwshWebInvocation(tokens: readonly string[], toolName: ShellKind): boolean {
+  let positionalCount = 0;
+  let hasStrPositional = false;
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (isObfuscatedToken(arg, toolName, { allowStrMask: true })) {
+      return true;
+    }
+    if (/^-(?:outfile|body|infile)(?::|$)/i.test(arg)) {
+      return true;
+    }
+    if (/^-method$/i.test(arg)) {
+      if (!isAllowedHttpMethod(tokens[i + 1], toolName)) {
+        return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (/^-method:/i.test(arg)) {
+      if (!isAllowedHttpMethod(arg.slice('-method:'.length), toolName)) {
+        return true;
+      }
+      continue;
+    }
+    if (/^-(?:uri|headers|useragent|contenttype)$/i.test(arg)) {
+      if (i + 1 >= tokens.length) {
+        return true;
+      }
+      if (/^-uri$/i.test(arg)) {
+        positionalCount += 1;
+        if (tokens[i + 1].toLowerCase().includes('__str__')) {
+          hasStrPositional = true;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith('-')) {
+      positionalCount += 1;
+      if (arg.toLowerCase().includes('__str__')) {
+        hasStrPositional = true;
+      }
+    }
+  }
+
+  return hasStrPositional && positionalCount > 1;
+}
+
+function isMutatingHttpFetchInvocation(
+  head: 'curl' | 'invoke-webrequest' | 'iwr' | 'wget',
+  tokens: readonly string[],
+  toolName: ShellKind,
+): boolean {
+  if (head === 'wget') {
+    return isMutatingWgetInvocation(tokens, toolName);
+  }
+  if (head === 'curl') {
+    return isMutatingCurlInvocation(tokens, toolName);
+  }
+  return isMutatingPwshWebInvocation(tokens, toolName);
 }
 
 function isMutatingSegment(toolName: ShellKind, segment: string): boolean {
