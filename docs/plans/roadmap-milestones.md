@@ -9,7 +9,8 @@
 - [x] 确立 `docs/` 四大清晰分区（`research/`、`adr/`、`plans/`、`architecture/` + `agents/` + `assets/`）与领域词汇表 [`GLOSSARY.md`](../../GLOSSARY.md)。
 - [x] 完善 [`AGENTS.md`](../../AGENTS.md) 与 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md)，固化 Matt 开发流、自动认领 `ready-for-agent`、零残留 `code-review` 循环与 5–10 非合并提交 / 2,000 行架构重构棘轮。
 - [x] 部署 GitHub Actions CI/CD 流水线（`.github/workflows/ci.yml`、`cd.yml`）与跨平台本地同构门禁脚本（`scripts/check.ps1`、`scripts/check.sh`）。
-- [ ] 基于 [ADR-0004](../adr/0004-rust-axum-microkernel.md)（Rust `Axum` + `Tokio` 微内核决策）初始化最小可编译工程骨架与首个 Tracer-Bullet Issue。
+- [x] 完成核心技术栈与设计系统选型归档：[ADR-0004](../adr/0004-rust-axum-microkernel.md) 正式锁定 Rust `Axum` + `Tokio` 单二进制微内核（剪除未使用的 Go 备选分支），[ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 确立 `@gateway/ui` Open WebUI 风格设计系统契约（[`ui-design-system.md`](../architecture/ui-design-system.md)）。
+- [ ] 初始化 Cargo Workspace 最小可编译工程骨架与首个 Tracer-Bullet Issue。
 
 ---
 

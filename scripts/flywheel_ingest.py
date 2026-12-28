@@ -9,6 +9,8 @@ Strictly read-only against user agent stores:
 
 All outputs are written exclusively under gitignored `data/flywheel/`.
 Personal/sensitive conversations (`secret_L3`) are counted locally and never exported.
+Optional user-specific exclusion/automation regexes can be configured in untracked
+`configs/flywheel.local.json`.
 """
 
 from __future__ import annotations
@@ -47,19 +49,78 @@ SECRET_PATTERNS = [
     re.compile(r"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key|password)\s*[:=]\s*['\"]?[A-Za-z0-9._\-/+]{16,}['\"]?"),
 ]
 
-USER_PATH_RE = re.compile(r"(?i)C:\\Users\\[^\\\s\"'`]+")
+_USER_SEGMENT = r"(?!<USER_HOME>)[^\\/:\s\"'`)\],;<>]+"
+USER_PATH_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9])(?i:[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)){_USER_SEGMENT}"
+    rf"|(?:(?<=file://)|(?<![A-Za-z0-9._/\-]))(?i:/[A-Za-z]/Users/){_USER_SEGMENT}"
+    rf"|(?:(?<=file://)|(?<![A-Za-z0-9._/\-]))/(?:Users|home)/{_USER_SEGMENT})"
+)
 PRIVATE_IP_RE = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 PHONE_CN_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 
-PERSONAL_EXCLUSION_RE = re.compile(
-    r"(?i)("
-    r"心理咨询师|30天.*自我探索|算一下姻缘|正缘|八字|\$bazi|bazi-skill|"
-    r"你看看我俩能成吗|展示面|Soul.*构建|我碎过|硬跑去实习|两眼有点发黑|"
-    r"成绩汇总|学号|学生名单|批改.*\.docx|homework-docx-grader|comment-algorithm-report|"
-    r"蒸馏一下我自己|她对我很重要|绩优主义陷阱"
-    r")"
+DEFAULT_PERSONAL_EXCLUSION_PATTERNS: tuple[str, ...] = (
+    r"心理咨询",
+    r"自我探索",
+    r"姻缘",
+    r"正缘",
+    r"八字",
+    r"\$?bazi",
+    r"bazi-skill",
+    r"情感咨询",
+    r"恋爱咨询",
+    r"成绩汇总",
+    r"学号",
+    r"学生名单",
+    r"批改.*\.docx",
+    r"homework-docx-grader",
+    r"comment-algorithm-report",
 )
+
+DEFAULT_AUTOMATION_PATTERNS: tuple[str, ...] = (
+    r'<codex_internal_context\s+source="goal"',
+    r"openai-codex-daily-brief",
+    r"\[每日回顾\]",
+    r"论文追踪",
+    r"每日计划",
+    r"scheduled[_-]?task",
+    r"cron[_-]?job",
+)
+
+DEFAULT_LOCAL_CONFIG_PATH = Path(__file__).resolve().parent.parent / "configs" / "flywheel.local.json"
+
+
+def load_flywheel_regexes(config_path: Path | None = None) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """Compile L0 personal-exclusion and L2 automation regexes, merging optional local rules."""
+    personal_patterns = list(DEFAULT_PERSONAL_EXCLUSION_PATTERNS)
+    automation_patterns = list(DEFAULT_AUTOMATION_PATTERNS)
+
+    eff_path = config_path if config_path is not None else DEFAULT_LOCAL_CONFIG_PATH
+    if eff_path.is_file():
+        with open(eff_path, "r", encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict):
+            raise ValueError(f"Expected JSON object in {eff_path}")
+        for key, target_list in (
+            ("personal_exclusion_patterns", personal_patterns),
+            ("automation_patterns", automation_patterns),
+        ):
+            extra = cfg.get(key)
+            if extra is None:
+                continue
+            if not isinstance(extra, list):
+                raise ValueError(f"Expected list for '{key}' in {eff_path}")
+            for raw_pat in extra:
+                if isinstance(raw_pat, str) and raw_pat.strip():
+                    re.compile(raw_pat)
+                    target_list.append(raw_pat)
+
+    personal_re = re.compile("(?i)(?:" + "|".join(personal_patterns) + ")")
+    automation_re = re.compile("(?i)(?:" + "|".join(automation_patterns) + ")")
+    return personal_re, automation_re
+
+
+PERSONAL_EXCLUSION_RE, AUTOMATION_RE = load_flywheel_regexes()
 
 INTERNAL_CLASSIFICATION_RE = re.compile(
     r"(?i)(172\.31\.|ssh-remote|internal|内网|私活|token|vault|password|secret|apikey)"
@@ -68,19 +129,6 @@ INTERNAL_CLASSIFICATION_RE = re.compile(
 # ---------------------------------------------------------------------------
 # L2: Signal Separation (Human vs Automation vs Daemon Noise)
 # ---------------------------------------------------------------------------
-
-AUTOMATION_RE = re.compile(
-    r"(?i)("
-    r"<codex_internal_context\s+source=\"goal\"|"
-    r"openai-codex-daily-brief|"
-    r"\[每日回顾\]|"
-    r"多模态联邦学习论文追踪|"
-    r"每日计划学习|"
-    r"30天自我探索|"
-    r"fedpcrv2-mm05.*poll|"
-    r"scheduled_task"
-    r")"
-)
 
 DAEMON_NOISE_RE = re.compile(r"^\[Request interrupted by user\]\s*$")
 
@@ -111,7 +159,7 @@ SKILL_CANDIDATE_RE = re.compile(r"(?i)(skill|SKILL\.md|工作流|workflow|模板
 
 
 def redact_text(text: str) -> tuple[str, int]:
-    """Scrub secrets, user paths, private IPs, emails, and CN phone numbers."""
+    """Scrub secrets, user paths across Windows/URI/MSYS/macOS/Linux, private IPs, emails, and CN phone numbers."""
     if not text:
         return "", 0
     hits = 0
@@ -119,29 +167,48 @@ def redact_text(text: str) -> tuple[str, int]:
     for pat in SECRET_PATTERNS:
         out, n = pat.subn("[GATEWAY_REDACTED_SECRET]", out)
         hits += n
-    out = USER_PATH_RE.sub(r"<USER_HOME>", out)
+    out = USER_PATH_RE.sub("<USER_HOME>", out)
     out = PRIVATE_IP_RE.sub("<PRIVATE_IP>", out)
     out = EMAIL_RE.sub("<EMAIL>", out)
     out = PHONE_CN_RE.sub("<PHONE>", out)
     return out, hits
 
 
-def classify_privacy(text: str, title: str = "", workspace: str = "", is_private: bool = False) -> str:
-    combined = f"{title}\n{workspace}\n{text[:1500]}"
-    if is_private or PERSONAL_EXCLUSION_RE.search(combined):
+def classify_privacy(
+    text: str,
+    title: str = "",
+    workspace: str = "",
+    is_private: bool = False,
+    secret_hits: int = 0,
+    personal_re: re.Pattern[str] | None = None,
+) -> str:
+    eff_personal_re = personal_re or PERSONAL_EXCLUSION_RE
+    combined = f"{title}\n{workspace}\n{text}"
+    if is_private or eff_personal_re.search(combined):
         return "secret_L3"
-    if INTERNAL_CLASSIFICATION_RE.search(combined):
+    if (
+        secret_hits > 0
+        or INTERNAL_CLASSIFICATION_RE.search(combined)
+        or any(pat.search(combined) for pat in SECRET_PATTERNS)
+    ):
         return "internal_L2"
     return "public_L1"
 
 
-def classify_signal(text: str, source_tag: str = "", is_subagent: bool = False, is_auto: bool = False) -> str:
+def classify_signal(
+    text: str,
+    source_tag: str = "",
+    is_subagent: bool = False,
+    is_auto: bool = False,
+    automation_re: re.Pattern[str] | None = None,
+) -> str:
+    eff_auto_re = automation_re or AUTOMATION_RE
     stripped = (text or "").strip()
     if DAEMON_NOISE_RE.match(stripped):
         return "daemon_noise"
     if is_subagent:
         return "subagent_turn"
-    if is_auto or source_tag in ("scheduled_task", "daily_review", "deep_review") or AUTOMATION_RE.search(stripped[:600]):
+    if is_auto or source_tag in ("scheduled_task", "daily_review", "deep_review") or eff_auto_re.search(stripped[:600]):
         return "automation_cron"
     return "human_turn"
 
@@ -155,7 +222,7 @@ def triage_turn(text: str, title: str = "", raw_len: int = 0) -> dict[str, Any]:
             break
 
     harness_lock = "lock_file_edit" if scene in ("ask", "tutor", "review") else "allow_scoped_write"
-    is_flagship = bool(FLAGSHIP_HINT_RE.search(combined)) or scene in ("refactor", "review", "migration") and len(text) >= 120
+    is_flagship = bool(FLAGSHIP_HINT_RE.search(combined)) or (scene in ("refactor", "review", "migration") and len(text) >= 120)
     recommended_tier = "flagship_minimal" if is_flagship else "flash_guided"
 
     guards: list[str] = []
@@ -172,6 +239,61 @@ def triage_turn(text: str, title: str = "", raw_len: int = 0) -> dict[str, Any]:
         "recommended_tier": recommended_tier,
         "guard_signals": guards,
     }
+
+
+def process_ingested_turn(
+    *,
+    source: str,
+    record_id: str,
+    raw_text: str,
+    timestamp: str | None,
+    src_counts: collections.Counter[str],
+    records: list[dict[str, Any]],
+    title: str = "",
+    workspace: str = "",
+    source_tag: str = "",
+    is_subagent: bool = False,
+    is_auto: bool = False,
+    is_private: bool = False,
+) -> None:
+    """Shared L0 -> L2 -> L3 turn processing pipeline across all local agent extractors."""
+    signal = classify_signal(raw_text, source_tag=source_tag, is_subagent=is_subagent, is_auto=is_auto)
+    redacted, secret_hits = redact_text(raw_text)
+    redacted_title, title_secret_hits = redact_text(title)
+    _, ws_secret_hits = redact_text(workspace)
+    total_secret_hits = secret_hits + title_secret_hits + ws_secret_hits
+
+    privacy = classify_privacy(
+        raw_text,
+        title=title,
+        workspace=workspace,
+        is_private=is_private,
+        secret_hits=total_secret_hits,
+    )
+    src_counts[f"signal:{signal}"] += 1
+    src_counts[f"privacy:{privacy}"] += 1
+    if privacy == "secret_L3":
+        return
+
+    triage = triage_turn(redacted, title=redacted_title, raw_len=len(raw_text))
+    if total_secret_hits > 0 and "secret_hit" not in triage["guard_signals"]:
+        triage["guard_signals"].append("secret_hit")
+    if privacy == "internal_L2":
+        triage["recommended_tier"] = "private_elastic"
+    src_counts["secret_hits"] += total_secret_hits
+
+    if signal == "human_turn":
+        records.append({
+            "id": record_id,
+            "source": source,
+            "timestamp": timestamp,
+            "signal_type": signal,
+            "classification": privacy,
+            "raw_char_len": len(raw_text),
+            "text_excerpt": redacted[:600],
+            "secret_hits": total_secret_hits,
+            **triage,
+        })
 
 
 def stable_id(source: str, raw_key: str) -> str:
@@ -223,7 +345,7 @@ def ingest_codex(stats: dict[str, Any], records: list[dict[str, Any]]) -> None:
     if not root.exists():
         return
 
-    src_counts = collections.Counter()
+    src_counts: collections.Counter[str] = collections.Counter()
     files = sorted(glob.glob(str(root / "sessions" / "**" / "*.jsonl"), recursive=True))
     arch_jsonl = sorted(glob.glob(str(root / "archived_sessions" / "*.jsonl")))
 
@@ -305,31 +427,16 @@ def ingest_codex(stats: dict[str, Any], records: list[dict[str, Any]]) -> None:
                     if turn_ts and not is_2026(turn_ts):
                         continue
                     turn_idx += 1
-                    signal = classify_signal(raw_text, is_subagent=is_subagent)
-                    privacy = classify_privacy(raw_text, workspace=cwd)
-                    src_counts[f"signal:{signal}"] += 1
-                    src_counts[f"privacy:{privacy}"] += 1
-                    if privacy == "secret_L3":
-                        continue
-                    redacted, secret_hits = redact_text(raw_text)
-                    triage = triage_turn(redacted, raw_len=len(raw_text))
-                    if secret_hits > 0 and "secret_hit" not in triage["guard_signals"]:
-                        triage["guard_signals"].append("secret_hit")
-                    if privacy == "internal_L2":
-                        triage["recommended_tier"] = "private_elastic"
-                    src_counts[f"secret_hits"] += secret_hits
-                    if signal == "human_turn":
-                        records.append({
-                            "id": stable_id("codex", f"{session_id}:{turn_idx}"),
-                            "source": "codex",
-                            "timestamp": turn_ts,
-                            "signal_type": signal,
-                            "classification": privacy,
-                            "raw_char_len": len(raw_text),
-                            "text_excerpt": redacted[:600],
-                            "secret_hits": secret_hits,
-                            **triage,
-                        })
+                    process_ingested_turn(
+                        source="codex",
+                        record_id=stable_id("codex", f"{session_id}:{turn_idx}"),
+                        raw_text=raw_text,
+                        timestamp=turn_ts,
+                        src_counts=src_counts,
+                        records=records,
+                        workspace=cwd,
+                        is_subagent=is_subagent,
+                    )
         except Exception:
             src_counts["parse_errors"] += 1
 
@@ -340,7 +447,7 @@ def ingest_antigravity(stats: dict[str, Any], records: list[dict[str, Any]]) -> 
     db_path = Path.home() / ".gemini" / "antigravity" / "conversation_summaries.db"
     if not db_path.exists():
         return
-    src_counts = collections.Counter()
+    src_counts: collections.Counter[str] = collections.Counter()
     with tempfile.TemporaryDirectory() as td:
         copied = safe_sqlite_copy(db_path, td)
         conn = sqlite3.connect(str(copied))
@@ -373,31 +480,16 @@ def ingest_antigravity(stats: dict[str, Any], records: list[dict[str, Any]]) -> 
             continue
         eff_title = (title or "").strip() or meta_title
         eff_ws = (workspace or "").strip() or meta_ws
-        signal = classify_signal(raw_text)
-        privacy = classify_privacy(raw_text, title=eff_title, workspace=eff_ws)
-        src_counts[f"signal:{signal}"] += 1
-        src_counts[f"privacy:{privacy}"] += 1
-        if privacy == "secret_L3":
-            continue
-        redacted, secret_hits = redact_text(raw_text)
-        triage = triage_turn(redacted, title=eff_title, raw_len=len(raw_text))
-        if secret_hits > 0 and "secret_hit" not in triage["guard_signals"]:
-            triage["guard_signals"].append("secret_hit")
-        if privacy == "internal_L2":
-            triage["recommended_tier"] = "private_elastic"
-        src_counts["secret_hits"] += secret_hits
-        if signal == "human_turn":
-            records.append({
-                "id": stable_id("antigravity", f"{conv_id}:{chunk_idx}"),
-                "source": "antigravity",
-                "timestamp": ts,
-                "signal_type": signal,
-                "classification": privacy,
-                "raw_char_len": len(raw_text),
-                "text_excerpt": redacted[:600],
-                "secret_hits": secret_hits,
-                **triage,
-            })
+        process_ingested_turn(
+            source="antigravity",
+            record_id=stable_id("antigravity", f"{conv_id}:{chunk_idx}"),
+            raw_text=raw_text,
+            timestamp=ts,
+            src_counts=src_counts,
+            records=records,
+            title=eff_title,
+            workspace=eff_ws,
+        )
 
     stats["sources"]["antigravity"] = dict(src_counts)
 
@@ -408,7 +500,7 @@ def ingest_newmax(stats: dict[str, Any], records: list[dict[str, Any]]) -> dict[
     if not db_path.exists():
         return proxy_baseline
 
-    src_counts = collections.Counter()
+    src_counts: collections.Counter[str] = collections.Counter()
     with tempfile.TemporaryDirectory() as td:
         copied = safe_sqlite_copy(db_path, td)
         conn = sqlite3.connect(str(copied))
@@ -425,7 +517,7 @@ def ingest_newmax(stats: dict[str, Any], records: list[dict[str, Any]]) -> dict[
             """
         ).fetchall()
 
-        # Proxy request logs baseline (strictly numeric/aggregate — no headers/bodies!)
+        # Proxy request logs baseline (strictly numeric/aggregate - no headers/bodies!)
         proxy_rows = cur.execute(
             """
             SELECT provider_name, model, input_tokens, output_tokens,
@@ -448,31 +540,17 @@ def ingest_newmax(stats: dict[str, Any], records: list[dict[str, Any]]) -> dict[
         raw_text = (content or "").strip()
         if not raw_text:
             continue
-        signal = classify_signal(raw_text, source_tag=str(conv_source or ""))
-        privacy = classify_privacy(raw_text, title=title or "", is_private=bool(is_private))
-        src_counts[f"signal:{signal}"] += 1
-        src_counts[f"privacy:{privacy}"] += 1
-        if privacy == "secret_L3":
-            continue
-        redacted, secret_hits = redact_text(raw_text)
-        triage = triage_turn(redacted, title=title or "", raw_len=len(raw_text))
-        if secret_hits > 0 and "secret_hit" not in triage["guard_signals"]:
-            triage["guard_signals"].append("secret_hit")
-        if privacy == "internal_L2":
-            triage["recommended_tier"] = "private_elastic"
-        src_counts["secret_hits"] += secret_hits
-        if signal == "human_turn":
-            records.append({
-                "id": stable_id("newmax", f"{conv_id}:{msg_id}"),
-                "source": "newmax",
-                "timestamp": ts,
-                "signal_type": signal,
-                "classification": privacy,
-                "raw_char_len": len(raw_text),
-                "text_excerpt": redacted[:600],
-                "secret_hits": secret_hits,
-                **triage,
-            })
+        process_ingested_turn(
+            source="newmax",
+            record_id=stable_id("newmax", f"{conv_id}:{msg_id}"),
+            raw_text=raw_text,
+            timestamp=ts,
+            src_counts=src_counts,
+            records=records,
+            title=title or "",
+            source_tag=str(conv_source or ""),
+            is_private=bool(is_private),
+        )
 
     stats["sources"]["newmax"] = dict(src_counts)
 
@@ -485,9 +563,9 @@ def ingest_newmax(stats: dict[str, Any], records: list[dict[str, Any]]) -> dict[
     total_cost = 0.0
     error_reqs = 0
     latencies: list[int] = []
-    by_model = collections.Counter()
-    by_provider = collections.Counter()
-    by_status = collections.Counter()
+    by_model: collections.Counter[str] = collections.Counter()
+    by_provider: collections.Counter[str] = collections.Counter()
+    by_status: collections.Counter[str] = collections.Counter()
 
     for prov, model, inp, outp, cread, ccreate, cost, lat, status, _stream in proxy_rows:
         total_in += int(inp or 0)
@@ -521,8 +599,8 @@ def ingest_newmax(stats: dict[str, Any], records: list[dict[str, Any]]) -> dict[
     # Aggregate tool call baseline
     tool_total = len(tool_rows)
     tool_errors = 0
-    failing_tools = collections.Counter()
-    top_tools = collections.Counter()
+    failing_tools: collections.Counter[str] = collections.Counter()
+    top_tools: collections.Counter[str] = collections.Counter()
     for tname, _tstatus, is_err in tool_rows:
         name = str(tname or "unknown")
         top_tools[name] += 1
@@ -567,7 +645,7 @@ def ingest_claude(stats: dict[str, Any], records: list[dict[str, Any]]) -> None:
     root = Path.home() / ".claude"
     if not root.exists():
         return
-    src_counts = collections.Counter()
+    src_counts: collections.Counter[str] = collections.Counter()
 
     # 1. history.jsonl (human CLI prompts)
     hist_path = root / "history.jsonl"
@@ -588,31 +666,15 @@ def ingest_claude(stats: dict[str, Any], records: list[dict[str, Any]]) -> None:
                 if ts and not is_2026(ts):
                     continue
                 project = str(obj.get("project") or "")
-                signal = classify_signal(raw_text)
-                privacy = classify_privacy(raw_text, workspace=project)
-                src_counts[f"signal:{signal}"] += 1
-                src_counts[f"privacy:{privacy}"] += 1
-                if privacy == "secret_L3":
-                    continue
-                redacted, secret_hits = redact_text(raw_text)
-                triage = triage_turn(redacted, raw_len=len(raw_text))
-                if secret_hits > 0 and "secret_hit" not in triage["guard_signals"]:
-                    triage["guard_signals"].append("secret_hit")
-                if privacy == "internal_L2":
-                    triage["recommended_tier"] = "private_elastic"
-                src_counts["secret_hits"] += secret_hits
-                if signal == "human_turn":
-                    records.append({
-                        "id": stable_id("claude", f"hist:{obj.get('sessionId')}:{idx}"),
-                        "source": "claude_code",
-                        "timestamp": ts,
-                        "signal_type": signal,
-                        "classification": privacy,
-                        "raw_char_len": len(raw_text),
-                        "text_excerpt": redacted[:600],
-                        "secret_hits": secret_hits,
-                        **triage,
-                    })
+                process_ingested_turn(
+                    source="claude_code",
+                    record_id=stable_id("claude", f"hist:{obj.get('sessionId')}:{idx}"),
+                    raw_text=raw_text,
+                    timestamp=ts,
+                    src_counts=src_counts,
+                    records=records,
+                    workspace=project,
+                )
 
     # 2. Count daemon noise in projects/**/*.jsonl
     proj_files = glob.glob(str(root / "projects" / "**" / "*.jsonl"), recursive=True)
@@ -781,28 +843,100 @@ def write_outputs(
 
 
 def run_self_test() -> int:
-    # 1. Synthetic secret scrubbing (constructed dynamically so repo secret grep stays clean)
-    fake_openai = "sk-proj-" + ("A1b2C3d4" * 4)
-    fake_gh = "ghp_" + ("x9Y8z7W6" * 5)
-    fake_ip = "172.31.226.24"
-    sample = f"key={fake_openai} token={fake_gh} ssh root@{fake_ip} C:\\Users\\alice\\repo"
-    redacted, hits = redact_text(sample)
-    assert fake_openai not in redacted, "OpenAI key leaked!"
-    assert fake_gh not in redacted, "GitHub PAT leaked!"
-    assert fake_ip not in redacted, "Private IP leaked!"
-    assert "alice" not in redacted, "User path leaked!"
-    assert hits >= 2, f"Expected >=2 secret hits, got {hits}"
+    # 1. 100% synthetic secret scrubbing across all supported key formats
+    #    (constructed dynamically so repository secret scanners stay clean)
+    synthetic_secrets = {
+        "openai_proj": "sk-" + "proj-" + ("A1b2C3d4" * 4),
+        "anthropic": "sk-" + "ant-" + ("E5f6G7h8" * 4),
+        "openrouter": "sk-" + "or-v1-" + ("J9k0L1m2" * 4),
+        "generic_sk": "sk-" + ("N3p4Q5r6" * 3),
+        "nvidia": "nv" + "api-" + ("S7t8U9v0" * 4),
+        "gh_classic": "gh" + "p_" + ("x9Y8z7W6" * 5),
+        "gh_fine": "github_" + "pat_" + ("K1l2M3n4" * 5),
+        "aws_akia": "AK" + "IA" + ("1234ABCD" * 2),
+        "gcp_aiza": "AI" + "za" + ("B1c2D3e4F5" * 3) + "G6h7I",
+        "bearer": "Bearer " + ("eyJhbGciOiJIUzI1NiJ9.payload"),
+        "kv_assign": "api_key='SuperSecretValue1234567890'",
+    }
+    for label, secret_val in synthetic_secrets.items():
+        redacted_s, hit_count = redact_text(f"prefix {secret_val} suffix")
+        assert secret_val not in redacted_s and "[GATEWAY_REDACTED_SECRET]" in redacted_s, f"Secret format {label} leaked!"
+        assert hit_count >= 1, f"Expected secret hit for {label}, got {hit_count}"
 
-    # 2. Personal exclusion check
-    assert classify_privacy("我希望你扮演一名心理咨询师，30天自我探索") == "secret_L3"
+    fake_ip = "172.31.226.24"
+    ip_redacted, _ = redact_text(f"ssh root@{fake_ip}")
+    assert fake_ip not in ip_redacted and "<PRIVATE_IP>" in ip_redacted, "Private IP leaked!"
+
+    # 2. User path scrubbing across all 7 Windows / URI / MSYS / macOS / Linux formats
+    path_cases = [
+        r"C:\Users\alice\repo",
+        r"C:\\Users\\alice\\repo",
+        "C:/Users/alice/repo",
+        "file:///C:/Users/alice/repo",
+        "/c/Users/alice/repo",
+        "/Users/alice/repo",
+        "/home/alice/repo",
+    ]
+    for raw_path in path_cases:
+        scrubbed, _ = redact_text(f"cwd={raw_path}/src/main.rs")
+        assert "alice" not in scrubbed, f"Username leaked in path format {raw_path!r} -> {scrubbed!r}"
+        assert "<USER_HOME>" in scrubbed, f"Missing <USER_HOME> placeholder for {raw_path!r} -> {scrubbed!r}"
+    uri_scrubbed, _ = redact_text("open file:///C:/Users/alice/repo/README.md")
+    assert "file:///<USER_HOME>/repo/README.md" in uri_scrubbed, f"Unexpected URI scrub output: {uri_scrubbed!r}"
+
+    # 3. Full-text L0 privacy scan (no 1,500-char truncation bypass!)
+    long_prefix = "这是一段普通的 Rust 异步流式网关调试上下文。" * 130  # > 2,500 chars
+    assert len(long_prefix) > 2000
+    assert classify_privacy(long_prefix + "\n请帮我做一次心理咨询与自我探索") == "secret_L3", (
+        "secret_L3 marker past 2,000 chars bypassed classify_privacy!"
+    )
     assert classify_privacy("帮我重构 Rust Axum 流式代理中间件") == "public_L1"
 
-    # 3. Noise separation check
+    # 4. Bare credential without 'token'/'secret' keyword elevates public_L1 -> internal_L2
+    bare_key_prompt = f"请帮我测试这段请求为什么返回 401：{synthetic_secrets['openai_proj']}"
+    assert classify_privacy(bare_key_prompt) == "internal_L2", (
+        "Bare sk-proj-... without keyword failed to elevate public_L1 -> internal_L2!"
+    )
+    assert classify_privacy("普通代码问题", secret_hits=1) == "internal_L2"
+
+    test_counts: collections.Counter[str] = collections.Counter()
+    test_records: list[dict[str, Any]] = []
+    process_ingested_turn(
+        source="codex",
+        record_id="codex_selftest",
+        raw_text=bare_key_prompt,
+        timestamp="2026-06-01T12:00:00+08:00",
+        src_counts=test_counts,
+        records=test_records,
+    )
+    assert len(test_records) == 1
+    assert test_records[0]["classification"] == "internal_L2"
+    assert test_records[0]["recommended_tier"] == "private_elastic"
+    assert "secret_hit" in test_records[0]["guard_signals"]
+    assert synthetic_secrets["openai_proj"] not in test_records[0]["text_excerpt"]
+
+    # 5. Optional configs/flywheel.local.json custom regex extension
+    with tempfile.TemporaryDirectory() as td:
+        cfg_file = Path(td) / "flywheel.local.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "personal_exclusion_patterns": [r"custom-private-diary-\d+"],
+                    "automation_patterns": [r"custom-nightly-bot"],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        custom_personal_re, custom_auto_re = load_flywheel_regexes(cfg_file)
+        assert classify_privacy("note custom-private-diary-42", personal_re=custom_personal_re) == "secret_L3"
+        assert classify_signal("run custom-nightly-bot report", automation_re=custom_auto_re) == "automation_cron"
+
+    # 6. Noise separation & L3 triage checks
     assert classify_signal("[Request interrupted by user]") == "daemon_noise"
     assert classify_signal('<codex_internal_context source="goal">continue</codex_internal_context>') == "automation_cron"
     assert classify_signal("帮我审查这个 diff 有没有越权问题") == "human_turn"
 
-    # 4. Triage check
     t_rev = triage_turn("帮我审查这个 PR 的符号定义有没有先出符号后给定义")
     assert t_rev["workflow_scene"] == "review" and t_rev["harness_lock"] == "lock_file_edit"
     t_tut = triage_turn("/eli5 解释一下 Prefix Cache 为什么需要静态前缀桶")
@@ -810,7 +944,7 @@ def run_self_test() -> int:
     t_ref = triage_turn("帮我重构网关的 tool_output_folder 模块并补齐 TDD 单测")
     assert t_ref["workflow_scene"] == "refactor" and t_ref["harness_lock"] == "allow_scoped_write"
 
-    print("SELF-TEST PASSED: L0 redaction, L0 exclusion, L2 noise separation, and L3 triage rules OK.")
+    print("SELF-TEST PASSED: L0 redaction (keys + 7 path formats), full-text L0 privacy, L2 noise, and L3 triage OK.")
     return 0
 
 

@@ -10,24 +10,23 @@
 
 - **Windows (PowerShell)**: `powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/check.ps1`
 - **Linux / macOS / Git Bash**: `bash ./scripts/check.sh`
-- **按分片单独运行**：支持 `--only-governance` / `-OnlyGovernance`、`--only-rust` / `-OnlyRust`、`--only-go` / `-OnlyGo`、`--only-node` / `-OnlyNode`（默认全量运行；未知参数直接以非零退出码报错）。
-- **Git `pre-push` 钩子安装（克隆后执行一次）**:
+- **按分片单独运行**：支持 `--only-governance` / `-OnlyGovernance`、`--only-rust` / `-OnlyRust`、`--only-node` / `-OnlyNode`（默认全量运行；未知参数直接以非零退出码报错）。
+- **Git 钩子安装（克隆后执行一次，同时启用 `pre-commit` `+x` 自动守护与 `pre-push` CI 同构门禁）**:
   - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/install-hooks.ps1`
   - Linux / macOS: `bash ./scripts/install-hooks.sh`
 
-门禁依次执行 **7 项确定性治理检查（`1/7..7/7`）** 与 **3 类按需激活的语言栈检查**：
+门禁依次执行 **7 项确定性治理检查（`1/7..7/7`）** 与 **2 类按需激活的语言栈检查**：
 
 1. **`1/7` 治理与分区索引完整性**：校验 `AGENTS.md`、`CLAUDE.md`、`GLOSSARY.md`、`CODING_STANDARDS.md`、`docs/` 各分区 `README.md`（含 `docs/assets/README.md`）及 `.github/workflows/{ci,cd}.yml` 全部在位，且 `CLAUDE.md` 引用 `@AGENTS.md`。
 2. **`2/7` Markdown 上下文指针与相对链接校验**：扫描根目录规范文档（含可选 `README.md`）与 `docs/**/*.md`，剥离三反引号代码块与行内反引号代码段后，要求所有本地链接统一使用 `./` 或 `../` 相对路径（拦截 `/` 开头根相对路径）且目标真实存在。
 3. **`3/7` ADR 严格递增编号与双向索引一致性**：校验 `docs/adr/NNNN-*.md` 四位编号唯一且严格递增，并强制磁盘文件集合与 [`docs/adr/README.md`](../adr/README.md) 索引链接双向一一对应。
 4. **`4/7` `.env` 入库拦截与全工作区密钥特征扫描**：拦截任何已跟踪 `.env` 文件（保留仅含 `<PLACEHOLDER>` 占位符的 `.env.example`），并对已跟踪文件、暂存区与未忽略的未跟踪文件执行明文 API Key / Token 正则扫描。
 5. **`5/7` 架构债务棘轮与基线祖先校验**：校验 [`docs/plans/architecture-debt-ledger.md`](../plans/architecture-debt-ledger.md) 中的 `BASELINE_COMMIT` 在完整克隆历史中真实存在且为 `HEAD` 的祖先，统计 `--no-merges` 非合并提交数与排除文档及显式锁文件后的代码变更行数（5–9 提交且 ≥ 2,000 行预警；≥ 10 提交且 ≥ 2,000 行阻断）。
-6. **`6/7` GitHub Actions 工作流与容器编排校验**：校验 `.github/workflows/*.yml` 为非空合法 UTF-8、无 Tab 缩进、具备 `name:` / `on:` / `jobs:` 顶层键并通过 PyYAML / Ruby YAML 完整 AST 解析；在 `docker compose version` 可用时校验 `deploy/docker-compose.dev.yml` 语法。
-7. **`7/7` 架构源码锚点、契约漂移探针与脚本可执行位校验**：校验 `docs/architecture/**/*.md` 中所有 `<!-- code-anchor: ... -->` 路径真实存在，对触碰契约路径但未更新 `docs/architecture/` 或 `docs/adr/` 的改动发出漂移预警，并校验已纳入 Git 索引的 `.githooks/pre-push` 与 `scripts/*.sh` 具备 `100755` 可执行模式（若为 `100644` 则提示 `git update-index --chmod=+x <file>` 并阻断）。
+6. **`6/7` GitHub Actions 工作流、PS 5.1 纯 ASCII 编码、飞轮自检与容器编排校验**：校验 `.github/workflows/*.yml` 为非空合法 UTF-8、无 Tab 缩进、具备 `name:` / `on:` / `jobs:` 顶层键并通过 PyYAML / Ruby YAML 完整 AST 解析；强制校验所有无 UTF-8 BOM 的 `scripts/*.ps1` 仅包含 7-bit ASCII 字节（`0x00..0x7F`，彻底阻断 Windows PowerShell 5.1 代码页乱码）；自动运行 `python3 scripts/flywheel_ingest.py --self-test` 验证 L0 脱敏与分流基线；在 `docker compose version` 可用时校验 `deploy/docker-compose.dev.yml` 语法。
+7. **`7/7` 架构源码锚点、契约漂移探针与脚本可执行位校验**：校验 `docs/architecture/**/*.md` 中所有 `<!-- code-anchor: ... -->` 路径真实存在，对触碰契约路径（含 Rust crates、`companion/*` 及 `web/packages/ui` 公开层 `package.json` / `src/tokens.css` / `src/index.ts` / `src/{primitives,layout,agentic}/`）但未更新 `docs/architecture/` 或 `docs/adr/` 的改动发出漂移预警，并校验已纳入 Git 索引的全部 `.githooks/*` 与 `scripts/*.sh` 具备 `100755` 可执行模式（`.githooks/pre-commit` 会在提交时自动将新暂存的脚本修正为 `100755`）。
 8. **激活语言栈检查**：
    - **Rust**（存在 `Cargo.toml` 时）：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace --all-features`。
-   - **Go**（存在 `go.mod` 时）：`gofmt -l .`（含退出码校验）、`go vet ./...`、`go test -race ./...`。
-   - **Node / TypeScript**（存在根 `package.json` 或深度为 1 的 `companion/*/package.json` 时）：按锁文件确定性安装依赖，并依次执行已声明的 `lint:boundaries`、`typecheck`、`lint`、`test`。
+   - **Node / TypeScript & Web UI**（存在根 `package.json`、`companion/*/package.json` 或 `web/` 工作区时）：按锁文件确定性安装依赖（`web/package.json` 存在时仅在 `web/` 根目录统一安装一次，随后在 `web/` 及 `web/packages/*`、`web/apps/*` 执行脚本），依次执行已声明的 `lint:boundaries`、`typecheck`、`lint`、`test`；且当 `web/` 存在时强制运行 **`@gateway/ui` Design Token 纯洁度门禁**，阻断源码（排除 `tokens.css` 与构建产物）中出现绕过 `base-0..1000` 的 `slate-*` / `zinc-*` / `neutral-*` 类名。
 
 ---
 
@@ -75,12 +74,13 @@ gh issue edit <n> --add-assignee @me
 2. 为当前无阻塞前沿的每个叶子工单分配独立 `git worktree` 与全新上下文的 **Implementer Subagent**。
 3. 每个 Implementer Subagent 调用 `tdd` 技能以“红 → 绿 → 重构”实现验收标准；改动涉及公开契约面（参见 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md) §5）时，在同一提交内同步更新所属的 `docs/architecture/<subsystem>.md`，完成后合入最新集成分支顶端。
 4. 由 **Merger Subagent** 合入集成分支并校准跨模块总纲文档；前沿解锁新叶子工单时继续并发派发，直至整张任务图全部闭合。
+5. **实机浏览器 E2E 验收与受控关单（`ADR-0003` 制动器 #3）**：每个叶子工单通过第 3 节双轴 `code-review` 后，必须经真实浏览器 E2E 验收并在 Issue 评论附上可渲染的 `https://` 截图凭证，随后统一调用 `./scripts/close-issue.ps1 <n>` 或 `bash ./scripts/close-issue.sh <n>` 受控关单（严禁裸跑 `gh issue close`）。
 
 ---
 
-## 3. 每次提交强制双轴 `code-review` 循环（直至零未决问题）
+## 3. 每次提交强制双轴 `code-review` 循环与受控关单门禁
 
-**完成标准（Completion Criterion）**：`Standards` 与 `Spec` 双轴均报告 0 项未解决问题，且本地门禁脚本退出码为 `0`。每一次提交及集成分支交付前均须执行以下闭环：
+**完成标准（Completion Criterion）**：`Standards` 与 `Spec` 双轴均报告 0 项未解决问题，本地门禁脚本退出码为 `0`，且关单前满足真实浏览器 E2E 截图门禁。每一次提交及集成分支交付前均须执行以下闭环：
 
 1. 调用 `code-review` 技能，基于固定基线（单工单取分叉点，集成分支取与 `main` 的 merge-base）并行拉起两个全新上下文子 Agent：
    - **Standards 轴**：对照 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md)（含 §5 同提交契约同步规则）、[`GLOSSARY.md`](../../GLOSSARY.md)、[`docs/adr/`](../adr/README.md)、[`docs/architecture/`](../architecture/README.md) 及 Fowler 代码坏味道基线逐处核查。
@@ -89,7 +89,12 @@ gh issue edit <n> --add-assignee @me
    - 启动全新 **Implementer Subagent** 一次性修复全部发现项并补齐回归测试；
    - 若某项提示确属刻意的架构权衡，在同一提交内记入 [`docs/adr/`](../adr/README.md)（满足三要件时）或 [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md) 阐明依据；
    - 修复后重新运行双轴 `code-review` 与 `./scripts/check.ps1`（或 `bash ./scripts/check.sh`）。
-3. 持续迭代步骤 1–2，直至满足上述完成标准。
+3. 持续迭代步骤 1–2，直至双轴零遗留问题且本地 `scripts/check` 全绿。
+4. **按工单类型执行浏览器 E2E 验收与 `scripts/close-issue.{ps1,sh}` 受控关单**：
+   - **前端 / UI 切片**（`@gateway/ui`、`web/apps/console`、`Thin Kanban` 等）：使用真实浏览器（`browser` 子 Agent、Chrome DevTools MCP 或 Playwright）验证交互与主题渲染，将 `https://` 验收截图（推送 `docs/assets/e2e/issue-<n>-<slug>.png` 后的 `raw.githubusercontent.com` 链接或浏览器上传的 `user-attachments` 链接）附带 E2E 说明评论至 Issue 后调用 `close-issue.{ps1,sh}`。
+   - **后端 / API / CLI 切片**（`core`、`vault`、`plane_proxy`、`plane_mcp`、`companion`、`gw` CLI）：通过真实浏览器访问本地控制台健康/遥测观测页、HTTP/SSE/MCP 调试端点、Jaeger Trace UI 或生成的 HTML E2E 验收报告完成实机验证并附上 `https://` 截图后关单。
+   - **父级 `Spec` 伞状工单**（`sub_issues_summary.total > 0`）：`close-issue.{ps1,sh}` 会自动查询子工单进度——若仍有未关闭子工单（`completed < total`）则直接阻断关单；当全部子工单均已附截图关闭（`completed == total`）后，附上集成交付总结评论即可通过 `close-issue.{ps1,sh}` 干净关单（无需重复上传冗余截图）。
+   - **规划 / 分诊 / 显式豁免工单**（`wayfinder:*`、`wontfix` 或经人工批准无浏览器观测面的 `e2e:exempt` 标签）：附上决议或说明评论后统一经 `close-issue.{ps1,sh}` 受控关闭。
 
 ---
 
