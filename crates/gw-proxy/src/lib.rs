@@ -362,6 +362,15 @@ impl ProxyState {
     pub fn telemetry(&self) -> Option<&TelemetrySink> {
         self.telemetry.as_ref()
     }
+
+    /// Returns the attached `BotEventBus` iff `config.bots.enabled == true`.
+    #[must_use]
+    pub(crate) fn active_bot_events(&self) -> Option<&Arc<gw_bots::BotEventBus>> {
+        self.bots
+            .as_ref()
+            .filter(|_| self.config.bots.enabled)
+            .map(|b| &b.event_bus)
+    }
 }
 
 /// Builds the Axum `Router` for `gw-proxy`.

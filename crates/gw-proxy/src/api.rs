@@ -164,14 +164,13 @@ async fn handle_transition_kanban_card(
         let reason = state
             .redactor
             .redact(raw_reason.as_deref().unwrap_or("AI review rejected"));
-        if let Some(ref bots) = state.bots {
-            bots.event_bus
-                .publish_non_blocking(GatewayRuntimeEvent::KanbanReviewRejected {
-                    card_id: card.id.clone(),
-                    classification: card.classification,
-                    rejection_count: card.review_rejections,
-                    reason: reason.clone(),
-                });
+        if let Some(bus) = state.active_bot_events() {
+            bus.publish_non_blocking(GatewayRuntimeEvent::KanbanReviewRejected {
+                card_id: card.id.clone(),
+                classification: card.classification,
+                rejection_count: card.review_rejections,
+                reason: reason.clone(),
+            });
         }
         if let Some(ref worker) = state.sleep_worker {
             let _ = worker.enqueue_non_blocking(DistillationEvent::ReviewRejected {
@@ -192,15 +191,14 @@ async fn handle_transition_kanban_card(
                 .or(card.lease_worktree_id.as_deref())
                 .unwrap_or("default"),
         );
-        if let Some(ref bots) = state.bots {
-            bots.event_bus
-                .publish_non_blocking(GatewayRuntimeEvent::KanbanCardCompleted {
-                    card_id: card.id.clone(),
-                    worktree_id: wt,
-                    branch_name: None,
-                    batch_id: "default".to_string(),
-                    classification: card.classification,
-                });
+        if let Some(bus) = state.active_bot_events() {
+            bus.publish_non_blocking(GatewayRuntimeEvent::KanbanCardCompleted {
+                card_id: card.id.clone(),
+                worktree_id: wt,
+                branch_name: None,
+                batch_id: "default".to_string(),
+                classification: card.classification,
+            });
         }
         if let Some(ref worker) = state.sleep_worker {
             let resolution = raw_reason

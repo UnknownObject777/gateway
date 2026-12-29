@@ -7,6 +7,7 @@ use gw_vault::SecretRedactor;
 use serde_json::{Map, Value};
 
 use super::emit_tool_lowering_failed;
+use super::upstream::AttemptContext;
 use crate::error::ApiError;
 use crate::nim::{count_prompt_chars, estimate_tokens_from_chars};
 use crate::ProxyState;
@@ -136,18 +137,11 @@ pub(super) fn scrub_and_restore_non_streaming_value(
     redactions
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_non_streaming_virtual_tool_calls(
-    state: &ProxyState,
+    ctx: &AttemptContext<'_>,
     value: &mut Value,
-    target_shell: TargetShell,
-    bind_addr: &str,
-    exposed_virtual_tools: &BTreeSet<VirtualToolKind>,
-    workflow_run_id: Option<&str>,
-    scene: WorkflowScene,
-    classification: gw_core::ProjectClassification,
 ) -> Result<bool, ApiError> {
-    if exposed_virtual_tools.is_empty() {
+    if ctx.exposed_virtual_tools.is_empty() {
         return Ok(false);
     }
     let Some(choices) = value.get_mut("choices").and_then(Value::as_array_mut) else {
@@ -178,32 +172,36 @@ pub(super) fn lower_non_streaming_virtual_tool_calls(
                 let Some(kind) = VirtualToolKind::from_tool_name(&name) else {
                     continue;
                 };
-                if !exposed_virtual_tools.contains(&kind) {
+                if !ctx.exposed_virtual_tools.contains(&kind) {
                     continue;
                 }
                 let args_str = func_obj
                     .get("arguments")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let lowered =
-                    lower_virtual_tool_call_json(&name, args_str, target_shell, bind_addr)
-                        .map_err(|err| {
-                            let err_msg = err.to_string();
-                            emit_tool_lowering_failed(
-                                state.bots.as_ref().map(|b| &b.event_bus),
-                                &state.redactor,
-                                workflow_run_id,
-                                scene,
-                                classification,
-                                &name,
-                                args_str,
-                                &err_msg,
-                            );
-                            ApiError::bad_gateway(
-                                "tool_lowering_validation_failed",
-                                format!("virtual tool `{name}` lowering failed: {err_msg}"),
-                            )
-                        })?;
+                let lowered = lower_virtual_tool_call_json(
+                    &name,
+                    args_str,
+                    ctx.target_shell,
+                    &ctx.state.bind_addr,
+                )
+                .map_err(|err| {
+                    let err_msg = err.to_string();
+                    emit_tool_lowering_failed(
+                        ctx.state.active_bot_events(),
+                        &ctx.state.redactor,
+                        ctx.effective_run_id.as_deref(),
+                        ctx.effective_scene,
+                        ctx.effective_classification,
+                        &name,
+                        args_str,
+                        &err_msg,
+                    );
+                    ApiError::bad_gateway(
+                        "tool_lowering_validation_failed",
+                        format!("virtual tool `{name}` lowering failed: {err_msg}"),
+                    )
+                })?;
                 func_obj.insert(
                     "name".to_string(),
                     Value::String(lowered.target_tool_name.to_string()),

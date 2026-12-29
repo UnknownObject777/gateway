@@ -33,10 +33,6 @@ impl MemoryGardenerBot {
         Self { workspace_root }
     }
 
-    pub(crate) fn set_workspace_root(&mut self, workspace_root: PathBuf) {
-        self.workspace_root = workspace_root;
-    }
-
     pub(crate) fn run(
         &self,
         events: &[GatewayRuntimeEvent],

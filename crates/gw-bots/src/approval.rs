@@ -270,13 +270,13 @@ fn atomic_write_in_dir(dir: &Path, target_file: &Path, content: &[u8]) -> Result
     Ok(())
 }
 
-/// Applies a `dicl_promotion` proposal, enforcing `proposal.classification` inheritance.
-pub(crate) fn apply_dicl_promotion(
+/// Parses and scrubs a `dicl_promotion` payload upfront (inheriting `proposal.classification`)
+/// and verifies a [`DiclPromotionSink`] is attached before claiming `status = 'approved'`.
+pub(crate) fn prepare_dicl_promotion<'a>(
     proposal: &BotProposal,
-    sink: Option<&dyn DiclPromotionSink>,
+    sink: Option<&'a dyn DiclPromotionSink>,
     redactor: &SecretRedactor,
-    now_ms: i64,
-) -> Result<(), BotError> {
+) -> Result<(&'a dyn DiclPromotionSink, DiclPromotionPayload), BotError> {
     let sink = sink.ok_or_else(|| {
         BotError::SinkFailed(
             "no DiclPromotionSink attached for dicl_promotion approval".to_string(),
@@ -303,7 +303,7 @@ pub(crate) fn apply_dicl_promotion(
         .map(|p| redactor.redact(&p))
         .collect();
 
-    sink.promote_dicl(&proposal.id, &payload, now_ms)
+    Ok((sink, payload))
 }
 
 /// Applies a `pseudonym_rule` proposal, enforcing single-line non-control non-secret patterns.

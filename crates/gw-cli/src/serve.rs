@@ -161,35 +161,27 @@ where
     .await?;
 
     let (bot_shutdown_tx, bot_shutdown_rx) = watch::channel(false);
-    let (bots_handle, bot_loop_task) = if config.bots.enabled {
-        let event_bus = Arc::new(BotEventBus::with_capacity(config.bots.event_bus_capacity));
-        let activity_tracker = ForegroundActivityTracker::new();
-        let scavenger_rt = build_scavenger_runtime(
-            &config,
-            Arc::clone(&event_bus),
-            activity_tracker.clone(),
-            proposal_store.clone(),
-            Arc::clone(&redactor),
-            Arc::clone(&health_registry),
-            &broker,
-            Arc::clone(&memory),
-        );
+    let event_bus = Arc::new(BotEventBus::with_capacity(config.bots.event_bus_capacity));
+    let activity_tracker = ForegroundActivityTracker::new();
+    let scavenger_rt = build_scavenger_runtime(
+        &config,
+        Arc::clone(&event_bus),
+        activity_tracker.clone(),
+        proposal_store.clone(),
+        Arc::clone(&redactor),
+        Arc::clone(&health_registry),
+        &broker,
+        Arc::clone(&memory),
+    );
+    let bot_loop_task = if config.bots.enabled {
         let loop_interval =
             Duration::from_millis(config.bots.idle_quiet_window_ms.clamp(10_000, 60_000));
-        let loop_handle =
-            Arc::clone(&scavenger_rt).spawn_background_loop(loop_interval, bot_shutdown_rx);
-        (
-            Some(BotsProxyHandle::new(
-                event_bus,
-                activity_tracker,
-                proposal_store,
-                scavenger_rt,
-            )),
-            Some(loop_handle),
-        )
+        Some(Arc::clone(&scavenger_rt).spawn_background_loop(loop_interval, bot_shutdown_rx))
     } else {
-        (None, None)
+        None
     };
+    let bots_handle =
+        BotsProxyHandle::new(event_bus, activity_tracker, proposal_store, scavenger_rt);
 
     let listener =
         TcpListener::bind(&requested_bind)
@@ -202,7 +194,7 @@ where
         .local_addr()
         .map_or(requested_bind, |addr| addr.to_string());
 
-    let mut proxy_runtime = ProxyRuntime::new(
+    let proxy_runtime = ProxyRuntime::new(
         Arc::clone(&config),
         broker,
         Arc::clone(&redactor),
@@ -217,10 +209,8 @@ where
     .with_compiler(AdaptiveCompiler::new())
     .with_memory(Arc::clone(&memory))
     .with_sleep_worker(sleep_worker.clone())
-    .with_enterprise(enterprise_handle);
-    if let Some(ref bots) = bots_handle {
-        proxy_runtime = proxy_runtime.with_bots(bots.clone());
-    }
+    .with_enterprise(enterprise_handle)
+    .with_bots(bots_handle.clone());
     let proxy_state = ProxyState::from_runtime(proxy_runtime);
 
     let mut control_plane = ControlPlane::from_runtime(
@@ -234,8 +224,8 @@ where
     .with_log_archive(log_archive)
     .with_memory(memory, MemoryMcpPolicy::from(&config.memory))
     .with_sleep_worker(sleep_worker.clone());
-    if let Some(ref bots) = bots_handle {
-        control_plane = control_plane.with_bot_events(Arc::clone(&bots.event_bus));
+    if config.bots.enabled {
+        control_plane = control_plane.with_bot_events(Arc::clone(&bots_handle.event_bus));
     }
 
     if let Ok(health) = control_plane.gateway_health() {

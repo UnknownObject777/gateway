@@ -39,7 +39,7 @@
 | `GET/POST /api/blackboard/entries` | `application/json` | 环回跨 Worktree **Blackboard** 广播列表（`?classification=&batch_id=&include_archived=` -> `{ entries }`）与发布（`POST` -> `BlackboardEntry`），非法密级 `400`，未挂载 `503` |
 | `GET /api/bots/status` & `GET /api/bots/proposals` | `application/json` | 返回 **Scavenger Bot** 运行态、队列积压、前台在途请求、近期 `bot_runs` 与最新 `MorningBrief`，以及按 `?status=` 过滤的提案队列（全量经 `SecretRedactor` 擦除） |
 | `POST /api/bots/proposals/{id}/{approve,reject}` & `POST /api/bots/run` | `application/json` | 原子审批/驳回提案（触发四类审批落盘/热更新副作用）与按需手动触发单个或全部 **Scavenger Bot** 巡检周期（返回 `BotCycleReport`） |
-| `GET /api/governance/{status,traces}` | `application/json` | 返回企业治理开关、配额使用快照 `QuotaUsageStatus`（绝不暴露敏感匹配词或 JWT 密钥）与近期脱敏 OTLP Span 环形缓冲快照 `OtelTracesSnapshot`（未启用企业特性时返回 `200` 零值快照以保证 Console 正常渲染） |
+| `GET /api/governance/{status,traces}` | `application/json` | 返回企业治理开关、配额使用快照 `QuotaUsageStatus`（未配置的 `max_tokens` / `max_cost_usd` 上限序列化为 JSON `null`，绝不暴露敏感匹配词或 JWT 密钥）与近期脱敏 OTLP Span 环形缓冲快照 `OtelTracesSnapshot`（未启用企业特性时返回 `200` 零值快照以保证 Console 正常渲染） |
 | `GET /api/bench/latest` & `POST /api/bench/run` | `application/json` | 通过 `BenchRunnerHook` 返回最新基准评测报告（`{ available, report }`）或触发指定 `suite` 评测（未挂载时 `POST` 返回 `503` `"bench_runner_unavailable"`） |
 | `ANY /mcp`（由 `gw-cli` 组合路由挂载） | MCP Streamable HTTP | 委托给 [`control-plane-mcp.md`](./control-plane-mcp.md) 定义的 `gw-mcp` 服务路由 |
 
@@ -108,7 +108,7 @@
 
 1. **候选轨道排序与动态治理覆盖**：
    - 按 `model_aliases` 解析或直连目标 `model` 定位主轨道与备选轨道；读取 `TrackHealthRegistry` 中的运行时治理覆盖：被 `route_policy` 标记 `demoted == true` 的轨道排在未降权轨道之后，且 `priority_override.unwrap_or(track.priority)` 替代静态 `track.priority` 参与升序排序；
-   - 默认直连路径通过 **Classification Sluice** 过滤掉 `track.trust_level < project_classification` 的轨道（以及 `configured == false` 未配置凭证或处于 `Open` 冷却期的轨道）；当 `enterprise.enabled && enterprise.casbin.enabled` 时，进一步按 `(sub_role, effective_classification, track.id, track.trust_level, egress_mode)` 执行 5 元组 `CasbinGovernor::authorize` 过滤（假名化激活时允许以 `"pseudonymized"` 出口模式交由 Casbin 判定低信任轨道，全部拒绝时返回 `403 Forbidden` `casbin_policy_denied` / `classification_sluice_blocked`）。
+   - 默认直连路径通过 **Classification Sluice** 过滤掉 `track.trust_level < project_classification` 的轨道（以及 `configured == false` 未配置凭证或处于 `Open` 冷却期的轨道）；当 `enterprise.enabled && enterprise.casbin.enabled` 时，进一步按 `(sub_role, effective_classification, effective_scene, track.trust_level, egress_mode)` 执行 5 元组 `CasbinGovernor::authorize` 过滤（假名化激活时允许以 `"pseudonymized"` 出口模式交由 Casbin 判定低信任轨道，全部拒绝时返回 `403 Forbidden` `casbin_policy_denied` / `classification_sluice_blocked`）。
 2. **故障切换条件**：
    - 在**响应头尚未发往客户端前**，若上游返回 `429`、`5xx` 或发生连接/TLS 传输错误（不含已在同轨道触发的 `stream_options` 400/422 单次剥离重试），更新 `TrackHealthRegistry` 失败计数（连续达阈值进入 `Open` 冷却），并按 `priority` 升序切换至下一合法候选轨道。
 3. **非阻塞遥测上报**：

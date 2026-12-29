@@ -50,6 +50,13 @@ impl Default for SreFinOpsBot {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct CanaryProbeFailure {
+    pub(crate) track_id: String,
+    pub(crate) err_code: Option<u16>,
+    pub(crate) reason: String,
+}
+
 impl SreFinOpsBot {
     #[must_use]
     pub(crate) fn new(config: SreFinOpsConfig) -> Self {
@@ -59,47 +66,13 @@ impl SreFinOpsBot {
         }
     }
 
-    pub(crate) async fn run(
-        &self,
-        events: &[GatewayRuntimeEvent],
-        targets: &[CanaryProbeTarget],
-        transport: &dyn CanaryTransport,
-        health_registry: &TrackHealthRegistry,
-        store: &ProposalStore,
-        now_ms: i64,
-    ) -> Result<BotStepStats, BotError> {
-        let (canary_alerts, canary_proposals) = self
-            .run_canary_probes(targets, transport, health_registry, store, now_ms)
-            .await?;
-        let (events_processed, cache_alerts, cache_proposals) =
-            self.audit_cache_drops(events, store, now_ms)?;
-
-        let alerts_raised = canary_alerts + cache_alerts;
-        let proposals_created = canary_proposals + cache_proposals;
-        let summary = format!(
-            "sre_finops probed {} track(s), audited {events_processed} telemetry sample(s), raised {alerts_raised} alert(s), staged {proposals_created} route_policy proposal(s)",
-            targets.len()
-        );
-        Ok(BotStepStats {
-            events_processed,
-            proposals_created,
-            alerts_raised,
-            summary,
-        })
-    }
-
-    async fn run_canary_probes(
+    /// Executes only the async HTTP canary probes without touching SQLite on Tokio worker threads.
+    pub(crate) async fn probe_canary_targets(
         &self,
         targets: &[CanaryProbeTarget],
         transport: &dyn CanaryTransport,
-        health_registry: &TrackHealthRegistry,
-        store: &ProposalStore,
-        now_ms: i64,
-    ) -> Result<(u64, u64), BotError> {
-        let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
-        let mut alerts_raised = 0_u64;
-        let mut proposals_created = 0_u64;
-
+    ) -> Vec<CanaryProbeFailure> {
+        let mut failures = Vec::new();
         for target in targets {
             let resolved_target;
             let probe_target = if target.canary_prompt.is_none()
@@ -146,15 +119,59 @@ impl SreFinOpsBot {
             };
 
             if let Some((err_code, reason)) = failure_detail {
-                // Emergency single-step circuit-breaker trip (ONLY immediate runtime mutation allowed by §1.3!)
-                health_registry.trip_open_at(&target.track_id, err_code, now_u64);
-                alerts_raised += 1;
-
-                stage_route_policy_proposal(store, &target.track_id, None, true, &reason, now_ms)?;
-                proposals_created += 1;
+                failures.push(CanaryProbeFailure {
+                    track_id: target.track_id.clone(),
+                    err_code,
+                    reason,
+                });
             }
         }
-        Ok((alerts_raised, proposals_created))
+        failures
+    }
+
+    /// Synchronous blocking phase: trips circuit breakers, stages `route_policy` proposals,
+    /// and audits Prefix Cache hit-ratio drops inside `tokio::task::spawn_blocking`.
+    pub(crate) fn finalize_synchronous(
+        &self,
+        probed_track_count: usize,
+        canary_failures: &[CanaryProbeFailure],
+        events: &[GatewayRuntimeEvent],
+        health_registry: &TrackHealthRegistry,
+        store: &ProposalStore,
+        now_ms: i64,
+    ) -> Result<BotStepStats, BotError> {
+        let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
+        let mut canary_alerts = 0_u64;
+        let mut canary_proposals = 0_u64;
+
+        for failure in canary_failures {
+            health_registry.trip_open_at(&failure.track_id, failure.err_code, now_u64);
+            canary_alerts += 1;
+            stage_route_policy_proposal(
+                store,
+                &failure.track_id,
+                None,
+                true,
+                &failure.reason,
+                now_ms,
+            )?;
+            canary_proposals += 1;
+        }
+
+        let (events_processed, cache_alerts, cache_proposals) =
+            self.audit_cache_drops(events, store, now_ms)?;
+
+        let alerts_raised = canary_alerts + cache_alerts;
+        let proposals_created = canary_proposals + cache_proposals;
+        let summary = format!(
+            "sre_finops probed {probed_track_count} track(s), audited {events_processed} telemetry sample(s), raised {alerts_raised} alert(s), staged {proposals_created} route_policy proposal(s)"
+        );
+        Ok(BotStepStats {
+            events_processed,
+            proposals_created,
+            alerts_raised,
+            summary,
+        })
     }
 
     fn audit_cache_drops(

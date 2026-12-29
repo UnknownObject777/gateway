@@ -1,11 +1,8 @@
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
 use axum::routing::post;
 use axum::Router;
-use bytes::Bytes;
 use gw_core::{
     ActiveTier, GatewayConfig, ModelAliasConfig, ModelPricingCatalog, ProjectClassification,
     RouteTrustLevel, StreamOptionsMode, TrackConfig, TrackHealthRegistry, WorkflowScene,
@@ -18,10 +15,7 @@ use gw_memory::{
     DeterministicHashEmbedder, MemoryBackend, MemoryKind, RecordMemoryInput, SqliteMemoryStore,
 };
 use gw_proxy::{EnterpriseProxyHandle, ProxyRuntime, ProxyState};
-use gw_vault::{
-    CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor,
-    REDACTION_MARKER,
-};
+use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
 use http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -32,7 +26,6 @@ fn make_hs256_jwt(secret: &[u8], sub: &str, role: &str, exp: u64) -> String {
     use base64::Engine as _;
     use sha2::Sha256;
 
-    // Pure HS256 test JWT builder using HMAC-SHA256 (RFC 2104) over standard sha2 + base64
     fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
         use sha2::Digest;
         let mut k_block = [0u8; 64];
@@ -78,8 +71,8 @@ fn make_hs256_jwt(secret: &[u8], sub: &str, role: &str, exp: u64) -> String {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn oidc_route_exemption_casbin_403_quota_429_and_pseudonymized_sluice_memory_isolation() {
-    // Capture upstream requests on a real local Axum mock server
+async fn oidc_route_exemption_casbin_403_quota_429_null_bounds_and_pseudonymized_sluice_isolation()
+{
     let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let cap_clone = Arc::clone(&captured_bodies);
     let mock_upstream = Router::new().route(
@@ -141,19 +134,13 @@ async fn oidc_route_exemption_casbin_403_quota_429_and_pseudonymized_sluice_memo
     });
     cfg.model_aliases.insert(
         "relay-flash".to_string(),
-        ModelAliasConfig {
-            track: "untrusted_relay_track".to_string(),
-            upstream_model: "deepseek/deepseek-v4-flash".to_string(),
-            tier: Some(ActiveTier::FlashGuided),
-            model_family: Some("deepseek".to_string()),
-            context_window: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            input_cost_per_token: None,
-            output_cost_per_token: None,
-            cache_read_input_token_cost: None,
-            output_cost_per_reasoning_token: None,
-        },
+        serde_json::from_value::<ModelAliasConfig>(json!({
+            "track": "untrusted_relay_track",
+            "upstream_model": "deepseek/deepseek-v4-flash",
+            "tier": "flash_guided",
+            "model_family": "deepseek"
+        }))
+        .expect("alias"),
     );
     cfg.enterprise.enabled = true;
     cfg.enterprise.oidc.enabled = true;
@@ -185,16 +172,26 @@ p, developer, public_L1, *, untrusted_relay, direct
             .expect("casbin"),
     );
 
-    // Budget allows 1st request (estimated prompt + actual 40 <= 45), blocks 2nd request!
+    // Token-only rule (max_cost_usd = f64::MAX -> null) + cost-only rule (max_tokens = u64::MAX -> null)
     let quota_ledger = Arc::new(
-        SqliteQuotaLedger::open_in_memory(vec![QuotaRule {
-            role: "developer".to_string(),
-            classification: ProjectClassification::InternalL2,
-            scene: Some(WorkflowScene::Refactor),
-            window_seconds: 3600,
-            max_tokens: 45,
-            max_cost_usd: 10.0,
-        }])
+        SqliteQuotaLedger::open_in_memory(vec![
+            QuotaRule {
+                role: "developer".to_string(),
+                classification: ProjectClassification::InternalL2,
+                scene: Some(WorkflowScene::Refactor),
+                window_seconds: 3600,
+                max_tokens: 45,
+                max_cost_usd: f64::MAX,
+            },
+            QuotaRule {
+                role: "auditor".to_string(),
+                classification: ProjectClassification::PublicL1,
+                scene: None,
+                window_seconds: 86400,
+                max_tokens: u64::MAX,
+                max_cost_usd: 25.0,
+            },
+        ])
         .expect("quota"),
     );
 
@@ -210,10 +207,6 @@ p, developer, public_L1, *, untrusted_relay, direct
         (*redactor).clone(),
     ));
 
-    // Seed BOTH a PublicL1 memory and an InternalL2 memory:
-    // Even though Casbin permits "pseudonymized" routing of internal_L2 request to untrusted_relay,
-    // gw-memory SluiceWatermark MUST still filter by raw track.trust_level (UntrustedRelay),
-    // injecting ONLY PublicL1 and withholding InternalL2!
     let mem_store: Arc<dyn MemoryBackend> = Arc::new(
         SqliteMemoryStore::open_in_memory(
             Arc::clone(&redactor),
@@ -282,8 +275,8 @@ p, developer, public_L1, *, untrusted_relay, direct
     );
     let app = gw_proxy::router(state.clone());
 
-    // 1. OIDC exemptions on loopback: /healthz, /console, /api/governance/status succeed without Bearer
-    for exempt_uri in ["/healthz", "/console", "/api/governance/status"] {
+    // 1. OIDC exemptions on loopback + verify optional quota bounds serialize as JSON null!
+    for exempt_uri in ["/healthz", "/console"] {
         let resp = app
             .clone()
             .oneshot(
@@ -296,6 +289,27 @@ p, developer, public_L1, *, untrusted_relay, direct
             .expect("resp");
         assert_eq!(resp.status(), StatusCode::OK, "exempt {exempt_uri}");
     }
+    let gov_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/governance/status")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("gov status");
+    assert_eq!(gov_resp.status(), StatusCode::OK);
+    let gov_json: Value = serde_json::from_slice(
+        &to_bytes(gov_resp.into_body(), 32 * 1024)
+            .await
+            .expect("bytes"),
+    )
+    .expect("json");
+    assert_eq!(gov_json["quotas"][0]["max_tokens"], 45);
+    assert!(gov_json["quotas"][0]["max_cost_usd"].is_null());
+    assert!(gov_json["quotas"][1]["max_tokens"].is_null());
+    assert_eq!(gov_json["quotas"][1]["max_cost_usd"], 25.0);
 
     // Non-loopback bind_addr requires Bearer JWT on /api/*
     let mut non_loopback_state = state.clone();
@@ -417,10 +431,7 @@ p, developer, public_L1, *, untrusted_relay, direct
     assert!(!sent_str.contains("vault.corp.internal"));
     assert!(sent_str.contains("gw_dom_0001.example"));
     assert!(sent_str.contains("PUBLIC_L1_SAFE_HINT"));
-    assert!(
-        !sent_str.contains("INTERNAL_L2_MUST_STAY_WITHHELD"),
-        "InternalL2 memory must NEVER leak to untrusted_relay even under pseudonymized egress!"
-    );
+    assert!(!sent_str.contains("INTERNAL_L2_MUST_STAY_WITHHELD"));
 
     // 5. Second request from developer exceeds 45-token rolling quota -> 429 Too Many Requests!
     let quota_resp = app
@@ -478,303 +489,5 @@ p, developer, public_L1, *, untrusted_relay, direct
             && s["attributes"]["gw.pseudonym_replacements"] == "1"
     }));
 
-    upstream_handle.abort();
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn sse_and_non_streaming_pseudonym_restoration_before_virtual_tool_lowering_with_2byte_chunks(
-) {
-    let leaked_secret = "dummy-upstream-echo-secret-4242";
-    // Sensitive business literal containing BOTH double-quote `"` and backslash `\`!
-    let tricky_identifier = r#"cfg"win\key"#;
-
-    // Upstream SSE server splits virtual tool arguments + content across tiny 2-byte TCP chunks!
-    let secret_for_srv = leaked_secret.to_string();
-    let sse_upstream = Router::new().route(
-        "/v1/chat/completions",
-        post(move |axum::Json(req_body): axum::Json<Value>| {
-            let sec = secret_for_srv.clone();
-            async move {
-                let is_stream = req_body["stream"].as_bool().unwrap_or(false);
-                // Verify static system prefix & virtual tool schemas were NOT corrupted by pseudonymizer
-                let req_str = req_body.to_string();
-                assert!(!req_str.contains(r#"cfg\"win\\key"#));
-                assert!(req_str.contains("gw_ident_0001"));
-
-                if !is_stream {
-                    let non_stream_json = json!({
-                        "id": "chatcmpl-ns-pseudo",
-                        "object": "chat.completion",
-                        "model": "flash-default",
-                        "choices": [{
-                            "index": 0,
-                            "message": {
-                                "role": "assistant",
-                                "content": format!("Found gw_ident_0001 (echo={sec})"),
-                                "tool_calls": [{
-                                    "id": "call_ns_1",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "safe_code_search",
-                                        "arguments": "{\"pattern\":\"gw_ident_0001\",\"path\":\"src\"}"
-                                    }
-                                }]
-                            },
-                            "finish_reason": "tool_calls"
-                        }],
-                        "usage": { "prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35 }
-                    });
-                    return axum::response::IntoResponse::into_response(axum::Json(
-                        non_stream_json,
-                    ));
-                }
-
-                let f1 = json!({
-                    "id": "chatcmpl-sse-pseudo",
-                    "object": "chat.completion.chunk",
-                    "model": "flash-default",
-                    "choices": [{
-                        "index": 0,
-                        "delta": {
-                            "role": "assistant",
-                            "reasoning_content": format!("checking gw_ident_0001 {sec}"),
-                            "content": "Searching gw_ident_0001",
-                            "tool_calls": [{
-                                "index": 0,
-                                "id": "call_sse_1",
-                                "type": "function",
-                                "function": {
-                                    "name": "safe_code_search",
-                                    "arguments": "{\"pattern\":\"gw_id"
-                                }
-                            }]
-                        },
-                        "finish_reason": Value::Null
-                    }]
-                });
-                let f2 = json!({
-                    "id": "chatcmpl-sse-pseudo",
-                    "object": "chat.completion.chunk",
-                    "model": "flash-default",
-                    "choices": [{
-                        "index": 0,
-                        "delta": {
-                            "tool_calls": [{
-                                "index": 0,
-                                "function": {
-                                    "arguments": "ent_0001\",\"path\":\"src\"}"
-                                }
-                            }]
-                        },
-                        "finish_reason": "tool_calls"
-                    }]
-                });
-                let full_sse = format!("data: {f1}\n\ndata: {f2}\n\ndata: [DONE]\n\n");
-                let two_byte_chunks: Vec<Result<Bytes, Infallible>> = full_sse
-                    .as_bytes()
-                    .chunks(2)
-                    .map(|c| Ok(Bytes::copy_from_slice(c)))
-                    .collect();
-
-                axum::response::Response::builder()
-                    .status(200)
-                    .header("content-type", "text/event-stream")
-                    .body(Body::from_stream(tokio_stream::iter(two_byte_chunks)))
-                    .expect("sse response")
-            }
-        }),
-    );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let upstream_addr = listener.local_addr().expect("addr");
-    let upstream_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, sse_upstream).await;
-    });
-
-    let redactor = Arc::new(SecretRedactor::new());
-    redactor.register_secret(leaked_secret).expect("register");
-    let provider = Arc::new(InMemorySecretProvider::new());
-    let broker = Arc::new(CredentialBroker::new(
-        provider,
-        Arc::clone(&redactor),
-        CredentialBrokerOptions::default(),
-    ));
-    broker
-        .set_secret("nim_key", "dummy-nim-key-secret-7777")
-        .expect("nim key");
-
-    let mut cfg = GatewayConfig::default();
-    cfg.tracks.push(TrackConfig {
-        id: "nim".to_string(),
-        provider: "nvidia_nim".to_string(),
-        base_url: format!("http://{upstream_addr}/v1"),
-        api_key_ref: "vault://nim_key".to_string(),
-        trust_level: RouteTrustLevel::Verified3rd,
-        tier: ActiveTier::FlashGuided,
-        stream_options_mode: StreamOptionsMode::Never,
-        priority: 1,
-        baseline_track: None,
-    });
-    cfg.model_aliases.insert(
-        "flash-default".to_string(),
-        ModelAliasConfig {
-            track: "nim".to_string(),
-            upstream_model: "thinkingmachines/inkling-2-mini".to_string(),
-            tier: Some(ActiveTier::FlashGuided),
-            model_family: Some("inkling".to_string()),
-            context_window: None,
-            max_input_tokens: None,
-            max_output_tokens: None,
-            input_cost_per_token: None,
-            output_cost_per_token: None,
-            cache_read_input_token_cost: None,
-            output_cost_per_reasoning_token: None,
-        },
-    );
-    cfg.enterprise.enabled = true;
-    cfg.enterprise.pseudonymization.enabled = true;
-
-    let pseudonymizer = Arc::new(
-        ReversiblePseudonymizer::new([tricky_identifier], Vec::<String>::new()).expect("p"),
-    );
-    let registry = Arc::new(TrackHealthRegistry::from_tracks(&cfg.tracks));
-    let catalog = Arc::new(ModelPricingCatalog::from_embedded().expect("catalog"));
-    let app = gw_proxy::router(ProxyState::from_runtime(
-        ProxyRuntime::new(
-            Arc::new(cfg),
-            broker,
-            Arc::clone(&redactor),
-            registry,
-            catalog,
-            None,
-            reqwest::Client::new(),
-        )
-        .with_enterprise(EnterpriseProxyHandle::default().with_pseudonymizer(pseudonymizer)),
-    ));
-
-    let bash_tools = json!([{
-        "type": "function",
-        "function": { "name": "bash", "parameters": { "type": "object" } }
-    }]);
-
-    // A. Non-streaming round-trip
-    let ns_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": "flash-default",
-                        "messages": [{"role": "user", "content": format!("Find {tricky_identifier} in src")}],
-                        "tools": bash_tools,
-                        "stream": false
-                    })
-                    .to_string(),
-                ))
-                .expect("req"),
-        )
-        .await
-        .expect("resp");
-    assert_eq!(ns_resp.status(), StatusCode::OK);
-    let ns_raw = String::from_utf8(
-        to_bytes(ns_resp.into_body(), 64 * 1024)
-            .await
-            .expect("bytes")
-            .to_vec(),
-    )
-    .expect("utf8");
-    assert!(!ns_raw.contains(leaked_secret));
-    assert!(ns_raw.contains(REDACTION_MARKER));
-    let ns_json: Value = serde_json::from_str(&ns_raw).expect("ns json");
-    assert!(ns_json["choices"][0]["message"]["content"]
-        .as_str()
-        .expect("content")
-        .contains(tricky_identifier));
-    let ns_tc = &ns_json["choices"][0]["message"]["tool_calls"][0]["function"];
-    assert_eq!(ns_tc["name"], "bash");
-    let ns_cmd_json: Value = serde_json::from_str(ns_tc["arguments"].as_str().expect("args"))
-        .expect("valid lowered json");
-    assert_eq!(
-        ns_cmd_json["command"],
-        format!("rg -n --fixed-strings --max-count 50 -- '{tricky_identifier}' 'src'")
-    );
-
-    // B. Streaming SSE round-trip across 2-byte TCP splits!
-    let sse_resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": "flash-default",
-                        "messages": [{"role": "user", "content": format!("Find {tricky_identifier} in src")}],
-                        "tools": bash_tools,
-                        "stream": true
-                    })
-                    .to_string(),
-                ))
-                .expect("req"),
-        )
-        .await
-        .expect("resp");
-    assert_eq!(sse_resp.status(), StatusCode::OK);
-    let sse_raw = String::from_utf8(
-        to_bytes(sse_resp.into_body(), 128 * 1024)
-            .await
-            .expect("bytes")
-            .to_vec(),
-    )
-    .expect("utf8");
-    assert!(!sse_raw.contains(leaked_secret));
-    assert!(!sse_raw.contains("gw_ident_0001"));
-    assert!(sse_raw.contains(REDACTION_MARKER));
-
-    let mut combined_content = String::new();
-    let mut combined_reasoning = String::new();
-    let mut lowered_cmd: Option<String> = None;
-    for block in sse_raw.split("\n\n") {
-        let Some(data) = block.trim().strip_prefix("data: ") else {
-            continue;
-        };
-        if data == "[DONE]" {
-            continue;
-        }
-        let frame: Value = serde_json::from_str(data).expect("frame json");
-        let delta = &frame["choices"][0]["delta"];
-        if let Some(c) = delta["content"].as_str() {
-            combined_content.push_str(c);
-        }
-        if let Some(r) = delta["reasoning_content"].as_str() {
-            combined_reasoning.push_str(r);
-        }
-        if let Some(tcs) = delta["tool_calls"].as_array() {
-            for tc in tcs {
-                if tc["function"]["name"] == "bash" {
-                    let parsed_args: Value =
-                        serde_json::from_str(tc["function"]["arguments"].as_str().expect("args"))
-                            .expect("lowered args json");
-                    lowered_cmd = parsed_args["command"].as_str().map(str::to_string);
-                }
-            }
-        }
-    }
-    assert_eq!(combined_content, format!("Searching {tricky_identifier}"));
-    assert_eq!(
-        combined_reasoning,
-        format!("checking {tricky_identifier} {REDACTION_MARKER}")
-    );
-    assert_eq!(
-        lowered_cmd.as_deref(),
-        Some(
-            format!("rg -n --fixed-strings --max-count 50 -- '{tricky_identifier}' 'src'").as_str()
-        )
-    );
-    let _: BTreeMap<String, String> = BTreeMap::new();
     upstream_handle.abort();
 }

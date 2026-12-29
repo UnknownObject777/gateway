@@ -49,14 +49,19 @@ pub(crate) struct SseProxyContext {
     pub fg_guard: Option<ForegroundLoadGuard>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Per-stream counters and bounded assistant preview accumulated across SSE chunks.
+#[derive(Debug, Default)]
+pub(super) struct StreamAccumulators {
+    pub(super) completion_chars: usize,
+    pub(super) redactions_count: u64,
+    pub(super) assistant_preview: String,
+}
+
 pub(super) async fn finalize_stream_telemetry(
     ctx: &mut SseProxyContext,
     saw_usage: bool,
     usage: UsageIr,
-    completion_chars: usize,
-    assistant_preview: &str,
-    redactions_count: u64,
+    acc: &StreamAccumulators,
     status_code: u16,
     error_code: Option<String>,
 ) {
@@ -65,7 +70,7 @@ pub(super) async fn finalize_stream_telemetry(
     } else {
         UsageIr {
             prompt_tokens: estimate_tokens_from_chars(ctx.prompt_chars),
-            completion_tokens: estimate_tokens_from_chars(completion_chars),
+            completion_tokens: estimate_tokens_from_chars(acc.completion_chars),
             cached_tokens: 0,
             reasoning_tokens: 0,
             estimated: true,
@@ -113,7 +118,7 @@ pub(super) async fn finalize_stream_telemetry(
             ctx.spot_recovery_hint.as_ref(),
             ctx.workflow_scene,
             ctx.project_classification,
-            assistant_preview,
+            &acc.assistant_preview,
         );
         emit_tutor_session_completed(
             ctx.sleep_worker.as_ref(),
@@ -121,7 +126,7 @@ pub(super) async fn finalize_stream_telemetry(
             ctx.workflow_scene,
             ctx.project_classification,
             &ctx.user_topic,
-            assistant_preview,
+            &acc.assistant_preview,
         );
     }
 
@@ -153,7 +158,7 @@ pub(super) async fn finalize_stream_telemetry(
             usage_estimated: final_usage.estimated,
             estimated_cost_usd: cost.estimated_cost_usd,
             estimated_savings_usd: cost.estimated_savings_usd,
-            redactions_count,
+            redactions_count: acc.redactions_count,
             latency_ms,
             error_code,
         });

@@ -5,6 +5,7 @@ use gw_vault::StreamingRedactor;
 use serde_json::{json, Map, Value};
 
 use super::normalizer::SseProxyContext;
+use super::telemetry::StreamAccumulators;
 use super::think::ThinkState;
 use super::tool_calls::ToolCallTracker;
 
@@ -40,12 +41,9 @@ impl ChoiceStreamState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn normalize_choice_delta(
     ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    assistant_preview: &mut String,
+    acc: &mut StreamAccumulators,
     choice_index: usize,
     state: &mut ChoiceStreamState,
     delta: &mut Map<String, Value>,
@@ -90,13 +88,16 @@ pub(super) fn normalize_choice_delta(
     if !incoming_reasoning.is_empty() {
         let before_count = state.reasoning_scrubber.redactions_count();
         let scrubbed_r = state.reasoning_scrubber.push_str(&incoming_reasoning);
-        *redactions_count = redactions_count
+        acc.redactions_count = acc
+            .redactions_count
             .saturating_add(state.reasoning_scrubber.redactions_count() - before_count);
         let restored_r = state.reasoning_restorer.push_str(&scrubbed_r);
         if restored_r.is_empty() {
             delta.remove("reasoning_content");
         } else {
-            *completion_chars = completion_chars.saturating_add(restored_r.chars().count());
+            acc.completion_chars = acc
+                .completion_chars
+                .saturating_add(restored_r.chars().count());
             run_outbound_hooks(
                 ctx,
                 StreamChunkIr::ReasoningDelta {
@@ -119,14 +120,17 @@ pub(super) fn normalize_choice_delta(
         } else {
             let before_count = state.content_scrubber.redactions_count();
             let scrubbed_c = state.content_scrubber.push_str(&incoming_content);
-            *redactions_count = redactions_count
+            acc.redactions_count = acc
+                .redactions_count
                 .saturating_add(state.content_scrubber.redactions_count() - before_count);
             let restored_c = state.content_restorer.push_str(&scrubbed_c);
             if restored_c.is_empty() {
                 delta.remove("content");
             } else {
-                append_bounded_preview(assistant_preview, &restored_c);
-                *completion_chars = completion_chars.saturating_add(restored_c.chars().count());
+                append_bounded_preview(&mut acc.assistant_preview, &restored_c);
+                acc.completion_chars = acc
+                    .completion_chars
+                    .saturating_add(restored_c.chars().count());
                 run_outbound_hooks(
                     ctx,
                     StreamChunkIr::TextDelta {
@@ -141,14 +145,10 @@ pub(super) fn normalize_choice_delta(
 
     // Step 1 -> 2 -> 3 -> 4 on tool_calls
     if let Some(Value::Array(tool_calls)) = delta.get_mut("tool_calls") {
-        let pre_rotation = state.tool_calls.normalize_delta_tool_calls(
-            ctx,
-            completion_chars,
-            redactions_count,
-            assistant_preview,
-            choice_index,
-            tool_calls,
-        )?;
+        let pre_rotation =
+            state
+                .tool_calls
+                .normalize_delta_tool_calls(ctx, acc, choice_index, tool_calls)?;
         if tool_calls.is_empty() {
             delta.remove("tool_calls");
         }
@@ -161,9 +161,7 @@ pub(super) fn flush_choice_buffers(
     ctx: &SseProxyContext,
     choice_index: usize,
     state: &mut ChoiceStreamState,
-    redactions_count: &mut u64,
-    completion_chars: &mut usize,
-    assistant_preview: &mut String,
+    acc: &mut StreamAccumulators,
     allow_virtual_flush: bool,
 ) -> Result<Option<Map<String, Value>>, ToolLoweringError> {
     let mut delta = Map::new();
@@ -173,8 +171,9 @@ pub(super) fn flush_choice_buffers(
     if !think_r.is_empty() {
         let before = state.reasoning_scrubber.redactions_count();
         let scrubbed = state.reasoning_scrubber.push_str(&think_r);
-        *redactions_count =
-            redactions_count.saturating_add(state.reasoning_scrubber.redactions_count() - before);
+        acc.redactions_count = acc
+            .redactions_count
+            .saturating_add(state.reasoning_scrubber.redactions_count() - before);
         flushed_r.push_str(&state.reasoning_restorer.push_str(&scrubbed));
     }
     let reasoning_scrubber = std::mem::replace(
@@ -183,7 +182,9 @@ pub(super) fn flush_choice_buffers(
     );
     let before_r = reasoning_scrubber.redactions_count();
     let (scrub_tail_r, total_r) = reasoning_scrubber.finish();
-    *redactions_count = redactions_count.saturating_add(total_r.saturating_sub(before_r));
+    acc.redactions_count = acc
+        .redactions_count
+        .saturating_add(total_r.saturating_sub(before_r));
     if !scrub_tail_r.is_empty() {
         flushed_r.push_str(&state.reasoning_restorer.push_str(&scrub_tail_r));
     }
@@ -193,7 +194,9 @@ pub(super) fn flush_choice_buffers(
     );
     flushed_r.push_str(&reasoning_restorer.finish_text());
     if !flushed_r.is_empty() {
-        *completion_chars = completion_chars.saturating_add(flushed_r.chars().count());
+        acc.completion_chars = acc
+            .completion_chars
+            .saturating_add(flushed_r.chars().count());
         delta.insert("reasoning_content".to_string(), Value::String(flushed_r));
     }
 
@@ -201,8 +204,9 @@ pub(super) fn flush_choice_buffers(
     if !think_c.is_empty() {
         let before = state.content_scrubber.redactions_count();
         let scrubbed = state.content_scrubber.push_str(&think_c);
-        *redactions_count =
-            redactions_count.saturating_add(state.content_scrubber.redactions_count() - before);
+        acc.redactions_count = acc
+            .redactions_count
+            .saturating_add(state.content_scrubber.redactions_count() - before);
         flushed_c.push_str(&state.content_restorer.push_str(&scrubbed));
     }
     let content_scrubber = std::mem::replace(
@@ -211,7 +215,9 @@ pub(super) fn flush_choice_buffers(
     );
     let before_c = content_scrubber.redactions_count();
     let (scrub_tail_c, total_c) = content_scrubber.finish();
-    *redactions_count = redactions_count.saturating_add(total_c.saturating_sub(before_c));
+    acc.redactions_count = acc
+        .redactions_count
+        .saturating_add(total_c.saturating_sub(before_c));
     if !scrub_tail_c.is_empty() {
         flushed_c.push_str(&state.content_restorer.push_str(&scrub_tail_c));
     }
@@ -221,19 +227,17 @@ pub(super) fn flush_choice_buffers(
     );
     flushed_c.push_str(&content_restorer.finish_text());
     if !flushed_c.is_empty() {
-        append_bounded_preview(assistant_preview, &flushed_c);
-        *completion_chars = completion_chars.saturating_add(flushed_c.chars().count());
+        append_bounded_preview(&mut acc.assistant_preview, &flushed_c);
+        acc.completion_chars = acc
+            .completion_chars
+            .saturating_add(flushed_c.chars().count());
         delta.insert("content".to_string(), Value::String(flushed_c));
     }
 
-    let flushed_tools = state.tool_calls.flush_tails(
-        choice_index,
-        ctx,
-        redactions_count,
-        completion_chars,
-        assistant_preview,
-        allow_virtual_flush,
-    )?;
+    let flushed_tools =
+        state
+            .tool_calls
+            .flush_tails(choice_index, ctx, acc, allow_virtual_flush)?;
     if !flushed_tools.is_empty() {
         delta.insert("tool_calls".to_string(), Value::Array(flushed_tools));
     }
@@ -330,19 +334,19 @@ pub(super) fn extract_frame_template(frame: &Value) -> Option<Map<String, Value>
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_choice_finish_reason(
     ctx: &SseProxyContext,
     last_template: Option<&Map<String, Value>>,
     choice_index: usize,
     state: &mut ChoiceStreamState,
     choice_obj: &mut Map<String, Value>,
-    raw_fr: &str,
-    redactions_count: &mut u64,
-    completion_chars: &mut usize,
-    assistant_preview: &mut String,
+    acc: &mut StreamAccumulators,
     pre_finish_chunks: &mut Vec<Value>,
 ) -> Option<(&'static str, String)> {
+    let raw_fr = choice_obj
+        .get("finish_reason")
+        .and_then(Value::as_str)?
+        .to_string();
     if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
         if !delta_obj.is_empty() {
             let extracted = std::mem::take(delta_obj);
@@ -355,7 +359,7 @@ pub(super) fn apply_choice_finish_reason(
         }
     }
 
-    match crate::nim::normalize_finish_reason(raw_fr) {
+    match crate::nim::normalize_finish_reason(&raw_fr) {
         crate::nim::FinishReasonOutcome::Abort => Some((
             "upstream_stream_abort",
             format!("upstream stream aborted with finish_reason={raw_fr}"),
@@ -364,15 +368,7 @@ pub(super) fn apply_choice_finish_reason(
             if state.tool_calls.saw_tool_calls() && norm_fr == "stop" {
                 norm_fr = "tool_calls";
             }
-            match flush_choice_buffers(
-                ctx,
-                choice_index,
-                state,
-                redactions_count,
-                completion_chars,
-                assistant_preview,
-                true,
-            ) {
+            match flush_choice_buffers(ctx, choice_index, state, acc, true) {
                 Ok(Some(flush_delta)) => {
                     pre_finish_chunks.push(build_flush_chunk(
                         last_template,

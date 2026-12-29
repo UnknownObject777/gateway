@@ -235,12 +235,29 @@ async fn handle_get_governance_status(state: &ProxyState) -> Result<Response, Ap
         (0, 0)
     };
 
-    let quotas = if casbin_enabled {
+    let quotas: Vec<serde_json::Value> = if casbin_enabled {
         if let Some(ref ledger) = state.enterprise.quota_ledger {
             ledger
                 .snapshot(unix_epoch_ms_i64())
                 .await
                 .map_err(|err| ApiError::internal(err.to_string()))?
+                .into_iter()
+                .map(|q| {
+                    let max_tokens = (q.max_tokens != u64::MAX).then_some(q.max_tokens);
+                    #[allow(clippy::float_cmp)]
+                    let max_cost_usd = (q.max_cost_usd != f64::MAX).then_some(q.max_cost_usd);
+                    json!({
+                        "role": q.role,
+                        "classification": q.classification,
+                        "scene": q.scene,
+                        "window_seconds": q.window_seconds,
+                        "max_tokens": max_tokens,
+                        "used_tokens": q.used_tokens,
+                        "max_cost_usd": max_cost_usd,
+                        "used_cost_usd": q.used_cost_usd,
+                    })
+                })
+                .collect()
         } else {
             Vec::new()
         }

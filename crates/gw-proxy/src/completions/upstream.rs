@@ -210,7 +210,7 @@ fn build_sse_response(
             outbound_hooks: ctx.state.outbound_hooks.clone(),
             started_at: ctx.started_at,
             pseudonym_session: ctx.pseudonym_session.clone(),
-            bot_events: ctx.state.bots.as_ref().map(|b| Arc::clone(&b.event_bus)),
+            bot_events: ctx.state.active_bot_events().cloned(),
             sleep_worker: ctx.state.sleep_worker.clone(),
             quota_commit: ctx.quota_commit.clone(),
             otel_meta: ctx.otel_meta.clone(),

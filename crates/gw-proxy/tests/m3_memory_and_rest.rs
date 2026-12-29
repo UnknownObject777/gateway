@@ -13,7 +13,10 @@ use gw_core::{
     ActiveTier, GatewayConfig, ModelPricingCatalog, ProjectClassification, RouteTrustLevel,
     StreamOptionsMode, TrackConfig, TrackHealthRegistry,
 };
-use gw_memory::{DeterministicHashEmbedder, MemoryBackend, SleepCycleWorker, SqliteMemoryStore};
+use gw_memory::{
+    DeterministicHashEmbedder, MemoryBackend, MemoryKind, RecordMemoryInput, SleepCycleWorker,
+    SqliteMemoryStore,
+};
 use gw_proxy::{BenchRunnerHook, BotsProxyHandle, ProxyRuntime, ProxyState};
 use gw_vault::{
     CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor,
@@ -275,7 +278,27 @@ async fn m3_loopback_rest_endpoints_memory_matrix_and_route_override_demotion() 
         serde_json::from_slice(&to_bytes(list_bb.into_body(), 32 * 1024).await.unwrap()).unwrap();
     assert_eq!(list_bb_json["entries"].as_array().unwrap().len(), 1);
 
-    // 3. First completion hits track_a (FlashGuided -> injects Pitfall + peer Blackboard, excludes own wt_self!)
+    // Seed a foreign project_id memory matching "sqlite" to prove project_id = "default" isolation
+    mem_store
+        .record_memory(RecordMemoryInput {
+            id: Some("mem_foreign_proj".to_string()),
+            project_id: "other_project".to_string(),
+            classification: ProjectClassification::PublicL1,
+            kind: MemoryKind::Pitfall,
+            scene: None,
+            title: "OTHER_PROJECT_MUST_NOT_CROSS_INJECT".to_string(),
+            trigger_condition: "sqlite".to_string(),
+            error_pattern: String::new(),
+            recommended_fix: "foreign project fix".to_string(),
+            negative_snippet: None,
+            positive_snippet: None,
+            anchor_paths: Vec::new(),
+            now_ms: 1_700_000_000_000,
+        })
+        .await
+        .expect("seed foreign project memory");
+
+    // 3. First completion hits track_a (FlashGuided -> injects default-project Pitfall + peer Blackboard, excludes foreign project!)
     let c1 = app
         .clone()
         .oneshot(
@@ -400,6 +423,7 @@ async fn m3_loopback_rest_endpoints_memory_matrix_and_route_override_demotion() 
         assert_eq!(recorded[0].0, "track_a");
         let body_a = recorded[0].1.to_string();
         assert!(body_a.contains("PITFALL_SQLITE_BUSY"));
+        assert!(!body_a.contains("OTHER_PROJECT_MUST_NOT_CROSS_INJECT"));
         assert!(body_a.contains("BB_CONTRACT_CHANGED"));
 
         assert_eq!(recorded[1].0, "track_b");

@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::choice_delta::{append_bounded_preview, run_outbound_hooks};
 use super::normalizer::SseProxyContext;
+use super::telemetry::StreamAccumulators;
 use crate::completions::emit_tool_lowering_failed;
 
 pub(super) struct ToolSlotState {
@@ -84,18 +85,10 @@ pub(super) fn report_lowering_failure(
 
 pub(super) fn build_completed_virtual_delta(
     ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    assistant_preview: &mut String,
+    acc: &mut StreamAccumulators,
     slot: CompletedVirtualSlot,
 ) -> Map<String, Value> {
-    let val = build_completed_virtual_value(
-        ctx,
-        completion_chars,
-        redactions_count,
-        assistant_preview,
-        slot,
-    );
+    let val = build_completed_virtual_value(ctx, acc, slot);
     let mut delta = Map::new();
     delta.insert("tool_calls".to_string(), Value::Array(vec![val]));
     delta
@@ -103,17 +96,16 @@ pub(super) fn build_completed_virtual_delta(
 
 pub(super) fn build_completed_virtual_value(
     ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    assistant_preview: &mut String,
+    acc: &mut StreamAccumulators,
     slot: CompletedVirtualSlot,
 ) -> Value {
     let (scrubbed_args, count) = ctx.redactor.redact_and_count(&slot.lowered.arguments_json);
-    *redactions_count = redactions_count.saturating_add(count);
-    append_bounded_preview(assistant_preview, &scrubbed_args);
+    acc.redactions_count = acc.redactions_count.saturating_add(count);
+    append_bounded_preview(&mut acc.assistant_preview, &scrubbed_args);
 
     let target_name = slot.lowered.target_tool_name.to_string();
-    *completion_chars = completion_chars
+    acc.completion_chars = acc
+        .completion_chars
         .saturating_add(target_name.chars().count())
         .saturating_add(scrubbed_args.chars().count());
 

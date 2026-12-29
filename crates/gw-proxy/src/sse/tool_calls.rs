@@ -8,10 +8,19 @@ use serde_json::{json, Map, Value};
 
 use super::choice_delta::run_outbound_hooks;
 use super::normalizer::SseProxyContext;
+use super::telemetry::StreamAccumulators;
 use super::tool_slot::{
     apply_passthrough_function_fields, build_completed_virtual_delta,
     build_completed_virtual_value, report_lowering_failure, ToolSlotState,
 };
+
+struct SlotRotationCheck<'a> {
+    choice_index: usize,
+    resolved_index: usize,
+    incoming_id: Option<&'a str>,
+    raw_name: Option<&'a str>,
+    incoming_virtual_kind: Option<VirtualToolKind>,
+}
 
 pub(super) struct ToolCallTracker {
     tool_slots: BTreeMap<usize, ToolSlotState>,
@@ -47,9 +56,7 @@ impl ToolCallTracker {
     pub(super) fn normalize_delta_tool_calls(
         &mut self,
         ctx: &SseProxyContext,
-        completion_chars: &mut usize,
-        redactions_count: &mut u64,
-        assistant_preview: &mut String,
+        acc: &mut StreamAccumulators,
         choice_index: usize,
         tool_calls: &mut Vec<Value>,
     ) -> Result<Vec<Map<String, Value>>, ToolLoweringError> {
@@ -65,9 +72,7 @@ impl ToolCallTracker {
 
             let keep = self.normalize_single_tool_call(
                 ctx,
-                completion_chars,
-                redactions_count,
-                assistant_preview,
+                acc,
                 choice_index,
                 tc_obj,
                 &mut pre_rotation_deltas,
@@ -111,13 +116,11 @@ impl ToolCallTracker {
         resolved_index
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     fn normalize_single_tool_call(
         &mut self,
         ctx: &SseProxyContext,
-        completion_chars: &mut usize,
-        redactions_count: &mut u64,
-        assistant_preview: &mut String,
+        acc: &mut StreamAccumulators,
         choice_index: usize,
         tc_obj: &mut Map<String, Value>,
         pre_rotation_deltas: &mut Vec<Map<String, Value>>,
@@ -156,14 +159,14 @@ impl ToolCallTracker {
 
         self.flush_rotating_slot_if_needed(
             ctx,
-            choice_index,
-            resolved_index,
-            incoming_id.as_deref(),
-            raw_name.as_deref(),
-            incoming_virtual_kind,
-            completion_chars,
-            redactions_count,
-            assistant_preview,
+            &SlotRotationCheck {
+                choice_index,
+                resolved_index,
+                incoming_id: incoming_id.as_deref(),
+                raw_name: raw_name.as_deref(),
+                incoming_virtual_kind,
+            },
+            acc,
             pre_rotation_deltas,
         )?;
 
@@ -182,7 +185,7 @@ impl ToolCallTracker {
 
         let restored_args = raw_args_fragment
             .as_deref()
-            .map(|raw| slot.push_and_restore_args(raw, redactions_count));
+            .map(|raw| slot.push_and_restore_args(raw, &mut acc.redactions_count));
         let active_virtual_kind = slot.virtual_kind;
 
         if let Some(vkind) = active_virtual_kind {
@@ -208,23 +211,11 @@ impl ToolCallTracker {
             match action {
                 AccumulateAction::Buffered => return Ok(false),
                 AccumulateAction::FlushedVirtual(completed) => {
-                    pre_rotation_deltas.push(build_completed_virtual_delta(
-                        ctx,
-                        completion_chars,
-                        redactions_count,
-                        assistant_preview,
-                        completed,
-                    ));
+                    pre_rotation_deltas.push(build_completed_virtual_delta(ctx, acc, completed));
                     return Ok(false);
                 }
                 AccumulateAction::FlushedThenPassthrough(completed) => {
-                    pre_rotation_deltas.push(build_completed_virtual_delta(
-                        ctx,
-                        completion_chars,
-                        redactions_count,
-                        assistant_preview,
-                        completed,
-                    ));
+                    pre_rotation_deltas.push(build_completed_virtual_delta(ctx, acc, completed));
                 }
                 AccumulateAction::Passthrough => {}
             }
@@ -238,7 +229,12 @@ impl ToolCallTracker {
             .get_mut("function")
             .and_then(Value::as_object_mut)
             .map_or((None, None), |func_obj| {
-                apply_passthrough_function_fields(func_obj, slot, restored_args, completion_chars)
+                apply_passthrough_function_fields(
+                    func_obj,
+                    slot,
+                    restored_args,
+                    &mut acc.completion_chars,
+                )
             });
 
         run_outbound_hooks(
@@ -256,33 +252,26 @@ impl ToolCallTracker {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn flush_rotating_slot_if_needed(
         &mut self,
         ctx: &SseProxyContext,
-        choice_index: usize,
-        resolved_index: usize,
-        incoming_id: Option<&str>,
-        raw_name: Option<&str>,
-        incoming_virtual_kind: Option<VirtualToolKind>,
-        completion_chars: &mut usize,
-        redactions_count: &mut u64,
-        assistant_preview: &mut String,
+        rot: &SlotRotationCheck<'_>,
+        acc: &mut StreamAccumulators,
         pre_rotation_deltas: &mut Vec<Map<String, Value>>,
     ) -> Result<(), ToolLoweringError> {
-        let Some(slot) = self.tool_slots.get_mut(&resolved_index) else {
+        let Some(slot) = self.tool_slots.get_mut(&rot.resolved_index) else {
             return Ok(());
         };
         let id_rotated = matches!(
-            (slot.id.as_deref(), incoming_id),
+            (slot.id.as_deref(), rot.incoming_id),
             (Some(prev), Some(new)) if prev != new
         );
         let virtual_kind_rotated = slot.virtual_kind.is_some()
-            && raw_name.is_some()
-            && incoming_virtual_kind != slot.virtual_kind;
+            && rot.raw_name.is_some()
+            && rot.incoming_virtual_kind != slot.virtual_kind;
         let native_to_virtual = slot.virtual_kind.is_none()
             && slot.first_name.is_some()
-            && incoming_virtual_kind.is_some();
+            && rot.incoming_virtual_kind.is_some();
 
         if !(id_rotated || virtual_kind_rotated || native_to_virtual) {
             return Ok(());
@@ -292,15 +281,18 @@ impl ToolCallTracker {
         let prev_virtual = slot.virtual_kind.take();
         slot.first_name = None;
         slot.saw_distinct_name = false;
-        let tail_args =
-            slot.finish_and_reset_buffers(&ctx.redactor, &ctx.pseudonym_session, redactions_count);
+        let tail_args = slot.finish_and_reset_buffers(
+            &ctx.redactor,
+            &ctx.pseudonym_session,
+            &mut acc.redactions_count,
+        );
 
         if let Some(vkind) = prev_virtual {
             if !tail_args.is_empty() {
                 self.virtual_acc
                     .push_delta(
-                        choice_index,
-                        resolved_index,
+                        rot.choice_index,
+                        rot.resolved_index,
                         None,
                         None,
                         None,
@@ -312,26 +304,22 @@ impl ToolCallTracker {
             }
             if let Some(completed) = self
                 .virtual_acc
-                .finish_slot(choice_index, resolved_index)
+                .finish_slot(rot.choice_index, rot.resolved_index)
                 .inspect_err(|err| {
                     report_lowering_failure(ctx, vkind.as_tool_name(), &tail_args, err);
                 })?
             {
-                pre_rotation_deltas.push(build_completed_virtual_delta(
-                    ctx,
-                    completion_chars,
-                    redactions_count,
-                    assistant_preview,
-                    completed,
-                ));
+                pre_rotation_deltas.push(build_completed_virtual_delta(ctx, acc, completed));
             }
         } else if !tail_args.is_empty() {
-            *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
+            acc.completion_chars = acc
+                .completion_chars
+                .saturating_add(tail_args.chars().count());
             let mut flush_delta = Map::new();
             flush_delta.insert(
                 "tool_calls".to_string(),
                 json!([{
-                    "index": resolved_index,
+                    "index": rot.resolved_index,
                     "id": prev_id,
                     "function": { "arguments": tail_args }
                 }]),
@@ -345,9 +333,7 @@ impl ToolCallTracker {
         &mut self,
         choice_index: usize,
         ctx: &SseProxyContext,
-        redactions_count: &mut u64,
-        completion_chars: &mut usize,
-        assistant_preview: &mut String,
+        acc: &mut StreamAccumulators,
         allow_virtual_flush: bool,
     ) -> Result<Vec<Value>, ToolLoweringError> {
         let mut native_tails: Vec<(usize, String)> = Vec::new();
@@ -357,7 +343,7 @@ impl ToolCallTracker {
             let tail_args = slot.finish_and_reset_buffers(
                 &ctx.redactor,
                 &ctx.pseudonym_session,
-                redactions_count,
+                &mut acc.redactions_count,
             );
             if let Some(vkind) = slot.virtual_kind.take() {
                 last_virtual_name = vkind.as_tool_name();
@@ -383,18 +369,14 @@ impl ToolCallTracker {
                 report_lowering_failure(ctx, last_virtual_name, "", err);
             })?;
             for completed in completed_virtual {
-                flushed_tools.push(build_completed_virtual_value(
-                    ctx,
-                    completion_chars,
-                    redactions_count,
-                    assistant_preview,
-                    completed,
-                ));
+                flushed_tools.push(build_completed_virtual_value(ctx, acc, completed));
             }
         }
 
         for (tool_idx, tail_args) in native_tails {
-            *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
+            acc.completion_chars = acc
+                .completion_chars
+                .saturating_add(tail_args.chars().count());
             flushed_tools.push(json!({
                 "index": tool_idx,
                 "function": { "arguments": tail_args }

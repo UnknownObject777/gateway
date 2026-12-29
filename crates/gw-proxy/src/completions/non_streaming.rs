@@ -51,30 +51,21 @@ pub(super) async fn handle_non_streaming_success(
                 &ctx.pseudonym_session,
                 &ctx.state.redactor,
             );
-            let lowered_any = lower_non_streaming_virtual_tool_calls(
-                ctx.state,
-                &mut norm_val,
-                ctx.target_shell,
-                &ctx.state.bind_addr,
-                &ctx.exposed_virtual_tools,
-                ctx.effective_run_id.as_deref(),
-                ctx.effective_scene,
-                ctx.effective_classification,
-            )
-            .map_err(|err| {
-                ctx.state
-                    .health_registry
-                    .record_failure(&ctx.track.id, Some(502));
-                record_otel_span(
-                    ctx.otel_meta.as_ref(),
-                    ctx.effective_scene,
-                    ctx.effective_classification,
-                    &ctx.track.id,
-                    ctx.effective_tier,
-                    502,
-                );
-                err.with_headers(ctx.gw_headers.clone())
-            })?;
+            let lowered_any =
+                lower_non_streaming_virtual_tool_calls(ctx, &mut norm_val).map_err(|err| {
+                    ctx.state
+                        .health_registry
+                        .record_failure(&ctx.track.id, Some(502));
+                    record_otel_span(
+                        ctx.otel_meta.as_ref(),
+                        ctx.effective_scene,
+                        ctx.effective_classification,
+                        &ctx.track.id,
+                        ctx.effective_tier,
+                        502,
+                    );
+                    err.with_headers(ctx.gw_headers.clone())
+                })?;
             if (lowered_any || !ctx.pseudonym_session.is_empty()) && usage.estimated {
                 usage = recompute_estimated_usage(&norm_val, prompt_chars);
             }
@@ -123,7 +114,7 @@ pub(super) async fn handle_non_streaming_success(
         }
     }
 
-    let bot_bus = ctx.state.bots.as_ref().map(|b| &b.event_bus);
+    let bot_bus = ctx.state.active_bot_events();
     emit_telemetry_sampled(
         bot_bus,
         &ctx.track.id,

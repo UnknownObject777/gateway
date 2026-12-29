@@ -12,7 +12,7 @@ use super::choice_delta::{
     is_empty_withheld_frame, normalize_choice_delta, ChoiceStreamState,
 };
 use super::splitter::{SseLineSplitter, SseSplitError, MAX_SSE_FRAME_BYTES};
-use super::telemetry::finalize_stream_telemetry;
+use super::telemetry::{finalize_stream_telemetry, StreamAccumulators};
 pub(crate) use super::telemetry::{unix_epoch_ms_i64, SseProxyContext};
 use crate::nim::parse_usage_value;
 
@@ -42,9 +42,7 @@ struct StreamRunner {
     last_template: Option<Map<String, Value>>,
     saw_usage: bool,
     usage: UsageIr,
-    completion_chars: usize,
-    assistant_preview: String,
-    redactions_count: u64,
+    acc: StreamAccumulators,
     emitted_done: bool,
     telemetry_recorded: bool,
 }
@@ -60,9 +58,7 @@ impl StreamRunner {
             last_template: None,
             saw_usage: false,
             usage: UsageIr::default(),
-            completion_chars: 0,
-            assistant_preview: String::new(),
-            redactions_count: 0,
+            acc: StreamAccumulators::default(),
             emitted_done: false,
             telemetry_recorded: false,
         }
@@ -194,7 +190,7 @@ impl StreamRunner {
 
         let Ok(mut frame) = serde_json::from_str::<Value>(trimmed) else {
             let (scrubbed, count) = self.ctx.redactor.redact_and_count(trimmed);
-            self.redactions_count = self.redactions_count.saturating_add(count);
+            self.acc.redactions_count = self.acc.redactions_count.saturating_add(count);
             return self.send_sse_data(&scrubbed).await;
         };
 
@@ -278,9 +274,7 @@ impl StreamRunner {
             if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
                 match normalize_choice_delta(
                     &self.ctx,
-                    &mut self.completion_chars,
-                    &mut self.redactions_count,
-                    &mut self.assistant_preview,
+                    &mut self.acc,
                     choice_index,
                     state,
                     delta_obj,
@@ -302,10 +296,10 @@ impl StreamRunner {
                 }
             }
 
-            if let Some(raw_fr) = choice_obj
+            if choice_obj
                 .get("finish_reason")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .is_some()
             {
                 if let Some(err) = apply_choice_finish_reason(
                     &self.ctx,
@@ -313,10 +307,7 @@ impl StreamRunner {
                     choice_index,
                     state,
                     choice_obj,
-                    &raw_fr,
-                    &mut self.redactions_count,
-                    &mut self.completion_chars,
-                    &mut self.assistant_preview,
+                    &mut self.acc,
                     &mut pre_finish_chunks,
                 ) {
                     stream_error = Some(err);
@@ -340,9 +331,7 @@ impl StreamRunner {
                     &self.ctx,
                     idx,
                     state,
-                    &mut self.redactions_count,
-                    &mut self.completion_chars,
-                    &mut self.assistant_preview,
+                    &mut self.acc,
                     allow_virtual_flush,
                 )?;
             }
@@ -384,7 +373,7 @@ impl StreamRunner {
     async fn emit_stream_error(&mut self, status_code: u16, code: &str, message: &str) {
         let _ = self.flush_all_choices(false).await;
         let (scrubbed_msg, count) = self.ctx.redactor.redact_and_count(message);
-        self.redactions_count = self.redactions_count.saturating_add(count);
+        self.acc.redactions_count = self.acc.redactions_count.saturating_add(count);
 
         self.ctx
             .health_registry
@@ -413,9 +402,7 @@ impl StreamRunner {
             &mut self.ctx,
             self.saw_usage,
             self.usage,
-            self.completion_chars,
-            &self.assistant_preview,
-            self.redactions_count,
+            &self.acc,
             status_code,
             error_code,
         )
@@ -427,7 +414,7 @@ impl StreamRunner {
             return true;
         };
         let (scrubbed, count) = self.ctx.redactor.redact_and_count(&raw);
-        self.redactions_count = self.redactions_count.saturating_add(count);
+        self.acc.redactions_count = self.acc.redactions_count.saturating_add(count);
         self.send_sse_data(&scrubbed).await
     }
 

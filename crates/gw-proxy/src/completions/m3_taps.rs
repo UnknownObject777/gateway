@@ -75,7 +75,7 @@ pub(super) async fn query_per_track_memory_reminders(
             .search_memories(MemorySearchQuery {
                 watermark,
                 query: query_text,
-                project_id: None,
+                project_id: Some("default".to_string()),
                 kinds: Some(kinds),
                 scene: Some(effective_scene),
                 include_stale: false,
@@ -198,7 +198,7 @@ pub(super) fn emit_outbound_prompt_mirrored(
     route_trust_level: RouteTrustLevel,
     body_map: &serde_json::Map<String, Value>,
 ) {
-    let Some(ref bots) = state.bots else {
+    let Some(bus) = state.active_bot_events() else {
         return;
     };
     let sample = body_map
@@ -214,14 +214,13 @@ pub(super) fn emit_outbound_prompt_mirrored(
         .redactor
         .redact(&truncate_chars(&sample, MAX_EXCERPT_CHARS));
     if !scrubbed.trim().is_empty() {
-        bots.event_bus
-            .publish_non_blocking(GatewayRuntimeEvent::OutboundPromptMirrored {
-                workflow_run_id: workflow_run_id.map(str::to_string),
-                classification,
-                track_id: track_id.to_string(),
-                route_trust_level,
-                prompt_sample: scrubbed,
-            });
+        bus.publish_non_blocking(GatewayRuntimeEvent::OutboundPromptMirrored {
+            workflow_run_id: workflow_run_id.map(str::to_string),
+            classification,
+            track_id: track_id.to_string(),
+            route_trust_level,
+            prompt_sample: scrubbed,
+        });
     }
 }
 
