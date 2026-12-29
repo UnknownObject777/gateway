@@ -1,0 +1,18 @@
+//! Runtime guards: `Tool Output Folding` (`archived_logs`) and 3-stage `Spot Escalation`
+//! trajectory thrashing protection (Milestone 2 Wave 0 stub).
+
+/// Returns the crate identifier for smoke verification.
+#[must_use]
+pub const fn crate_name() -> &'static str {
+    "gw-guards"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crate_name;
+
+    #[test]
+    fn stub_identifies_crate() {
+        assert_eq!(crate_name(), "gw-guards");
+    }
+}

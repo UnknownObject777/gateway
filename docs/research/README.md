@@ -25,3 +25,4 @@
 - [`2026-12-28-open-webui-design-system-extraction.md`](./2026-12-28-open-webui-design-system-extraction.md)：Open WebUI (`v0.14.3`) 视觉语言剖析、许可证合规审计与 `@gateway/ui` 净室组件库抽离调研。
 - [`dsh-gateway-bridge-contract.md`](./dsh-gateway-bridge-contract.md)：`deepseek-harness` (`dsh`) 与 `cordis` 一手源码调研，锁定 `@deepseek-ai/dsh-llm-pi-ai/provider`、同步 `'llm-pi-ai/request-headers'`、作用域 `fetch` 响应头捕获、跨平台 `'tools/pre-execute'` 物理读写锁及 `mcp-manager` 非覆盖挂载契约。
 - [`nvidia-nim-and-stream-ir.md`](./nvidia-nim-and-stream-ir.md)：NVIDIA NIM (`https://integrate.api.nvidia.com/v1/chat/completions`) 参数规范化、LiteLLM 流式 SSE 分帧与 Stream IR 不变式、以及 `model_prices_and_context_window.json` 裁剪与 4 级价格回退调研。
+- [`m2-compiler-kanban-and-ui-seams.md`](./m2-compiler-kanban-and-ui-seams.md)：M2 前置接缝调研，锁定 `dsh` `bash`/`pwsh` 跨平台工具契约与 PowerShell 引号/分隔符转义边界、Open WebUI 净室 `@gateway/ui` 与 `build.rs` 双模嵌入、以及 `gw-proxy` / `gw-mcp` / SQLite WAL / `ThrashingTracker` 接缝。

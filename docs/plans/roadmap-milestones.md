@@ -14,24 +14,24 @@
 
 ---
 
-## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（当前阶段）（MVP 自用闭环）
+## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（已完成）（MVP 自用闭环）
 
-1. **微内核骨架与零明文保险箱（`gw-core` + `gw-vault`）**
-   - 建立洋葱圈流式中间件接口与统一内部消息表示（IR）。
-   - 接入操作系统原生钥匙串（DPAPI / Keychain / Secret Service）读取 `vault://` 引用凭证，实现基于 Aho-Corasick 自动机的入站响应密钥反向擦除（替换为 `[GATEWAY_REDACTED_SECRET]`）。
-2. **算力路由平面跨协议无损代理（`gw-proxy`）**
-   - 实现兼容 `dsh` 的 `/v1/chat/completions` 流式 SSE 转发，打通 `verified_3rd` 与 `untrusted_relay` 语义池熔断切换。
-   - 完成 OpenAI、Anthropic Claude（含跨轮 `thinking signature` 本地缓存补齐）与 Gemini 思考块及流式 `tool_calls` 的双向无损归一化，修复商业中转站畸形分块帧。
-3. **资产控制平面基础挂载与薄桥接插件（`gw-mcp` + `companion/dsh-plugin-gateway-bridge`）**
-   - 暴露本地标准 `MCP Server`（基础健康探针、`SKILL.md` 索引下发与三路 OCR/多模态弹性转发入口）。
-   - 实现 200–300 行 TypeScript 的 `companion/dsh-plugin-gateway-bridge`（注入 `X-Workflow-*` 请求扩展头、响应 `X-Harness-Policy` 控制头并关闭客户端盲目重试）。
-   - 提供 `gw attach --detect` 一键纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy），输出任务结束终端省钱遥测战报。
-4. **内置 Open WebUI 风格轻量观测台（M1 内嵌 `/console`；`@gateway/ui` 完整组件库随 M2 `Thin Kanban` 交付）**
-   - 保留 [ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 与 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 契约不变：M1 阶段由 `gw serve` 内嵌零外部前端依赖的 `GET /` 与 `GET /console`（严格采用 Open WebUI 无彩色 `base-0..1000` 亮暗主题 Token），承载 `/healthz`、算力轨道健康度、Token/成本/节省遥测、`/v1/models` 目录与 `/mcp` 实时探针及浏览器 E2E 视觉验收；独立 Svelte/Tailwind `web/packages/ui`（`@gateway/ui`）+ `web/apps/console` 前端工作区延后至 Milestone 2 与 `Thin Kanban` 一同交付。
+- [x] **微内核骨架与零明文保险箱（`gw-core` + `gw-vault`）**
+  - 建立洋葱圈流式中间件接口与统一内部消息表示（IR）。
+  - 接入操作系统原生钥匙串（DPAPI / Keychain / Secret Service）读取 `vault://` 引用凭证，实现基于 Aho-Corasick 自动机的入站响应密钥反向擦除（替换为 `[GATEWAY_REDACTED_SECRET]`）。
+- [x] **算力路由平面跨协议无损代理（`gw-proxy`）**
+  - 实现兼容 `dsh` 的 `/v1/chat/completions` 流式 SSE 转发，打通 `verified_3rd` 与 `untrusted_relay` 语义池熔断切换。
+  - 完成 OpenAI、Anthropic Claude（含跨轮 `thinking signature` 本地缓存补齐）与 Gemini 思考块及流式 `tool_calls` 的双向无损归一化，修复商业中转站畸形分块帧。
+- [x] **资产控制平面基础挂载与薄桥接插件（`gw-mcp` + `companion/dsh-plugin-gateway-bridge`）**
+  - 暴露本地标准 `MCP Server`（基础健康探针、`SKILL.md` 索引下发与三路 OCR/多模态弹性转发入口）。
+  - 实现 200–300 行 TypeScript 的 `companion/dsh-plugin-gateway-bridge`（注入 `X-Workflow-*` 请求扩展头、响应 `X-Harness-Policy` 控制头并关闭客户端盲目重试）。
+  - 提供 `gw attach --detect` 一键纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy），输出任务结束终端省钱遥测战报。
+- [x] **内置 Open WebUI 风格轻量观测台（M1 内嵌 `/console`；`@gateway/ui` 完整组件库随 M2 `Thin Kanban` 交付）**
+  - 保留 [ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 与 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 契约不变：M1 阶段由 `gw serve` 内嵌零外部前端依赖的 `GET /` 与 `GET /console`（严格采用 Open WebUI 无彩色 `base-0..1000` 亮暗主题 Token），承载 `/healthz`、算力轨道健康度、Token/成本/节省遥测、`/v1/models` 目录与 `/mcp` 实时探针及浏览器 E2E 视觉验收；独立 Svelte/Tailwind `web/packages/ui`（`@gateway/ui`）+ `web/apps/console` 前端工作区延后至 Milestone 2 与 `Thin Kanban` 一同交付。
 
 ---
 
-## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（核心技术辨识度）
+## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（当前阶段）（核心技术辨识度）
 
 1. **五大场景状态锁与极薄看板（`workflow` + Thin Kanban）**
    - 基于内嵌 `SQLite` 实现 `cards` 表（列状态 `Column`、防撞车租约 `Lease`、结构化阻塞提问 `Ask`）与 5 个内置看板 MCP 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`），并基于 `@gateway/ui/agentic` 交付 Open WebUI 风格本地单页 `Thin Kanban` 可视化看板。
