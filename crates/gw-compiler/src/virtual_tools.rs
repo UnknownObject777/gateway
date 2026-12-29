@@ -152,47 +152,46 @@ impl VirtualToolAccumulator {
         let incoming_name = name.map(str::trim).filter(|s| !s.is_empty());
         let incoming_virtual = incoming_name.and_then(VirtualToolKind::from_tool_name);
 
-        if let Some(existing) = self.slots.get(&key) {
+        if let Some(slot) = self.slots.get_mut(&key) {
             let rotated_id = matches!(
-                (existing.id.as_deref(), incoming_id),
+                (slot.id.as_deref(), incoming_id),
                 (Some(prev_id), Some(new_id)) if prev_id != new_id
             );
             let rotated_to_native = incoming_name.is_some() && incoming_virtual.is_none();
+            let rotated_virtual_kind = incoming_virtual.is_some_and(|k| k != slot.kind);
 
-            if rotated_id || rotated_to_native {
-                let flushed = self
-                    .finish_slot(choice_index, tool_index)?
-                    .expect("existing slot must produce lowered call");
-                if let Some(new_kind) = incoming_virtual {
-                    let mut new_slot = BufferedVirtualSlot {
-                        id: incoming_id.map(str::to_string),
-                        call_type: call_type.map(str::to_string),
-                        kind: new_kind,
-                        arguments: String::new(),
-                    };
-                    append_bounded_fragment(&mut new_slot.arguments, arguments_fragment)?;
-                    self.slots.insert(key, new_slot);
-                    return Ok(AccumulateAction::FlushedVirtual(flushed));
+            if rotated_id || rotated_to_native || rotated_virtual_kind {
+                if let Some(flushed) = self.finish_slot(choice_index, tool_index)? {
+                    if let Some(new_kind) = incoming_virtual {
+                        let mut new_slot = BufferedVirtualSlot {
+                            id: incoming_id.map(str::to_string),
+                            call_type: call_type.map(str::to_string),
+                            kind: new_kind,
+                            arguments: String::new(),
+                        };
+                        append_bounded_fragment(&mut new_slot.arguments, arguments_fragment)?;
+                        self.slots.insert(key, new_slot);
+                        return Ok(AccumulateAction::FlushedVirtual(flushed));
+                    }
+                    return Ok(AccumulateAction::FlushedThenPassthrough(flushed));
                 }
-                return Ok(AccumulateAction::FlushedThenPassthrough(flushed));
-            }
-
-            let slot = self.slots.get_mut(&key).expect("slot present");
-            if slot.id.is_none() {
-                if let Some(new_id) = incoming_id {
-                    slot.id = Some(new_id.to_string());
+            } else {
+                if slot.id.is_none() {
+                    if let Some(new_id) = incoming_id {
+                        slot.id = Some(new_id.to_string());
+                    }
                 }
-            }
-            if slot.call_type.is_none() {
-                if let Some(ct) = call_type {
-                    slot.call_type = Some(ct.to_string());
+                if slot.call_type.is_none() {
+                    if let Some(ct) = call_type {
+                        slot.call_type = Some(ct.to_string());
+                    }
                 }
+                if let Err(err) = append_bounded_fragment(&mut slot.arguments, arguments_fragment) {
+                    self.slots.remove(&key);
+                    return Err(err);
+                }
+                return Ok(AccumulateAction::Buffered);
             }
-            if let Err(err) = append_bounded_fragment(&mut slot.arguments, arguments_fragment) {
-                self.slots.remove(&key);
-                return Err(err);
-            }
-            return Ok(AccumulateAction::Buffered);
         }
 
         let Some(kind) = incoming_virtual else {

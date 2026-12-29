@@ -924,3 +924,72 @@ fn accumulator_handles_passthrough_rotation_and_exact_cap() {
     }
     assert!(!acc.has_buffered_slot(0, 1));
 }
+
+#[test]
+fn accumulator_rotates_virtual_tools_at_same_slot_when_id_is_omitted() {
+    let mut acc = VirtualToolAccumulator::new(TargetShell::Bash, "127.0.0.1:8787");
+
+    // Start first virtual tool without an `id`
+    assert_eq!(
+        acc.push_delta(
+            0,
+            0,
+            None,
+            Some("function"),
+            Some("safe_code_search"),
+            Some("{\"pattern\":"),
+        )
+        .unwrap(),
+        AccumulateAction::Buffered
+    );
+    // Repeated same virtual tool name with `id: None` stays in the same slot
+    assert_eq!(
+        acc.push_delta(0, 0, None, None, Some("safe_code_search"), Some("\"foo\"}"),)
+            .unwrap(),
+        AccumulateAction::Buffered
+    );
+    assert!(acc.has_buffered_slot(0, 0));
+
+    // Rotating to a different virtual tool at the same `(choice_index, tool_index)` with `id: None`
+    // flushes the previous slot and begins buffering the new virtual tool.
+    let action = acc
+        .push_delta(
+            0,
+            0,
+            None,
+            Some("function"),
+            Some("git_status_or_diff"),
+            Some("{\"mode\":\"status\"}"),
+        )
+        .expect("virtual kind rotation should flush previous slot");
+    match action {
+        AccumulateAction::FlushedVirtual(flushed) => {
+            assert_eq!(flushed.choice_index, 0);
+            assert_eq!(flushed.tool_index, 0);
+            assert_eq!(flushed.id, None);
+            assert_eq!(flushed.lowered.source_tool, VirtualToolKind::SafeCodeSearch);
+            assert_eq!(flushed.lowered.target_tool_name, "bash");
+            assert_eq!(
+                flushed.lowered.command,
+                "rg -n --fixed-strings --max-count 50 -- 'foo' '.'"
+            );
+        }
+        other => panic!("unexpected rotation action: {other:?}"),
+    }
+    assert!(acc.has_buffered_slot(0, 0));
+
+    let completed = acc.finish_all().expect("finish second virtual slot");
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].choice_index, 0);
+    assert_eq!(completed[0].tool_index, 0);
+    assert_eq!(completed[0].id, None);
+    assert_eq!(
+        completed[0].lowered.source_tool,
+        VirtualToolKind::GitStatusOrDiff
+    );
+    assert_eq!(
+        completed[0].lowered.command,
+        "git status --short | head -n 120"
+    );
+    assert!(!acc.has_buffered_slot(0, 0));
+}
