@@ -1,0 +1,61 @@
+{
+  "name": "@gateway/ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "svelte": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "svelte": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./tokens.css": "./src/tokens.css",
+    "./primitives": {
+      "types": "./dist/primitives/index.d.ts",
+      "svelte": "./dist/primitives/index.js",
+      "default": "./dist/primitives/index.js"
+    },
+    "./layout": {
+      "types": "./dist/layout/index.d.ts",
+      "svelte": "./dist/layout/index.js",
+      "default": "./dist/layout/index.js"
+    },
+    "./agentic": {
+      "types": "./dist/agentic/index.d.ts",
+      "svelte": "./dist/agentic/index.js",
+      "default": "./dist/agentic/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src/tokens.css"
+  ],
+  "scripts": {
+    "lint:boundaries": "node scripts/lint.mjs --boundaries",
+    "typecheck": "pnpm run build && svelte-check --tsconfig ./tsconfig.json",
+    "lint": "node scripts/lint.mjs --lint",
+    "test": "vitest run",
+    "build": "svelte-package -i src -o dist"
+  },
+  "peerDependencies": {
+    "svelte": "^5.0.0"
+  },
+  "devDependencies": {
+    "@sveltejs/package": "^2.3.11",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tailwindcss/vite": "^4.0.9",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/svelte": "^5.2.7",
+    "@types/node": "^22.13.10",
+    "jsdom": "^26.0.0",
+    "svelte": "^5.25.0",
+    "svelte-check": "^4.1.4",
+    "tailwindcss": "^4.0.9",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" class="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agentic AI Gateway — Console</title>
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var pref = localStorage.getItem('gw-console-theme') || 'light';
+          var hc =
+            localStorage.getItem('gw-console-high-contrast') === 'true' ||
+            pref === 'high-contrast';
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isOled = pref === 'oled-dark';
+          var isDark =
+            isOled ||
+            pref === 'dark' ||
+            (pref === 'system' && prefersDark) ||
+            (pref === 'high-contrast' && prefersDark);
+          root.classList.toggle('light', !isDark);
+          root.classList.toggle('dark', isDark);
+          root.classList.toggle('oled-dark', isOled);
+          root.classList.toggle('high-contrast', hc);
+          var scale = parseFloat(localStorage.getItem('gw-console-text-scale') || '1');
+          if (!isNaN(scale)) {
+            root.style.setProperty(
+              '--app-text-scale',
+              String(Math.min(1.25, Math.max(0.85, scale)))
+            );
+          }
+        } catch (_err) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

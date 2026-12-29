@@ -90,10 +90,24 @@ web/
 
 | 层级与入口 | 公开组件（Seam） | 核心职责与无障碍契约 |
 | :--- | :--- | :--- |
-| **Layer 0 (`@gateway/ui/tokens.css`)** | `ThemeProvider` / `initThemeScript`、`tokens.css` | 管控 `light` / `dark` / `oled-dark` / `system`、`--app-bg`/`--app-fg` 自定义种子、`high-contrast` 模式与 `--app-text-scale` |
+| **Layer 0 (`@gateway/ui/tokens.css`)** | `applyTheme` / `NO_FOUC_THEME_INIT_SCRIPT`、`tokens.css` | 管控 `light` / `dark` / `oled-dark` / `system`、`--app-bg`/`--app-fg` 自定义种子、`high-contrast` 模式与 `--app-text-scale` |
 | **Layer 1 (`@gateway/ui/primitives`)** | `Button`、`IconButton`、`Switch`、`Checkbox`、`Badge`、`KeyPill`、`Input`、`SensitiveInput`、`Select`、`Textarea`、`Tooltip`、`Skeleton` | 完整 ARIA 属性与键盘可达；`SensitiveInput` 原生支持 `vault://` 引用高亮与密文遮罩切换（严禁自动回显真实明文密钥） |
 | **Layer 2 (`@gateway/ui/layout`)** | `Modal`、`ConfirmDialog`、`Drawer`、`DropdownMenu`、`Collapsible`、`ResizableSidePanel`、`AppSidebarShell`、`FloatingShell`、`Toaster` | `Modal` 与 `Drawer` 内置栈顶感知 `Escape` 关闭、焦点陷阱（Focus Trap，兼容内部 Portaled Menu）与关闭后焦点归还 |
 | **Layer 3 (`@gateway/ui/agentic`)** | `ReasoningCollapsible`、`ToolCallTrace`、`ArchivedLogViewer`、`DiffBlock`、`KanbanBoard` / `KanbanCard`、`TrackStatusBadge`、`ProposalApprovalCard` | 纯数据 Props 驱动：承载网关流式 `reasoning_content` 流光折叠、`Tool Lowering` 宏展开对照、`Tool Output Folding` (`blob_id`) 分页查阅、五列 **Thin Kanban**（含 **Card Lease** 倒计时与结构化 `Ask` 表单）、四轨 **Compute Track** 健康度与 **Scavenger Bot** 提案 Diff 审批 |
+
+<!-- code-anchor: web/package.json -->
+<!-- code-anchor: web/pnpm-workspace.yaml -->
+<!-- code-anchor: web/packages/ui/package.json -->
+<!-- code-anchor: web/packages/ui/src/tokens.css -->
+<!-- code-anchor: web/packages/ui/src/index.ts -->
+<!-- code-anchor: web/packages/ui/src/theme.ts -->
+<!-- code-anchor: web/packages/ui/src/primitives/index.ts -->
+<!-- code-anchor: web/packages/ui/src/layout/index.ts -->
+<!-- code-anchor: web/packages/ui/src/agentic/index.ts -->
+<!-- code-anchor: web/apps/console/package.json -->
+<!-- code-anchor: web/apps/console/index.html -->
+<!-- code-anchor: web/apps/console/vite.config.ts -->
+<!-- code-anchor: web/apps/console/src/App.svelte -->
 
 ---
 
