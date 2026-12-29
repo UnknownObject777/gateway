@@ -20,6 +20,10 @@
      - [`runtime-guards.md`](./runtime-guards.md)：`gw-guards` 入站超长日志外科手术折叠（`LogArchiveStore` + `blob://`）、三阶 `ThrashingTracker` 与 `Spot Escalation` 状态机及自动阻塞契约。
      - [`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)：`companion/dsh-plugin-gateway-bridge` Cordis 插件接缝、`@deepseek-ai/dsh-llm-pi-ai/provider` 路由配置、同步请求头缓存（含可选 M2 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell`）、作用域 `fetch` 响应头捕获、跨平台物理锁（含 `suspend_thrashing`）及 `gw attach` / `gw report` 契约。
      - [`ui-design-system.md`](./ui-design-system.md)：Open WebUI 同款视觉语言 Token 体系与 `@gateway/ui`（`web/packages/ui`）四层净室组件库及 `@gateway/console` SPA 公开边界契约（随 M2 `web/apps/console/dist` 编译并内嵌至 `gw-proxy`）。
+     - [`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md)：`gw-memory` 双后端 `MemoryBackend`（内置 SQLite `FTS5` + 纯 Rust 余弦重排 vs `PostgreSQL (pgvector)` + `Redis`）、跨 Worktree `Blackboard`、异步 `Sleep Cycle` 蒸馏与 `SluiceWatermark` 双水位 **Classification Sluice** 契约。
+     - [`scavenger-bots-and-flywheel.md`](./scavenger-bots-and-flywheel.md)：`gw-bots` 零热路径阻塞事件总线、前台活跃退避 `Scavenger Policy`、五大常驻 **Scavenger Bot** 岗位与 `bot_proposals` / `bot_runs` 四分类人工审批（`gw bot approve` + `ProposalApprovalCard`）契约。
+     - [`enterprise-governance-and-dlp.md`](./enterprise-governance-and-dlp.md)：`gw-enterprise` 内嵌 `Casbin` 五元组（含 `egress_mode`）出境与三维配额矩阵、先还原后降维的流式 **Reversible Pseudonymization** 沙箱、`OIDC/SSO` JWT 鉴权、`OpenTelemetry` OTLP/HTTP 追踪导出及 `/api/governance/*` 环回可观测契约。
+     - [`agentic-gateway-bench.md`](./agentic-gateway-bench.md)：`gw-bench` **`Agentic-Gateway-Bench`**（实验 A 外骨骼增益、实验 B 混沌上游抗压、实验 C 高并发密级与 **Reversible Pseudonymization** 压测）与 L3/L4 **Shadow Replay** 分流评测契约。
 
 ## 契约面边界与分区归属
 
