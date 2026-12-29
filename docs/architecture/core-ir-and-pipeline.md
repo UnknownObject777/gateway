@@ -75,13 +75,14 @@
 ### 2.4 运行时注册表、遥测与流式 IR 公开结构
 
 2. **算力轨道健康注册表（`TrackHealthRegistry`）**：
-   - 线程安全状态表（`RwLock` / `ArcSwap`），供 `gw-proxy`、`gw-mcp` 与 `gw-cli` 共享读取：
+   - 线程安全状态表（`RwLock` / `ArcSwap`），供 `gw-proxy`、`gw-mcp`、`gw-bots` 与 `gw-cli` 共享读写：
      - `TrackCircuitState`：`Healthy` \| `Degraded` \| `Open`
-     - `TrackHealth` 字段：`track_id`、`state: TrackCircuitState`、`consecutive_failures: u32`、`cooldown_until: Option<u64>`（Unix epoch ms）、`last_error_code: Option<u16>`、`total_requests: u64`、`failed_requests: u64`、`configured: bool`（凭证就绪状态）、`#[serde(default)] demoted: bool`、`#[serde(default)] priority_override: Option<u32>`（M3 承载已获批 `route_policy` 提案的持久化降权与优先级覆盖，由 `gw serve` 启动时从 SQLite `approved_route_overrides` 加载并在每次 `approve_proposal` 时热更新）。
-   - 状态跃迁契约：
-     - 连续失败达到阈值（默认 `3` 次 `429`/`5xx`/传输错误）时 `Healthy/Degraded -> Open` 并写入 `cooldown_until`；
-     - 冷却窗口到期后首次探测请求按半开（Half-Open）语义放行，成功则复位 `consecutive_failures = 0` 并恢复 `Healthy`，失败则重置冷却窗口；
-     - 凭证缺失的轨道在启动时标记 `configured = false`（不崩溃其他已就绪轨道）。
+     - `TrackHealth` 字段：`track_id`、`state: TrackCircuitState`、`consecutive_failures: u32`、`cooldown_until: Option<u64>`（Unix epoch ms）、`last_error_code: Option<u16>`、`total_requests: u64`、`failed_requests: u64`、`configured: bool`（凭证就绪状态）、`#[serde(default)] demoted: bool`、`#[serde(default)] priority_override: Option<u32>`（M3 承载已获批 `route_policy` 提案的持久化降权与优先级覆盖，由 `gw serve` 启动时从 SQLite `approved_route_overrides` 加载并通过 `apply_route_override(&self, track_id, priority_override, demoted)` 在每次 `approve_proposal` 时热更新，不改动当前 `TrackCircuitState`）。
+   - 状态跃迁与紧急治理契约：
+     - 常规累计熔断（`record_failure` / `record_failure_at`）：连续失败达到阈值（默认 `3` 次 `429`/`5xx`/传输错误）时 `Healthy/Degraded -> Open` 并写入 `cooldown_until`；未达阈值时标记 `Degraded`；
+     - 单步紧急熔断（`trip_open_at(&self, track_id, error_code, now_ms)`）：供 `SRE & FinOps Bot` 在金丝雀探针（Canary Probe）校验失败或检测到污染响应时调用，单步立即执行 `Healthy/Degraded -> Open` 跃迁（累加单次失败请求计数、将 `consecutive_failures` 抬升至不低于 `failure_threshold` 并写入 `cooldown_until = Some(now_ms + cooldown_ms)`）；
+     - 冷却恢复（`record_success` / `is_available_at`）：冷却窗口到期后首次探测请求按半开（Half-Open）语义放行，成功则复位 `consecutive_failures = 0` 并恢复 `Healthy`，失败则重置冷却窗口；
+     - 凭证缺失的轨道在启动时通过 `set_configured(track_id, false)` 标记 `configured = false`（不崩溃其他已就绪轨道）。
 
 3. **遥测管道与快照（`TelemetrySink`、`TelemetrySnapshot`、`TelemetryEvent`）**：
    - `TelemetrySink`：暴露 `record_non_blocking(&self, event: TelemetryEvent)`（内部调用有界 `mpsc::Sender::try_send`，默认容量 `1024`）及 `snapshot(&self) -> TelemetrySnapshot`、`increment_redactions(&self, delta: u64)`。

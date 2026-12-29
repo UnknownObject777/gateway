@@ -4,7 +4,7 @@
 
 - **决策依据**：[ADR-0001](../adr/0001-dual-plane-gateway-and-thin-harness.md)、[ADR-0003](../adr/0003-matt-workflow-ci-gate-and-architecture-ratchet.md)、[ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md)、[ADR-0006](../adr/0006-pure-rust-hybrid-memory-and-enterprise-governance-seams.md)
 - **前置调研溯源**：[`docs/research/m3-memory-bots-enterprise-and-bench-seams.md`](../research/m3-memory-bots-enterprise-and-bench-seams.md)
-- **当前代码锚点**：[`crates/gw-core/src/lib.rs`](../../crates/gw-core/src/lib.rs)、[`web/packages/ui/src/agentic/ProposalApprovalCard.svelte`](../../web/packages/ui/src/agentic/ProposalApprovalCard.svelte)
+- **当前代码锚点**：[`crates/gw-bots/src/lib.rs`](../../crates/gw-bots/src/lib.rs)、[`crates/gw-core/src/lib.rs`](../../crates/gw-core/src/lib.rs)、[`web/packages/ui/src/agentic/ProposalApprovalCard.svelte`](../../web/packages/ui/src/agentic/ProposalApprovalCard.svelte)
 
 ---
 
@@ -26,10 +26,20 @@
 | Bot 标识 (`BotKind`) | 订阅事件 / 触发源 | 核心治理动作与产出物 |
 | :--- | :--- | :--- |
 | **`flywheel_eval`** (`Flywheel & Eval Bot`) | `SpotEscalationRecovered`、历史分流回放触发 | 自动捕获“Flash 鬼打墙 → 借调旗舰单轮破局成功”轨迹，经 `SecretRedactor` 脱敏后起草继承源密级的 `dicl_promotion` 候选提案写入 `bot_proposals`（`pending`），待人类审批通过后正式晋升写入 `MemoryBackend` 的 `DiclExemplar` 库，并支持离线/暗流量回放评测（`Shadow Replay`）。 |
-| **`sre_finops`** (`SRE & FinOps Bot`) | 低峰期空闲巡检、`TelemetryEvent` 缓存命中比统计 | 向 `untrusted_relay` / 候选轨道发送低成本确定性金丝雀探针（Canary Probe）并核查 `cached_tokens / prompt_tokens` 异常跌落；探针校验失败时**立即**触发 `TrackHealthRegistry` 轨道故障降级/熔断，并生成 `route_policy` 持久调优提案（`pending`）。 |
+| **`sre_finops`** (`SRE & FinOps Bot`) | 低峰期空闲巡检、`TelemetrySampled`（`TelemetryEvent` 缓存命中比统计） | 向 `untrusted_relay` / 候选轨道发送低成本确定性金丝雀探针（Canary Probe）并核查 `cached_tokens / prompt_tokens` 异常跌落；探针校验失败时**立即**触发 `TrackHealthRegistry` 轨道故障降级/熔断，并生成 `route_policy` 持久调优提案（`pending`）。 |
 | **`skill_smith`** (`Skill-Smith Bot`) | `ToolLoweringFailed`、`KanbanReviewRejected` | 聚类高频虚拟工具参数校验报错与 `AI Review` 打回原因，自动起草 Unified Diff 格式的 `skill_patch` 或虚拟工具提示补丁提案（`pending`，待 `approve` 后受控落盘）。 |
 | **`secops_auditor`** (`SecOps Auditor Bot`) | `OutboundPromptMirrored`（异步脱敏后镜像） | 异步深度扫描同步正则之外的潜在语义盲区（高熵可疑令牌、内网私有域名、数据库连接串、私钥块特征），记录安全审计告警并生成 `pseudonym_rule` 可逆脱敏词典扩充提案（`pending`）。 |
 | **`memory_gardener`** (`Memory Gardener Bot`) | 夜间/空闲周期、`KanbanCardCompleted` | 归档清理已过期或关联分支已完结的 `Blackboard` 广播，校验 `memories.anchor_paths_json` 中源码路径在工作区内的存活状态（失效路径标记 `stale = 1`），并产出结构化 `MorningBrief` 晨报落盘至 `bot_runs`。 |
+
+### 2.1 公开接口接缝（`crates/gw-bots` Public Seams）
+
+| 公开符号 | 核心职责与契约 |
+| :--- | :--- |
+| `BotEventBus` / `GatewayRuntimeEvent` | 有界非阻塞事件总线（默认容量 `2048`）：`publish_non_blocking` 仅执行 `try_send` 并在满载时递增 `dropped_events`，`drain_batch` 供后台周期按批拉取六类运行期事件（`SpotEscalationRecovered`、`ToolLoweringFailed`、`KanbanReviewRejected`、`OutboundPromptMirrored`、`KanbanCardCompleted`、`TelemetrySampled`）。 |
+| `ForegroundActivityTracker` / `ForegroundLoadGuard` / `ScavengerPolicy` | `'static` RAII 前台活跃守卫（支持可注入时钟 `now_ms` / `now_ms_i64`）与静默窗口策略（默认 `2,000 ms`），通过 `can_scavenge(&tracker, now_ms)` 约束后台巡检零争抢退避。 |
+| `ProposalStore` / `BotProposal` / `BotRunRecord` | 共享 WAL SQLite 持久化层（`PRAGMA busy_timeout = 5000;` 先于 `WAL`，写事务 `TransactionBehavior::Immediate`，读写双向 `SecretRedactor::redact` 擦除，支持 `with_health_registry` 进程内直连 `TrackHealthRegistry`），实现四分类 `approve_proposal`、`reject_proposal`、`load_approved_pseudonym_rules`、`load_approved_route_overrides` 与 `latest_morning_brief`。 |
+| `ScavengerBotRuntime` / `ScavengerBotConfig` / `BotKind` / `SreFinOpsConfig` / `SkillSmithConfig` / `SecOpsAuditorConfig` / `ShadowReplayHook` / `CanaryTransport` | 统一编排五大 `BotKind`（`flywheel_eval`、`sre_finops`、`skill_smith`、`secops_auditor`、`memory_gardener`）的单步 `run_cycle`（含 `deferred_by_load` 落库）、离线/暗流量回放 `run_shadow_replay`（挂载 `ShadowReplayHook`：`HttpShadowReplayHook` / `MockShadowReplayHook`，产出脱敏 `ShadowReplaySummary` 并按注入时钟记录 `bot_runs`）、金丝雀探针巡检（挂载 `CanaryTransport`：`ReqwestCanaryTransport` / `MockCanaryTransport`，支持对齐 `BotsConfig.canary_prompt` 的可配置 `canary_prompt`，探针失败单步触发 `TrackHealthRegistry::trip_open_at`）与常驻后台循环；内部 5 个 Bot 执行引擎结构体保持 `pub(crate)` 模块内封装。 |
+| `DiclPromotionSink` / `PseudonymRuleSink` / `RouteOverrideSink` / `MemoryMaintenanceTarget` | 解耦审批生效与维护特质（附带内存独立适配器，且 `TrackHealthRegistry` 原生实现 `RouteOverrideSink`），在网关组装层对接 `MemoryBackend`、`ReversiblePseudonymizer` 与动态选轨覆盖表。 |
 
 ---
 
@@ -131,5 +141,6 @@ CREATE TABLE IF NOT EXISTS approved_route_overrides (
   - `POST /api/bots/proposals/{id}/approve` 与 `POST /api/bots/proposals/{id}/reject`：执行与 `gw bot approve/reject` 完全同构的审批逻辑。
   - `POST /api/bots/run`：触发一次受控后台巡检。
 
+<!-- code-anchor: crates/gw-bots/src/lib.rs -->
 <!-- code-anchor: crates/gw-core/src/lib.rs -->
 <!-- code-anchor: web/packages/ui/src/agentic/ProposalApprovalCard.svelte -->
