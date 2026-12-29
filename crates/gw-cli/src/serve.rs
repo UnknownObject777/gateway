@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 
 use crate::cli::ServeArgs;
 use crate::error::CliError;
-use crate::report::{format_terminal_report, redact_report};
+use crate::report::{format_terminal_report_with_lang, redact_report, resolve_cli_lang};
 
 const DEFAULT_EXAMPLE_CONFIG: &str = "configs/gateway.example.yaml";
 
@@ -77,6 +77,8 @@ pub(crate) async fn run_serve_with_shutdown<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let env_lang = std::env::var("GW_LANG").ok();
+    let lang = resolve_cli_lang(args.lang.as_deref(), env_lang.as_deref())?;
     let config = Arc::new(load_gateway_config(args.config.as_deref())?);
     let requested_bind = args
         .bind
@@ -171,7 +173,10 @@ where
         tracing::warn!(error = %err, "failed to flush telemetry on shutdown");
     }
     let snapshot = telemetry.snapshot();
-    let report = redact_report(&format_terminal_report(&snapshot), &redactor);
+    let report = redact_report(
+        &format_terminal_report_with_lang(&snapshot, lang),
+        &redactor,
+    );
     println!("{report}");
     Ok(())
 }
@@ -196,6 +201,19 @@ mod tests {
     fn load_gateway_config_fails_closed_on_missing_explicit_path() {
         let missing = PathBuf::from("nonexistent-gateway-config-test.yaml");
         assert!(load_gateway_config(Some(&missing)).is_err());
+    }
+
+    #[tokio::test]
+    async fn run_serve_with_shutdown_fails_closed_on_invalid_lang_before_binding() {
+        let args = ServeArgs {
+            config: Some(PathBuf::from("nonexistent-should-not-even-be-read.yaml")),
+            bind: Some("127.0.0.1:0".parse().expect("socket addr")),
+            lang: Some("invalid-locale".to_string()),
+        };
+        let err = run_serve_with_shutdown(&args, std::future::ready(()))
+            .await
+            .expect_err("invalid --lang must fail closed upfront");
+        assert!(matches!(err, CliError::InvalidArgument(_)));
     }
 
     fn build_test_unified_router(upstream_uri: &str, tmp: &TempDir) -> Router {

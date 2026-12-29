@@ -110,11 +110,15 @@
 
 - `--dry-run` 仅计算并打印预期变更摘要，不修改磁盘文件。
 
-### 3.2 `gw report [--db ./data/gateway.db] [--json]`
+### 3.2 `gw report [--db ./data/gateway.db] [--json] [--lang <en|zh>]` 与 `gw serve [--lang <en|zh>]`
 
 - 从 SQLite `telemetry_events` 读取汇总（与 `TelemetrySnapshot` 对齐）：`total_requests`、`prompt_tokens`、`completion_tokens`、`cached_tokens`、`estimated_cost_usd`、`estimated_savings_usd`、`redactions_count` 以及按 `track_id` 聚合的请求/失败分布。
-- 默认输出可读终端战报；指定 `--json` 时输出稳定单对象 JSON 供脚本验收。`gw serve` 收到 `Ctrl+C` 优雅停机时同步打印同构终端战报。
+- **双语终端战报与 `GW_LANG` 回退**：`gw report` 与 `gw serve` 均接受 `--lang <en|zh>`（同时兼容 `en-US`/`en_us`、`zh-CN`/`zh_cn`，忽略大小写与首尾空白）并读取 `GW_LANG` 环境变量，按 `--lang` > `GW_LANG` > `en` 解析；显式传入空值或未识别语言代码时按 Fail-Closed 语义返回 `CliError::InvalidArgument`（`gw serve` 在绑定 TCP 端口前完成校验）。
+- **机器输出与脱敏不变式**：指定 `--json` 时输出稳定单对象 JSON（在 `--lang en` / `--lang zh` / `GW_LANG=zh-CN` 下字节级完全一致）；人类可读终端战报及 `gw serve` 收到 `Ctrl+C` 优雅停机打印的同构终端战报均统一经过 `SecretRedactor`（`[GATEWAY_REDACTED_SECRET]`）脱敏。
 
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/src/index.ts -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
+<!-- code-anchor: crates/gw-cli/src/cli.rs -->
+<!-- code-anchor: crates/gw-cli/src/report.rs -->
+<!-- code-anchor: crates/gw-cli/src/serve.rs -->
