@@ -130,12 +130,30 @@ mod tests {
             Some(ActiveTier::FlagshipMinimal)
         );
         assert_eq!(
+            cfg.model_aliases
+                .get("flagship-default")
+                .map(|a| a.upstream_model.as_str()),
+            Some("qwen/qwen4-35b-a3b")
+        );
+        assert_eq!(
             cfg.model_aliases.get("flash-default").and_then(|a| a.tier),
             Some(ActiveTier::FlashGuided)
         );
         assert_eq!(
+            cfg.model_aliases
+                .get("flash-default")
+                .map(|a| a.upstream_model.as_str()),
+            Some("thinkingmachines/inkling-2-mini")
+        );
+        assert_eq!(
             cfg.model_aliases.get("review-default").and_then(|a| a.tier),
             Some(ActiveTier::FlagshipMinimal)
+        );
+        assert_eq!(
+            cfg.model_aliases
+                .get("review-default")
+                .map(|a| a.upstream_model.as_str()),
+            Some("nvidia/nemotron-3.5-super-vl-120b-a12b")
         );
         assert_eq!(
             cfg.model_aliases
@@ -251,14 +269,27 @@ mod tests {
 
         // Tier 2: exact provider key (case-insensitive check as well)
         let t2 = catalog.resolve(
-            "mistralai/mistral-large-4-1t-a52b",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
             Some("nvidia_nim"),
             &aliases,
             &overrides,
         );
         assert_eq!(t2.resolution_tier, 2);
-        assert_eq!(t2.supports_logprobs, Some(false));
+        assert_eq!(t2.supports_function_calling, Some(true));
+        assert_eq!(t2.max_output_tokens, Some(131_072));
         assert!(t2.unpriced);
+
+        let t2_flash = catalog.resolve(
+            "thinkingmachines/inkling-2-mini",
+            Some("nvidia_nim"),
+            &aliases,
+            &overrides,
+        );
+        assert_eq!(t2_flash.resolution_tier, 2);
+        assert_eq!(t2_flash.supports_function_calling, Some(true));
+        assert_eq!(t2_flash.supports_reasoning, Some(true));
+        assert_eq!(t2_flash.context_window, Some(1_048_576));
+        assert!(t2_flash.unpriced);
 
         let t2_or = catalog.resolve(
             "deepseek/deepseek-v4-flash",

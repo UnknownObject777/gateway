@@ -43,11 +43,11 @@ model_aliases:
     tier: "flagship_minimal"
   flash-default:
     track: "nvidia_nim"
-    upstream_model: "deepseek-ai/deepseek-v4.1-flash"
+    upstream_model: "thinkingmachines/inkling-2-mini"
     tier: "flash_guided"
   review-default:
     track: "nvidia_nim"
-    upstream_model: "mistralai/mistral-large-4-1t-a52b"
+    upstream_model: "nvidia/nemotron-3.5-super-vl-120b-a12b"
     tier: "flagship_minimal"
   openrouter-flash:
     track: "openrouter"

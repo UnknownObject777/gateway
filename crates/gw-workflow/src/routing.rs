@@ -90,6 +90,8 @@ fn match_known_family(name: &str) -> Option<&'static str> {
         Some("mistral")
     } else if name.starts_with("nemotron") {
         Some("nemotron")
+    } else if name.starts_with("inkling") {
+        Some("inkling")
     } else if name.starts_with("claude") {
         Some("claude")
     } else if name.starts_with("gemini") {
