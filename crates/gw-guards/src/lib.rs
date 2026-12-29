@@ -1,18 +1,12 @@
 //! Runtime guards: `Tool Output Folding` (`archived_logs`) and 3-stage `Spot Escalation`
-//! trajectory thrashing protection (Milestone 2 Wave 0 stub).
+//! trajectory thrashing protection.
 
-/// Returns the crate identifier for smoke verification.
-#[must_use]
-pub const fn crate_name() -> &'static str {
-    "gw-guards"
-}
+mod archive;
+mod error;
+mod folding;
+mod thrashing;
 
-#[cfg(test)]
-mod tests {
-    use super::crate_name;
-
-    #[test]
-    fn stub_identifies_crate() {
-        assert_eq!(crate_name(), "gw-guards");
-    }
-}
+pub use archive::{ArchivedLogPage, FoldingPolicy, LogArchiveStore};
+pub use error::GuardError;
+pub use folding::{fold_oversized_tool_messages, FoldedMessageStats};
+pub use thrashing::{EscalationStage, ThrashingTracker, ThrashingVerdict};
