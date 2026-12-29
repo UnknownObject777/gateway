@@ -62,8 +62,12 @@
 <!-- code-anchor: crates/gw-proxy/src/console.rs -->
 - **`gw-cli` `CliLang` 契约（`crates/gw-cli/src/{cli,report,serve}.rs`）**：
   - `gw report` 与 `gw serve` 接受 `--lang <en|zh>` 并读取 `GW_LANG`，由 `resolve_cli_lang(flag, env_val)` 按 `--lang` > `GW_LANG` > `CliLang::En` 解析。
-  - 对显式传入的无效/空语言参数执行 Fail-Closed 拒绝（`CliError::InvalidArgument`）。
-  - 终端人类战报输出前须经 `SecretRedactor` 脱敏；`gw report --json` 保持跨语言字节级一致。
+  - 对显式传入的无效/空语言参数执行 Fail-Closed 拒绝（`CliError::InvalidArgument`），且 `gw serve` 在绑定 TCP 端口前完成前置校验。
+  - 终端人类战报输出前须经 `SecretRedactor`（`[GATEWAY_REDACTED_SECRET]`）脱敏；`gw report --json` 保持跨语言字节级一致。
+
+<!-- code-anchor: crates/gw-cli/src/cli.rs -->
+<!-- code-anchor: crates/gw-cli/src/report.rs -->
+<!-- code-anchor: crates/gw-cli/src/serve.rs -->
 
 ---
 

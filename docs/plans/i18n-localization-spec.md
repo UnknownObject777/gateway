@@ -70,13 +70,13 @@
 
 ---
 
-## 4. 四阶段 PR 交付矩阵与工单映射
+## 4. 四阶段 PR 交付矩阵与工单映射（已完成）
 
-Parent `[Spec]` Issue：**#28**（`[M2.5] Bilingual zh-CN / en Internationalization & Localization`），严格按顺序逐个合并交付：
+Parent `[Spec]` Issue：**#28**（`[M2.5] Bilingual zh-CN / en Internationalization & Localization`），已按四阶段顺序全量交付并永久保留本规范作为活体契约索引：
 
-| PR 序号 | 关联 Issue | 分支 / Worktree | 职责范围与核心交付物 | 关键验收门禁 |
-| :--- | :--- | :--- | :--- | :--- |
-| **PR 1** | **#29** | `feat/m2.5-pr1-i18n-spec-ui-labels`（`.worktrees/i18n-pr1`） | 落盘本规范与 [`i18n-localization.md`](../architecture/i18n-localization.md)，更新 [`ui-design-system.md`](../architecture/ui-design-system.md)；在 `@gateway/ui` 实现 `labels.ts`（16 个 `*Labels` 接口 + 15 个 `DEFAULT_*_LABELS` 常量）并接入全部 15 个含文本组件与 `kanban-columns.ts` | `./scripts/check.ps1` 全绿；`@gateway/ui` 覆盖英文默认、中文局部覆盖、`$derived` 实时响应与 ARIA 测试；Playwright 浏览器实测截图归档至 `docs/assets/e2e/issue-29-*.png` |
-| **PR 2** | **#30** | `feat/m2.5-pr2-console-core`（`.worktrees/i18n-pr2`） | 落地 `web/apps/console/src/lib/i18n/` 全套字典/类型/一致性校验/状态引擎、`index.html` No-FOUC `lang` 初始化、`lint.mjs` CI 门禁、`App.svelte` 壳层与 `TelemetryGrid.svelte` 双语化及顶栏 `中文 / EN` 切换器 | `./scripts/check.ps1` 全绿；`lint.mjs` 拦截缺键/多余键/空串/占位符失配；Vitest 验证探测优先级与顶栏切换；Playwright 实测截图归档至 `docs/assets/e2e/issue-30-*.png` |
-| **PR 3** | **#31** | `feat/m2.5-pr3-console-tabs-e2e`（`.worktrees/i18n-pr3`） | 完成 `App.svelte` 子视图 `{locale}` 透传、`KanbanTab` / `CardDialogs` / `TracksTab` / `ModelsMcpTab` 全量双语化，以及 `crates/gw-proxy/src/console.rs` 回退控制台双语化与动态数据缓存重绘 | `./scripts/check.ps1` + `cargo build --release --locked` 全绿；针对真实 `gw serve` `/console` 运行 Playwright 中英双语全页 E2E 验收并归档 `docs/assets/e2e/issue-31-*.png` |
-| **PR 4** | **#32** | `feat/m2.5-pr4-cli-report`（`.worktrees/i18n-pr4`） | 实现 `gw-cli` `CliLang` 与 `resolve_cli_lang`、`gw report --lang` / `GW_LANG` 双语终端战报、`gw serve` 停机双语战报、`--json` 不变性及跨语言密钥脱敏验证；更新 [`gateway-bridge-protocol.md`](../architecture/gateway-bridge-protocol.md) 与路线图收口 | `./scripts/check.ps1` + `cargo test` + `cargo clippy -- -D warnings` 全绿；CLI E2E 与浏览器报告验收截图归档至 `docs/assets/e2e/issue-32-*.png`；关闭 #32 与 #28 |
+| PR 序号 | 关联 Issue | 状态 | 分支 / Worktree | 职责范围与核心交付物 | 关键验收门禁 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **PR 1** | **#29** | 已交付 | `feat/m2.5-pr1-i18n-spec-ui-labels`（`.worktrees/i18n-pr1`） | 落盘本规范与 [`i18n-localization.md`](../architecture/i18n-localization.md)，更新 [`ui-design-system.md`](../architecture/ui-design-system.md)；在 `@gateway/ui` 实现 `labels.ts`（16 个 `*Labels` 接口 + 15 个 `DEFAULT_*_LABELS` 常量）并接入全部 15 个含文本组件与 `kanban-columns.ts` | `./scripts/check.ps1` 全绿；`@gateway/ui` 覆盖英文默认、中文局部覆盖、`$derived` 实时响应与 ARIA 测试；Playwright 浏览器实测截图归档至 `docs/assets/e2e/issue-29-*.png` |
+| **PR 2** | **#30** | 已交付 | `feat/m2.5-pr2-console-core`（`.worktrees/i18n-pr2`） | 落地 `web/apps/console/src/lib/i18n/` 全套字典/类型/一致性校验/状态引擎、`index.html` No-FOUC `lang` 初始化、`lint.mjs` CI 门禁、`App.svelte` 壳层与 `TelemetryGrid.svelte` 双语化及顶栏 `中文 / EN` 切换器 | `./scripts/check.ps1` 全绿；`lint.mjs` 拦截缺键/多余键/空串/占位符失配；Vitest 验证探测优先级与顶栏切换；Playwright 实测截图归档至 `docs/assets/e2e/issue-30-*.png` |
+| **PR 3** | **#31** | 已交付 | `feat/m2.5-pr3-console-tabs-e2e`（`.worktrees/i18n-pr3`） | 完成 `App.svelte` 子视图 `{locale}` 透传、`KanbanTab` / `CardDialogs` / `TracksTab` / `ModelsMcpTab` 全量双语化，以及 `crates/gw-proxy/src/console.rs` 回退控制台双语化与动态数据缓存重绘 | `./scripts/check.ps1` + `cargo build --release --locked` 全绿；针对真实 `gw serve` `/console` 运行 Playwright 中英双语全页 E2E 验收并归档 `docs/assets/e2e/issue-31-*.png` |
+| **PR 4** | **#32** | 已交付 | `feat/m2.5-pr4-cli-report-closeout`（`.worktrees/i18n-pr4`） | 实现 `gw-cli` `CliLang` 与 `resolve_cli_lang`、`gw report --lang` / `GW_LANG` 双语终端战报、`gw serve` 停机双语战报、`--json` 不变性及跨语言密钥脱敏验证；更新 [`gateway-bridge-protocol.md`](../architecture/gateway-bridge-protocol.md) 与路线图收口 | `./scripts/check.ps1` + `cargo test` + `cargo clippy -- -D warnings` 全绿；CLI E2E 与浏览器报告验收截图归档至 `docs/assets/e2e/issue-32-*.png`；关闭 #32 与 #28 |
