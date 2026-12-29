@@ -90,6 +90,51 @@ if (mode === '--lint' || mode === '--all') {
       process.exit(1);
     }
   }
+
+  const appCssPath = path.join(rootDir, 'src', 'app.css');
+  if (!fs.existsSync(appCssPath)) {
+    console.error('Lint violation: missing src/app.css');
+    process.exit(1);
+  }
+  const appCssText = fs.readFileSync(appCssPath, 'utf8');
+  const sourceTargets = [...appCssText.matchAll(/@source\s+['"]([^'"]+)['"]\s*;/g)].map((m) => m[1]);
+  const uiSourceTarget = sourceTargets.find((target) => {
+    const resolved = path.resolve(path.dirname(appCssPath), target);
+    if (fs.existsSync(resolved)) {
+      return fs.existsSync(path.join(resolved, 'primitives', 'Switch.svelte'));
+    }
+    const parentPkg = path.join(path.dirname(resolved), 'package.json');
+    if (fs.existsSync(parentPkg)) {
+      const pkg = JSON.parse(fs.readFileSync(parentPkg, 'utf8'));
+      return pkg.name === '@gateway/ui';
+    }
+    return false;
+  });
+  if (!uiSourceTarget) {
+    console.error(
+      'Lint violation in src/app.css: missing @source directive resolving to @gateway/ui component templates (needed so Tailwind v4 compiles @gateway/ui utility classes)'
+    );
+    process.exit(1);
+  }
+
+  const distAssetsDir = path.join(rootDir, 'dist', 'assets');
+  if (fs.existsSync(distAssetsDir)) {
+    const cssBundles = fs
+      .readdirSync(distAssetsDir)
+      .filter((name) => name.endsWith('.css'))
+      .map((name) => fs.readFileSync(path.join(distAssetsDir, name), 'utf8'));
+    if (cssBundles.length > 0) {
+      const combinedCss = cssBundles.join('\n');
+      const requiredClasses = ['.inline-flex', '.h-4', '.w-7', '.w-60', '.min-h-screen', '.fixed', '.inset-0'];
+      const missing = requiredClasses.filter((cls) => !combinedCss.includes(cls));
+      if (missing.length > 0) {
+        console.error(
+          `Lint violation in dist/assets/*.css: missing compiled @gateway/ui utility classes: ${missing.join(', ')}`
+        );
+        process.exit(1);
+      }
+    }
+  }
 }
 
 console.log(`@gateway/console ${mode} check passed (${srcFiles.length} src, ${testFiles.length} test files).`);
