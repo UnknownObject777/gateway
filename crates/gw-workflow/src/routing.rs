@@ -151,10 +151,6 @@ pub fn select_heterogeneous_model(
             "origin_model_or_family must not be empty".to_string(),
         ));
     }
-    let origin_family = if trimmed.contains('/') || trimmed.contains(':') || trimmed.contains('-') {
-        extract_model_family(trimmed)
-    } else {
-        trimmed.to_ascii_lowercase()
-    };
+    let origin_family = extract_model_family(trimmed);
     select_heterogeneous_candidate(&origin_family, candidates).cloned()
 }

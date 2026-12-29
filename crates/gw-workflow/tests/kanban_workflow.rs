@@ -698,6 +698,271 @@ fn manual_block_card_requires_lease_and_revokes_on_block() {
 }
 
 #[test]
+fn expired_lease_fails_closed_on_block_card_when_token_omitted() {
+    let store = KanbanStore::open_in_memory().expect("store");
+    let expired_at = 2_000 + 5_000;
+
+    let card_in_progress = create_sample_card(&store, "Expired InProgress", 1_000);
+    let (_, tok_prog) = store
+        .claim_card(
+            ClaimCardInput {
+                card_id: card_in_progress.clone(),
+                worktree_id: "wt-exp-1".to_string(),
+                origin_model_family: Some("qwen".to_string()),
+                lease_ttl_ms: Some(5_000),
+            },
+            2_000,
+        )
+        .expect("claim");
+
+    let block_missing = store.block_card(
+        BlockCardInput {
+            card_id: card_in_progress.clone(),
+            question: "Clarify?".to_string(),
+            choices: vec![],
+            allow_freeform: true,
+            reason: None,
+            lease_token: None,
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(block_missing, Err(KanbanError::LeaseRequired)));
+
+    let block_expired = store.block_card(
+        BlockCardInput {
+            card_id: card_in_progress.clone(),
+            question: "Clarify?".to_string(),
+            choices: vec![],
+            allow_freeform: true,
+            reason: None,
+            lease_token: Some(tok_prog.clone()),
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(
+        block_expired,
+        Err(KanbanError::Lease(LeaseError::Expired))
+    ));
+
+    let blocked_override = store
+        .block_card(
+            BlockCardInput {
+                card_id: card_in_progress,
+                question: "Clarify?".to_string(),
+                choices: vec![],
+                allow_freeform: true,
+                reason: None,
+                lease_token: None,
+                operator_override: true,
+            },
+            expired_at + 1,
+        )
+        .expect("operator override block");
+    assert_eq!(blocked_override.column_state, KanbanColumn::BacklogAsk);
+    assert_eq!(
+        store.validate_lease(&tok_prog, expired_at + 2),
+        Err(LeaseError::Revoked)
+    );
+}
+
+#[test]
+fn expired_lease_in_ai_review_fails_closed_on_complete_card() {
+    let store = KanbanStore::open_in_memory().expect("store");
+    let expired_at = 2_000 + 5_000;
+
+    let card_ai_review = create_sample_card(&store, "Expired AiReview", 1_001);
+    let (_, tok_review) = store
+        .claim_card(
+            ClaimCardInput {
+                card_id: card_ai_review.clone(),
+                worktree_id: "wt-exp-2".to_string(),
+                origin_model_family: Some("qwen".to_string()),
+                lease_ttl_ms: Some(5_000),
+            },
+            2_000,
+        )
+        .expect("claim");
+    move_with_token(
+        &store,
+        &card_ai_review,
+        KanbanColumn::AiReview,
+        &tok_review,
+        3_000,
+    );
+
+    let complete_ai_missing = store.complete_card(
+        CompleteCardInput {
+            card_id: card_ai_review.clone(),
+            lease_token: None,
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(
+        complete_ai_missing,
+        Err(KanbanError::LeaseRequired)
+    ));
+
+    let complete_ai_expired = store.complete_card(
+        CompleteCardInput {
+            card_id: card_ai_review,
+            lease_token: Some(tok_review),
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(
+        complete_ai_expired,
+        Err(KanbanError::Lease(LeaseError::Expired))
+    ));
+}
+
+#[test]
+fn expired_lease_in_human_gate_fails_closed_on_block_and_complete() {
+    let store = KanbanStore::open_in_memory().expect("store");
+    let expired_at = 2_000 + 5_000;
+
+    let card_human_gate = create_sample_card(&store, "Expired HumanGate", 1_002);
+    let (_, tok_gate) = store
+        .claim_card(
+            ClaimCardInput {
+                card_id: card_human_gate.clone(),
+                worktree_id: "wt-exp-3".to_string(),
+                origin_model_family: Some("qwen".to_string()),
+                lease_ttl_ms: Some(5_000),
+            },
+            2_000,
+        )
+        .expect("claim");
+    move_with_token(
+        &store,
+        &card_human_gate,
+        KanbanColumn::AiReview,
+        &tok_gate,
+        3_000,
+    );
+    move_with_token(
+        &store,
+        &card_human_gate,
+        KanbanColumn::HumanGate,
+        &tok_gate,
+        3_500,
+    );
+
+    let block_hg_missing = store.block_card(
+        BlockCardInput {
+            card_id: card_human_gate.clone(),
+            question: "Still blocked?".to_string(),
+            choices: vec![],
+            allow_freeform: true,
+            reason: None,
+            lease_token: None,
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(block_hg_missing, Err(KanbanError::LeaseRequired)));
+
+    let complete_hg_missing = store.complete_card(
+        CompleteCardInput {
+            card_id: card_human_gate.clone(),
+            lease_token: None,
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(
+        complete_hg_missing,
+        Err(KanbanError::LeaseRequired)
+    ));
+
+    let complete_hg_expired = store.complete_card(
+        CompleteCardInput {
+            card_id: card_human_gate.clone(),
+            lease_token: Some(tok_gate.clone()),
+            operator_override: false,
+        },
+        expired_at,
+    );
+    assert!(matches!(
+        complete_hg_expired,
+        Err(KanbanError::Lease(LeaseError::Expired))
+    ));
+
+    let done_override = store
+        .complete_card(
+            CompleteCardInput {
+                card_id: card_human_gate,
+                lease_token: None,
+                operator_override: true,
+            },
+            expired_at + 1,
+        )
+        .expect("operator override complete");
+    assert_eq!(done_override.column_state, KanbanColumn::Done);
+    assert_eq!(
+        store.validate_lease(&tok_gate, expired_at + 2),
+        Err(LeaseError::Revoked)
+    );
+}
+
+#[test]
+fn resolved_human_gate_without_unrevoked_lease_completes_without_token() {
+    let store = KanbanStore::open_in_memory().expect("store");
+    let card_resolved = create_sample_card(&store, "Resolved to HumanGate", 1_003);
+    let (_, tok_claimed) = store
+        .claim_card(
+            ClaimCardInput {
+                card_id: card_resolved.clone(),
+                worktree_id: "wt-exp-4".to_string(),
+                origin_model_family: None,
+                lease_ttl_ms: Some(5_000),
+            },
+            2_000,
+        )
+        .expect("claim");
+    store
+        .block_card(
+            BlockCardInput {
+                card_id: card_resolved.clone(),
+                question: "Move to human gate?".to_string(),
+                choices: vec![],
+                allow_freeform: true,
+                reason: None,
+                lease_token: Some(tok_claimed),
+                operator_override: false,
+            },
+            2_500,
+        )
+        .expect("block");
+    store
+        .resolve_block(
+            ResolveBlockInput {
+                card_id: card_resolved.clone(),
+                selected_choice_id: None,
+                freeform_answer: Some("Approve via human gate".to_string()),
+                target_column: Some(KanbanColumn::HumanGate),
+            },
+            3_000,
+        )
+        .expect("resolve to human_gate");
+
+    let done_resolved = store
+        .complete_card(
+            CompleteCardInput {
+                card_id: card_resolved,
+                lease_token: None,
+                operator_override: false,
+            },
+            3_500,
+        )
+        .expect("complete revoked human_gate card without token");
+    assert_eq!(done_resolved.column_state, KanbanColumn::Done);
+}
+
+#[test]
 fn heterogeneous_model_family_extraction_and_selection() {
     let cases = [
         ("qwen/qwen4-35b-a3b", "qwen"),
@@ -770,6 +1035,70 @@ fn heterogeneous_model_family_extraction_and_selection() {
     let model_pick = select_heterogeneous_model("nvidia_nim/qwen/qwen4-35b-a3b", &candidates)
         .expect("select via full model id");
     assert_eq!(model_pick.family, "mistral");
+}
+
+#[test]
+fn select_heterogeneous_model_normalizes_single_segment_aliases() {
+    let mistral_only = vec![HeterogeneousCandidate::from_model(
+        "mistralai/mistral-large-4-1t-a52b",
+        "nvidia_nim",
+        1,
+    )];
+    for alias in ["mixtral", "codestral", "Mixtral"] {
+        let err = select_heterogeneous_model(alias, &mistral_only);
+        assert!(
+            matches!(err, Err(KanbanError::HeterogeneousReviewUnavailable { ref origin_family }) if origin_family == "mistral"),
+            "alias '{alias}' should normalize to 'mistral', got {err:?}"
+        );
+    }
+
+    let qwen_only = vec![HeterogeneousCandidate::from_model(
+        "qwen/qwen4-35b-a3b",
+        "nvidia_nim",
+        1,
+    )];
+    let qwen_err = select_heterogeneous_model("qwen4", &qwen_only);
+    assert!(
+        matches!(qwen_err, Err(KanbanError::HeterogeneousReviewUnavailable { ref origin_family }) if origin_family == "qwen"),
+        "expected 'qwen4' to normalize to 'qwen', got {qwen_err:?}"
+    );
+
+    let mixed = vec![
+        HeterogeneousCandidate::from_model("mistralai/mistral-large-4-1t-a52b", "nvidia_nim", 1),
+        HeterogeneousCandidate::from_model("qwen/qwen4-35b-a3b", "nvidia_nim", 2),
+        HeterogeneousCandidate::from_model("openai/gpt-4.1", "openrouter", 3),
+        HeterogeneousCandidate::from_model("deepseek-ai/deepseek-v4.1-flash", "openrouter", 4),
+    ];
+
+    assert_eq!(
+        select_heterogeneous_model("mixtral", &mixed)
+            .expect("mixtral should skip mistral candidate")
+            .family,
+        "qwen"
+    );
+    assert_eq!(
+        select_heterogeneous_model("qwen4", &mixed)
+            .expect("qwen4 should skip qwen candidate")
+            .family,
+        "mistral"
+    );
+
+    let gpt_deepseek = vec![
+        HeterogeneousCandidate::from_model("openai/gpt-4.1", "openrouter", 1),
+        HeterogeneousCandidate::from_model("deepseek-ai/deepseek-v4.1-flash", "openrouter", 2),
+    ];
+    assert_eq!(
+        select_heterogeneous_model("gpt4o", &gpt_deepseek)
+            .expect("gpt4o should normalize to gpt")
+            .family,
+        "deepseek"
+    );
+    assert_eq!(
+        select_heterogeneous_model("deepseekv4", &gpt_deepseek)
+            .expect("deepseekv4 should normalize to deepseek")
+            .family,
+        "gpt"
+    );
 }
 
 #[test]

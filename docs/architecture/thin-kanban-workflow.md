@@ -91,7 +91,7 @@ CREATE INDEX IF NOT EXISTS idx_cards_lease_hash ON cards (lease_token_hash);
    - 按 SHA-256 摘要查询 `cards`：无匹配返回 `LeaseError::Invalid`，已吊销或已 `done` 返回 `LeaseError::Revoked`，`lease_expires_at_ms <= now_ms` 返回 `LeaseError::Expired`。
    - 有效租约返回 `CardLeaseContext`，其中当 `column_state == AiReview` 时强制 `effective_scene = WorkflowScene::Review`，否则继承 `card.scene`。
 3. **跨卡错配与算子覆写**：
-   - 非 `operator_override` 模式下，`move_card` 迁出 `in_progress`/`ai_review` 以及持有活跃租约卡片的 `block_card` / `complete_card` 必须携带匹配本卡的 `lease_token`（携带他卡有效令牌返回 `LeaseError::CardMismatch`）。
+   - 非 `operator_override` 模式下，`move_card` 迁出 `in_progress`/`ai_review`、`block_card` 迁出 `in_progress`/`ai_review`、`complete_card` 迁出 `ai_review`，以及任何持有未吊销租约记录（`lease_token_hash IS NOT NULL AND lease_revoked_at_ms IS NULL`，含已过期但未吊销租约）卡片的 `block_card` / `complete_card`，均必须携带匹配本卡且未过期的 `lease_token`（省略返回 `KanbanError::LeaseRequired`，过期返回 `LeaseError::Expired`，携带他卡有效令牌返回 `LeaseError::CardMismatch`）。
    - Console 运维入口通过 `operator_override: true` 免除 `lease_token`，但仍受终态 `done` 与合法跃迁矩阵约束；卡片一旦进入 `done`、`backlog_ask` 或从 `in_progress` 退回 `ready`，均在同一事务内立即写入 `lease_revoked_at_ms = now_ms`。
 
 ---

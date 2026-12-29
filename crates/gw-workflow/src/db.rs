@@ -496,22 +496,17 @@ impl KanbanStore {
             return Err(KanbanError::ActiveBlocker(card.id));
         }
 
-        if !input.operator_override {
-            let requires_lease = matches!(
+        enforce_transition_lease(
+            &tx,
+            &card,
+            input.lease_token.as_deref(),
+            input.operator_override,
+            matches!(
                 card.column_state,
                 KanbanColumn::InProgress | KanbanColumn::AiReview
-            );
-            if requires_lease {
-                let raw = input
-                    .lease_token
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(KanbanError::LeaseRequired)?;
-                verify_card_lease(&tx, &card, raw, now_ms)?;
-            } else if let Some(raw) = input.lease_token.as_deref() {
-                verify_card_lease(&tx, &card, raw, now_ms)?;
-            }
-        }
+            ),
+            now_ms,
+        )?;
 
         let origin_model_family =
             normalize_optional_text(input.origin_model_family).or(card.origin_model_family.clone());
@@ -631,18 +626,17 @@ impl KanbanStore {
             });
         }
 
-        if !input.operator_override {
-            if card.has_active_lease(now_ms) {
-                let raw = input
-                    .lease_token
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(KanbanError::LeaseRequired)?;
-                verify_card_lease(&tx, &card, raw, now_ms)?;
-            } else if let Some(raw) = input.lease_token.as_deref() {
-                verify_card_lease(&tx, &card, raw, now_ms)?;
-            }
-        }
+        enforce_transition_lease(
+            &tx,
+            &card,
+            input.lease_token.as_deref(),
+            input.operator_override,
+            matches!(
+                card.column_state,
+                KanbanColumn::InProgress | KanbanColumn::AiReview
+            ) || card.has_unrevoked_lease_record(),
+            now_ms,
+        )?;
 
         let blocker = AskBlocker {
             question,
@@ -819,17 +813,14 @@ impl KanbanStore {
             });
         }
 
-        if !operator_override {
-            if card.has_active_lease(now_ms) {
-                let raw = lease_token
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(KanbanError::LeaseRequired)?;
-                verify_card_lease(&tx, &card, raw, now_ms)?;
-            } else if let Some(raw) = lease_token.as_deref() {
-                verify_card_lease(&tx, &card, raw, now_ms)?;
-            }
-        }
+        enforce_transition_lease(
+            &tx,
+            &card,
+            lease_token.as_deref(),
+            operator_override,
+            card.column_state == KanbanColumn::AiReview || card.has_unrevoked_lease_record(),
+            now_ms,
+        )?;
 
         let next_revoked_at = if card.has_unrevoked_lease_record() {
             Some(now_ms)
@@ -956,6 +947,28 @@ fn validate_dependencies_and_cycles(
 
     let mut marks = HashMap::new();
     dfs_cycle_check(card_id, &graph, &mut marks)
+}
+
+fn enforce_transition_lease(
+    conn: &Connection,
+    card: &CardRecord,
+    lease_token: Option<&str>,
+    operator_override: bool,
+    requires_lease: bool,
+    now_ms: i64,
+) -> Result<(), KanbanError> {
+    if operator_override {
+        return Ok(());
+    }
+    if requires_lease {
+        let raw = lease_token
+            .filter(|s| !s.is_empty())
+            .ok_or(KanbanError::LeaseRequired)?;
+        verify_card_lease(conn, card, raw, now_ms)?;
+    } else if let Some(raw) = lease_token {
+        verify_card_lease(conn, card, raw, now_ms)?;
+    }
+    Ok(())
 }
 
 fn verify_card_lease(
