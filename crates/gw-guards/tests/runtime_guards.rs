@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use gw_core::ChatMessageIr;
 use gw_guards::{
     fold_oversized_tool_messages, EscalationStage, FoldingPolicy, GuardError, LogArchiveStore,
@@ -385,8 +383,6 @@ fn thrashing_tracker_recognizes_diverse_failure_markers_and_ignores_extra_non_to
     assert!(!v_mid.suspend_thrashing);
 
     // Different failure resets streak to 1 instead of escalating
-    let mut diff_map = BTreeMap::new();
-    diff_map.insert("isError".to_string(), json!(true));
     let m2 = vec![
         msg(
             "tool",
@@ -403,7 +399,6 @@ fn thrashing_tracker_recognizes_diverse_failure_markers_and_ignores_extra_non_to
     let v_diff = tracker.evaluate(run, &m2);
     assert_eq!(v_diff.stage, EscalationStage::None);
     assert_eq!(v_diff.consecutive_similar_failures, 1);
-    let _ = diff_map;
 }
 
 #[test]
@@ -501,4 +496,129 @@ fn folding_policy_serde_defaults_fill_omitted_fields() {
     assert_eq!(parsed.fold_max_bytes, 16_384);
     assert_eq!(parsed.max_archived_blobs, 500);
     assert_eq!(parsed.max_archived_bytes, 64 * 1024 * 1024);
+}
+
+#[test]
+fn folded_oversized_http_retry_deduplicates_despite_fresh_blob_ids() {
+    let store = LogArchiveStore::open_in_memory_with_policy(FoldingPolicy {
+        fold_max_lines: 5,
+        fold_max_bytes: 128,
+        max_archived_blobs: 50,
+        max_archived_bytes: 1024 * 1024,
+    })
+    .expect("open");
+    let redactor = SecretRedactor::new();
+    let tracker = ThrashingTracker::new();
+    let run = Some("run_folded_retry");
+
+    let mut lines = Vec::new();
+    for i in 1..=25 {
+        if i == 12 {
+            lines.push("error[E0308]: mismatched types in src/lib.rs:12:9".to_string());
+        } else {
+            lines.push(format!("step {i} normal build output line"));
+        }
+    }
+    let raw_log = lines.join("\n");
+
+    let unfolded_request = vec![
+        msg("user", json!("run cargo check"), None),
+        msg("tool", json!(raw_log), Some("call_retry_1")),
+    ];
+
+    let mut attempt_1 = unfolded_request.clone();
+    let stats_1 =
+        fold_oversized_tool_messages(&mut attempt_1, run, &store, &redactor).expect("fold 1");
+    assert_eq!(stats_1.messages_folded, 1);
+    let v1 = tracker.evaluate(run, &attempt_1);
+    assert_eq!(v1.stage, EscalationStage::None);
+    assert_eq!(v1.consecutive_similar_failures, 1);
+    assert!(!v1.deduplicated_retry);
+
+    // Retry of the exact same un-folded request mints a new blob_<uuid>, but must deduplicate.
+    let mut attempt_2 = unfolded_request;
+    let stats_2 =
+        fold_oversized_tool_messages(&mut attempt_2, run, &store, &redactor).expect("fold 2");
+    assert_eq!(stats_2.messages_folded, 1);
+    assert_ne!(stats_1.blob_ids[0], stats_2.blob_ids[0]);
+
+    let v2 = tracker.evaluate(run, &attempt_2);
+    assert_eq!(v2.stage, EscalationStage::None);
+    assert_eq!(v2.consecutive_similar_failures, 1);
+    assert!(v2.deduplicated_retry);
+}
+
+#[test]
+fn folded_error_line_shift_from_9_to_42_advances_thrashing_stages_cleanly() {
+    let store = LogArchiveStore::open_in_memory_with_policy(FoldingPolicy {
+        fold_max_lines: 20,
+        fold_max_bytes: 512,
+        max_archived_blobs: 50,
+        max_archived_bytes: 1024 * 1024,
+    })
+    .expect("open");
+    let redactor = SecretRedactor::new();
+    let tracker = ThrashingTracker::new();
+    let run = Some("run_line_shift");
+
+    let build_log_with_error_at = |total_lines: usize, err_line: usize| {
+        (1..=total_lines)
+            .map(|i| {
+                if i == err_line {
+                    "error[E0599]: no method named `foo` on v2 sha256 http2 client".to_string()
+                } else {
+                    format!("step {i} normal output")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // Turn 1: identical error at line 9 (inside HEAD 1..=15)
+    let mut msgs1 = vec![msg(
+        "tool",
+        json!(build_log_with_error_at(60, 9)),
+        Some("c1"),
+    )];
+    let s1 = fold_oversized_tool_messages(&mut msgs1, run, &store, &redactor).expect("fold 1");
+    assert_eq!(s1.messages_folded, 1);
+    assert!(msgs1[0].content.as_str().is_some_and(|s| s.contains("L9:")));
+    let v1 = tracker.evaluate(run, &msgs1);
+    assert_eq!(v1.stage, EscalationStage::None);
+    assert_eq!(v1.consecutive_similar_failures, 1);
+
+    // Turn 2: identical error shifts to line 42 (outside HEAD, inside TAIL) -> Stage 1
+    let mut msgs2 = vec![
+        msgs1[0].clone(),
+        msg("assistant", json!("retrying"), None),
+        msg("tool", json!(build_log_with_error_at(65, 42)), Some("c2")),
+    ];
+    let s2 = fold_oversized_tool_messages(&mut msgs2, run, &store, &redactor).expect("fold 2");
+    assert_eq!(s2.messages_folded, 1);
+    assert!(msgs2[2]
+        .content
+        .as_str()
+        .is_some_and(|s| s.contains("L42:")));
+    let v2 = tracker.evaluate(run, &msgs2);
+    assert_eq!(v2.stage, EscalationStage::Stage1Reflection);
+    assert_eq!(v2.consecutive_similar_failures, 2);
+
+    // Turn 3: identical error shifts to line 30 (middle, neither HEAD nor TAIL) -> Stage 2
+    let mut msgs3 = vec![
+        msgs2[0].clone(),
+        msgs2[1].clone(),
+        msgs2[2].clone(),
+        msg("assistant", json!("retrying again"), None),
+        msg("tool", json!(build_log_with_error_at(70, 30)), Some("c3")),
+    ];
+    let s3 = fold_oversized_tool_messages(&mut msgs3, run, &store, &redactor).expect("fold 3");
+    assert_eq!(s3.messages_folded, 1);
+    assert!(msgs3[4]
+        .content
+        .as_str()
+        .is_some_and(|s| s.contains("L30:")));
+    let v3 = tracker.evaluate(run, &msgs3);
+    assert_eq!(v3.stage, EscalationStage::Stage2SpotEscalation);
+    assert_eq!(v3.consecutive_similar_failures, 3);
+    assert!(v3.spot_escalate_single_turn);
 }
