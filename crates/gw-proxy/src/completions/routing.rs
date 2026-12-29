@@ -1,8 +1,15 @@
-use gw_core::{ActiveTier, ModelAliasConfig, ResolvedModelPricing, TrackConfig, WorkflowScene};
+use gw_core::{
+    ActiveTier, ModelAliasConfig, ProjectClassification, ResolvedModelPricing, TrackConfig,
+    WorkflowScene,
+};
 use gw_workflow::{
     extract_model_family, select_heterogeneous_candidate, CardLeaseContext, HeterogeneousCandidate,
 };
 
+pub(super) use super::track_selection::{
+    effective_track_order_key, resolve_governance_route_context, select_eligible_tracks,
+    GovernanceRouteContext,
+};
 use crate::error::ApiError;
 use crate::headers::InboundWorkflowHeaders;
 use crate::ProxyState;
@@ -54,13 +61,20 @@ pub(super) fn resolve_target_candidates<'a>(
     state: &'a ProxyState,
     inbound_model: &str,
     effective_scene: WorkflowScene,
-    effective_classification: gw_core::ProjectClassification,
+    effective_classification: ProjectClassification,
     origin_family: Option<&str>,
     spot_escalate_single_turn: bool,
+    gov: &GovernanceRouteContext,
 ) -> Result<Vec<ResolvedTarget<'a>>, ApiError> {
     let alias_match = state.config.model_aliases.get(inbound_model);
-    let available_tracks =
-        select_eligible_tracks(state, effective_classification, inbound_model, alias_match)?;
+    let available_tracks = select_eligible_tracks(
+        state,
+        effective_scene,
+        effective_classification,
+        inbound_model,
+        alias_match,
+        gov,
+    )?;
 
     let mut primary_candidates: Vec<ResolvedTarget<'a>> = available_tracks
         .iter()
@@ -144,7 +158,7 @@ fn pick_spot_escalation_target<'a>(
     available_tracks: &[&'a TrackConfig],
     origin_family: Option<&str>,
 ) -> Option<ResolvedTarget<'a>> {
-    let mut best: Option<(u32, u8, String, ResolvedTarget<'a>)> = None;
+    let mut best: Option<((bool, u32), u8, String, ResolvedTarget<'a>)> = None;
 
     for (alias_name, alias) in &state.config.model_aliases {
         let Some(track) = available_tracks
@@ -154,14 +168,14 @@ fn pick_spot_escalation_target<'a>(
         else {
             continue;
         };
-        let alias_tier = alias.tier.unwrap_or(track.tier);
-        if alias_tier != ActiveTier::FlagshipMinimal {
+        if alias.tier.unwrap_or(track.tier) != ActiveTier::FlagshipMinimal {
             continue;
         }
         let family = alias_model_family(alias);
         if origin_family.is_some_and(|orig| family == orig) {
             continue;
         }
+        let order_key = effective_track_order_key(&state.health_registry, track);
         let prefer_rank = u8::from(alias_name != "flagship-default");
         let candidate = ResolvedTarget {
             track,
@@ -172,18 +186,19 @@ fn pick_spot_escalation_target<'a>(
         };
         let should_replace = match &best {
             None => true,
-            Some((best_prio, best_rank, best_name, _)) => {
-                (track.priority, prefer_rank, alias_name) < (*best_prio, *best_rank, best_name)
+            Some((best_key, best_rank, best_name, _)) => {
+                (order_key, prefer_rank, alias_name) < (*best_key, *best_rank, best_name)
             }
         };
         if should_replace {
-            best = Some((track.priority, prefer_rank, alias_name.clone(), candidate));
+            best = Some((order_key, prefer_rank, alias_name.clone(), candidate));
         }
     }
 
     best.map(|(_, _, _, target)| target)
 }
 
+#[allow(clippy::too_many_lines)]
 fn pick_heterogeneous_review_target<'a>(
     state: &'a ProxyState,
     available_tracks: &[&'a TrackConfig],
@@ -193,6 +208,7 @@ fn pick_heterogeneous_review_target<'a>(
 ) -> Result<ResolvedTarget<'a>, ApiError> {
     struct CandidateRow<'a> {
         hc: HeterogeneousCandidate,
+        demoted: bool,
         track: &'a TrackConfig,
         model_label: String,
         effective_tier: ActiveTier,
@@ -209,19 +225,20 @@ fn pick_heterogeneous_review_target<'a>(
         else {
             continue;
         };
+        let (demoted, eff_prio) = effective_track_order_key(&state.health_registry, track);
         let tier = if force_flagship {
             ActiveTier::FlagshipMinimal
         } else {
             alias.tier.unwrap_or(track.tier)
         };
-        let family = alias_model_family(alias);
         rows.push(CandidateRow {
             hc: HeterogeneousCandidate {
                 model_id: alias.upstream_model.clone(),
-                family,
+                family: alias_model_family(alias),
                 track_id: track.id.clone(),
-                priority: track.priority,
+                priority: eff_prio,
             },
+            demoted,
             track,
             model_label: alias_name.clone(),
             effective_tier: tier,
@@ -234,6 +251,7 @@ fn pick_heterogeneous_review_target<'a>(
 
     if !state.config.model_aliases.contains_key(inbound_model) {
         for &track in available_tracks {
+            let (demoted, eff_prio) = effective_track_order_key(&state.health_registry, track);
             let upstream = resolve_upstream_model(inbound_model, None, track);
             let family = extract_model_family(&upstream);
             let tier = if force_flagship {
@@ -246,8 +264,9 @@ fn pick_heterogeneous_review_target<'a>(
                     model_id: upstream,
                     family,
                     track_id: track.id.clone(),
-                    priority: track.priority,
+                    priority: eff_prio,
                 },
+                demoted,
                 track,
                 model_label: inbound_model.to_string(),
                 effective_tier: tier,
@@ -259,12 +278,14 @@ fn pick_heterogeneous_review_target<'a>(
 
     rows.sort_by(|a, b| {
         (
+            a.demoted,
             a.hc.priority,
             a.rank_review_alias,
             a.rank_flagship,
             &a.model_label,
         )
             .cmp(&(
+                b.demoted,
                 b.hc.priority,
                 b.rank_review_alias,
                 b.rank_flagship,
@@ -295,100 +316,6 @@ fn pick_heterogeneous_review_target<'a>(
         effective_tier: matched.effective_tier,
         family: matched.hc.family,
     })
-}
-
-fn select_eligible_tracks<'a>(
-    state: &'a ProxyState,
-    project_classification: gw_core::ProjectClassification,
-    inbound_model: &str,
-    alias_match: Option<&ModelAliasConfig>,
-) -> Result<Vec<&'a TrackConfig>, ApiError> {
-    if state.config.tracks.is_empty() {
-        return Err(ApiError::service_unavailable(
-            "no_tracks_configured",
-            "no compute tracks configured",
-        ));
-    }
-
-    let ordered_tracks = select_ordered_tracks(
-        &state.config.tracks,
-        inbound_model,
-        alias_match.map(|a| a.track.as_str()),
-    );
-
-    if let Some(alias) = alias_match {
-        if let Some(pinned) = ordered_tracks.iter().find(|t| t.id == alias.track) {
-            if !pinned.trust_level.allows(project_classification) {
-                return Err(ApiError::forbidden(
-                    "classification_sluice_blocked",
-                    format!(
-                        "classification `{}` cannot route to track `{}` (trust_level `{}`)",
-                        project_classification.as_header_value(),
-                        pinned.id,
-                        pinned.trust_level.as_header_value()
-                    ),
-                ));
-            }
-        }
-    }
-
-    let sluice_allowed: Vec<&TrackConfig> = ordered_tracks
-        .into_iter()
-        .filter(|track| track.trust_level.allows(project_classification))
-        .collect();
-
-    if sluice_allowed.is_empty() {
-        return Err(ApiError::forbidden(
-            "classification_sluice_blocked",
-            format!(
-                "all configured compute tracks are blocked by Classification Sluice for `{}`",
-                project_classification.as_header_value()
-            ),
-        ));
-    }
-
-    let available_tracks: Vec<&TrackConfig> = sluice_allowed
-        .into_iter()
-        .filter(|track| state.health_registry.is_available(&track.id))
-        .collect();
-
-    if available_tracks.is_empty() {
-        return Err(ApiError::service_unavailable(
-            "no_available_tracks",
-            "all classification-eligible compute tracks are currently unconfigured or circuit-open",
-        ));
-    }
-
-    Ok(available_tracks)
-}
-
-fn select_ordered_tracks<'a>(
-    tracks: &'a [TrackConfig],
-    inbound_model: &str,
-    alias_track_id: Option<&str>,
-) -> Vec<&'a TrackConfig> {
-    let mut primary_id = alias_track_id.map(str::to_string);
-    if primary_id.is_none() {
-        if let Some((prefix, _)) = inbound_model.split_once('/') {
-            if let Some(found) = tracks
-                .iter()
-                .find(|t| t.id == prefix || t.provider == prefix)
-            {
-                primary_id = Some(found.id.clone());
-            }
-        }
-    }
-
-    let mut ordered: Vec<&TrackConfig> = tracks.iter().collect();
-    ordered.sort_by(|a, b| {
-        let a_primary = primary_id.as_deref() == Some(a.id.as_str());
-        let b_primary = primary_id.as_deref() == Some(b.id.as_str());
-        b_primary
-            .cmp(&a_primary)
-            .then_with(|| a.priority.cmp(&b.priority))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    ordered
 }
 
 fn resolve_upstream_model(

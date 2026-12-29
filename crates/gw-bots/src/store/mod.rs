@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::approval::{
-    apply_dicl_promotion, apply_pseudonym_rule, apply_route_policy, apply_skill_patch,
+    apply_pseudonym_rule, apply_route_policy, apply_skill_patch, prepare_dicl_promotion,
 };
 use crate::error::BotError;
 use crate::model::{
@@ -201,7 +201,10 @@ impl ProposalStore {
     }
 
     /// Atomically validates `status == 'pending'` and executes the deterministic 4-category
-    /// approval side-effect inside an `Immediate` write transaction, rolling back cleanly on error.
+    /// approval side-effect. For `dicl_promotion`, atomically claims `status = 'approved'` inside
+    /// `TransactionBehavior::Immediate`, releases the SQLite file write lock so same-file
+    /// `SqliteMemoryStore` will not deadlock while holding the in-process mutex, and executes an
+    /// immediate compensating `status = 'pending'` rollback if `DiclPromotionSink` fails.
     pub fn approve_proposal(&self, id: &str, now_ms: i64) -> Result<BotProposal, BotError> {
         let mut conn = self.lock_conn()?;
         let tx = conn
@@ -216,13 +219,49 @@ impl ProposalStore {
             });
         }
 
+        if proposal.category == ProposalCategory::DiclPromotion {
+            let (sink, payload) =
+                prepare_dicl_promotion(&proposal, self.dicl_sink.as_deref(), &self.redactor)?;
+            let changed = tx
+                .execute(
+                    "UPDATE bot_proposals
+                     SET status = 'approved', decided_at_ms = ?2
+                     WHERE id = ?1 AND status = 'pending'",
+                    params![proposal.id, now_ms],
+                )
+                .map_err(|err| BotError::Storage(err.to_string()))?;
+            if changed != 1 {
+                let latest = fetch_proposal_required(&tx, &proposal.id, &self.redactor)?;
+                return Err(BotError::ProposalNotPending {
+                    id: latest.id,
+                    status: latest.status.as_str().to_string(),
+                });
+            }
+            let updated = fetch_proposal_required(&tx, &proposal.id, &self.redactor)?;
+            tx.commit()
+                .map_err(|err| BotError::Storage(err.to_string()))?;
+
+            if let Err(sink_err) = sink.promote_dicl(&proposal.id, &payload, now_ms) {
+                if let Ok(comp_tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+                {
+                    let _ = comp_tx.execute(
+                        "UPDATE bot_proposals
+                         SET status = 'pending', decided_at_ms = NULL
+                         WHERE id = ?1 AND status = 'approved'",
+                        params![proposal.id],
+                    );
+                    let _ = comp_tx.commit();
+                }
+                return Err(sink_err);
+            }
+            return Ok(updated);
+        }
+
         match proposal.category {
             ProposalCategory::SkillPatch => {
                 apply_skill_patch(&proposal, &self.skills_dirs, &self.redactor)?;
             }
-            ProposalCategory::DiclPromotion => {
-                apply_dicl_promotion(&proposal, self.dicl_sink.as_deref(), &self.redactor, now_ms)?;
-            }
+            ProposalCategory::DiclPromotion => {}
             ProposalCategory::PseudonymRule => {
                 apply_pseudonym_rule(
                     &tx,
@@ -246,7 +285,7 @@ impl ProposalStore {
         tx.execute(
             "UPDATE bot_proposals
              SET status = 'approved', decided_at_ms = ?2
-             WHERE id = ?1",
+             WHERE id = ?1 AND status = 'pending'",
             params![proposal.id, now_ms],
         )
         .map_err(|err| BotError::Storage(err.to_string()))?;

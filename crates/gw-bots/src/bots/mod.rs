@@ -1,5 +1,6 @@
 pub(crate) mod canary_transport;
 pub(crate) mod flywheel_eval;
+mod helpers;
 pub(crate) mod memory_gardener;
 pub(crate) mod secops_auditor;
 pub(crate) mod shadow_replay;
@@ -25,6 +26,10 @@ use crate::store::ProposalStore;
 
 use self::canary_transport::{CanaryProbeTarget, CanaryTransport, MockCanaryTransport};
 use self::flywheel_eval::FlywheelEvalBot;
+use self::helpers::{
+    build_run_record, event_owner, record_deferred_runs_sync, run_blocking_bot_op,
+};
+pub(crate) use self::helpers::{flatten_single_line, scrub_bearer_and_secrets};
 use self::memory_gardener::MemoryGardenerBot;
 use self::secops_auditor::{SecOpsAuditorBot, SecOpsAuditorConfig};
 use self::shadow_replay::{ShadowReplayCase, ShadowReplayHook, ShadowReplaySummary};
@@ -91,11 +96,11 @@ pub struct ScavengerBotRuntime {
     canary_transport: Arc<dyn CanaryTransport>,
     canary_targets: Vec<CanaryProbeTarget>,
     maintenance_target: Arc<dyn MemoryMaintenanceTarget>,
-    flywheel: FlywheelEvalBot,
-    sre_finops: SreFinOpsBot,
-    skill_smith: SkillSmithBot,
-    secops: SecOpsAuditorBot,
-    memory_gardener: MemoryGardenerBot,
+    flywheel: Arc<FlywheelEvalBot>,
+    sre_finops: Arc<SreFinOpsBot>,
+    skill_smith: Arc<SkillSmithBot>,
+    secops: Arc<SecOpsAuditorBot>,
+    memory_gardener: Arc<MemoryGardenerBot>,
 }
 
 impl std::fmt::Debug for ScavengerBotRuntime {
@@ -123,11 +128,11 @@ impl ScavengerBotRuntime {
             policy,
             store,
             redactor,
-            flywheel: FlywheelEvalBot::new(),
-            sre_finops: SreFinOpsBot::new(config.sre_finops.clone()),
-            skill_smith: SkillSmithBot::new(config.skill_smith),
-            secops: SecOpsAuditorBot::new(config.secops_auditor.clone()),
-            memory_gardener: MemoryGardenerBot::new(config.workspace_root.clone()),
+            flywheel: Arc::new(FlywheelEvalBot::new()),
+            sre_finops: Arc::new(SreFinOpsBot::new(config.sre_finops.clone())),
+            skill_smith: Arc::new(SkillSmithBot::new(config.skill_smith)),
+            secops: Arc::new(SecOpsAuditorBot::new(config.secops_auditor.clone())),
+            memory_gardener: Arc::new(MemoryGardenerBot::new(config.workspace_root.clone())),
             config,
             health_registry: Arc::new(TrackHealthRegistry::default()),
             canary_transport: Arc::new(MockCanaryTransport::new()),
@@ -138,10 +143,10 @@ impl ScavengerBotRuntime {
 
     #[must_use]
     pub fn with_config(mut self, config: ScavengerBotConfig) -> Self {
-        self.sre_finops = SreFinOpsBot::new(config.sre_finops.clone());
-        self.skill_smith = SkillSmithBot::new(config.skill_smith);
-        self.secops = SecOpsAuditorBot::new(config.secops_auditor.clone());
-        self.memory_gardener = MemoryGardenerBot::new(config.workspace_root.clone());
+        self.sre_finops = Arc::new(SreFinOpsBot::new(config.sre_finops.clone()));
+        self.skill_smith = Arc::new(SkillSmithBot::new(config.skill_smith));
+        self.secops = Arc::new(SecOpsAuditorBot::new(config.secops_auditor.clone()));
+        self.memory_gardener = Arc::new(MemoryGardenerBot::new(config.workspace_root.clone()));
         self.config = config;
         self
     }
@@ -154,7 +159,7 @@ impl ScavengerBotRuntime {
 
     #[must_use]
     pub fn with_shadow_replay_hook(mut self, hook: Arc<dyn ShadowReplayHook>) -> Self {
-        self.flywheel = self.flywheel.with_shadow_replay_hook(hook);
+        self.flywheel = Arc::new(FlywheelEvalBot::new().with_shadow_replay_hook(hook));
         self
     }
 
@@ -178,14 +183,14 @@ impl ScavengerBotRuntime {
 
     #[must_use]
     pub fn with_workspace_root(mut self, workspace_root: PathBuf) -> Self {
-        self.memory_gardener
-            .set_workspace_root(workspace_root.clone());
+        self.memory_gardener = Arc::new(MemoryGardenerBot::new(workspace_root.clone()));
         self.config.workspace_root = workspace_root;
         self
     }
 
     /// Evaluates offline/shadow replay cases through the attached [`ShadowReplayHook`],
-    /// scrubs all notes with [`SecretRedactor`], and records a `flywheel_eval` `bot_runs` entry.
+    /// scrubs all notes with [`SecretRedactor`], and records a `flywheel_eval` `bot_runs` entry
+    /// inside `tokio::task::spawn_blocking`.
     pub async fn run_shadow_replay(
         &self,
         cases: &[ShadowReplayCase],
@@ -212,12 +217,14 @@ impl ScavengerBotRuntime {
                 summary.total_cases, summary.passed_cases, summary.regressions
             ),
         };
-        self.store.record_bot_run(&record)?;
+        let store = self.store.clone();
+        run_blocking_bot_op(move || store.record_bot_run(&record)).await?;
         Ok(summary)
     }
 
     /// Runs one scavenger cycle for `filter` (or all 5 bots when `None`), respecting `ScavengerPolicy`
-    /// unless `force == true`, and recording every run (including `deferred_by_load`) in `bot_runs`.
+    /// unless `force == true`, offloading all synchronous `ProposalStore`, `std::fs`, and
+    /// `MemoryMaintenanceTarget` work onto `tokio::task::spawn_blocking`.
     pub async fn run_cycle(
         &self,
         filter: Option<BotKind>,
@@ -227,7 +234,11 @@ impl ScavengerBotRuntime {
         let selected_bots = filter.map_or_else(|| BotKind::ALL.to_vec(), |kind| vec![kind]);
         let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
         if !force && !self.policy.can_scavenge(&self.activity_tracker, now_u64) {
-            return self.record_deferred_runs(selected_bots, now_ms);
+            let store = self.store.clone();
+            return run_blocking_bot_op(move || {
+                record_deferred_runs_sync(&store, selected_bots, now_ms)
+            })
+            .await;
         }
 
         let events = self.collect_events_for(&selected_bots)?;
@@ -241,11 +252,12 @@ impl ScavengerBotRuntime {
                 .cloned()
                 .collect();
 
-            let (record, maybe_brief) = self.execute_bot(kind, &bot_events, now_ms).await?;
+            let (record, maybe_brief) = self
+                .execute_and_persist_bot(kind, bot_events, now_ms)
+                .await?;
             if let Some(brief) = maybe_brief {
                 latest_brief = Some(brief);
             }
-            self.store.record_bot_run(&record)?;
             runs.push(record);
         }
 
@@ -256,96 +268,95 @@ impl ScavengerBotRuntime {
         })
     }
 
-    fn record_deferred_runs(
-        &self,
-        selected_bots: Vec<BotKind>,
-        now_ms: i64,
-    ) -> Result<BotCycleReport, BotError> {
-        let mut deferred_runs = Vec::with_capacity(selected_bots.len());
-        for kind in selected_bots {
-            let record = BotRunRecord {
-                id: format!("run_{}", Uuid::new_v4().simple()),
-                bot_kind: kind,
-                started_at_ms: now_ms,
-                completed_at_ms: now_ms,
-                deferred_by_load: true,
-                events_processed: 0,
-                proposals_created: 0,
-                alerts_raised: 0,
-                morning_brief_json: None,
-                summary: "deferred by foreground load policy".to_string(),
-            };
-            self.store.record_bot_run(&record)?;
-            deferred_runs.push(record);
-        }
-        Ok(BotCycleReport {
-            deferred_by_load: true,
-            runs: deferred_runs,
-            morning_brief: None,
-        })
-    }
-
-    async fn execute_bot(
+    async fn execute_and_persist_bot(
         &self,
         kind: BotKind,
-        bot_events: &[GatewayRuntimeEvent],
+        bot_events: Vec<GatewayRuntimeEvent>,
         now_ms: i64,
     ) -> Result<(BotRunRecord, Option<MorningBrief>), BotError> {
+        let store = self.store.clone();
+        let redactor = Arc::clone(&self.redactor);
+
         match kind {
             BotKind::FlywheelEval => {
-                let stats = FlywheelEvalBot::process_events(
-                    bot_events,
-                    &self.store,
-                    &self.redactor,
-                    now_ms,
-                )?;
-                Ok((build_run_record(kind, now_ms, stats, None), None))
+                run_blocking_bot_op(move || {
+                    let stats =
+                        FlywheelEvalBot::process_events(&bot_events, &store, &redactor, now_ms)?;
+                    let record = build_run_record(kind, now_ms, stats, None);
+                    store.record_bot_run(&record)?;
+                    Ok((record, None))
+                })
+                .await
             }
             BotKind::SreFinOps => {
-                let stats = self
+                let canary_failures = self
                     .sre_finops
-                    .run(
-                        bot_events,
-                        &self.canary_targets,
-                        self.canary_transport.as_ref(),
-                        &self.health_registry,
-                        &self.store,
+                    .probe_canary_targets(&self.canary_targets, self.canary_transport.as_ref())
+                    .await;
+                let probed_count = self.canary_targets.len();
+                let sre = Arc::clone(&self.sre_finops);
+                let health = Arc::clone(&self.health_registry);
+                run_blocking_bot_op(move || {
+                    let stats = sre.finalize_synchronous(
+                        probed_count,
+                        &canary_failures,
+                        &bot_events,
+                        &health,
+                        &store,
                         now_ms,
-                    )
-                    .await?;
-                Ok((build_run_record(kind, now_ms, stats, None), None))
+                    )?;
+                    let record = build_run_record(kind, now_ms, stats, None);
+                    store.record_bot_run(&record)?;
+                    Ok((record, None))
+                })
+                .await
             }
             BotKind::SkillSmith => {
-                let stats = self.skill_smith.process_events(
-                    bot_events,
-                    &self.store,
-                    &self.redactor,
-                    now_ms,
-                )?;
-                Ok((build_run_record(kind, now_ms, stats, None), None))
+                let skill_smith = Arc::clone(&self.skill_smith);
+                run_blocking_bot_op(move || {
+                    let stats =
+                        skill_smith.process_events(&bot_events, &store, &redactor, now_ms)?;
+                    let record = build_run_record(kind, now_ms, stats, None);
+                    store.record_bot_run(&record)?;
+                    Ok((record, None))
+                })
+                .await
             }
             BotKind::SecOpsAuditor => {
-                let stats = self
-                    .secops
-                    .process_events(bot_events, &self.store, now_ms)?;
-                Ok((build_run_record(kind, now_ms, stats, None), None))
+                let secops = Arc::clone(&self.secops);
+                run_blocking_bot_op(move || {
+                    let stats = secops.process_events(&bot_events, &store, now_ms)?;
+                    let record = build_run_record(kind, now_ms, stats, None);
+                    store.record_bot_run(&record)?;
+                    Ok((record, None))
+                })
+                .await
             }
             BotKind::MemoryGardener => {
-                let (stats, brief) = self.memory_gardener.run(
-                    bot_events,
-                    self.maintenance_target.as_ref(),
-                    &self.store,
-                    &self.redactor,
-                    now_ms,
-                )?;
-                let brief_json = serde_json::to_string(&brief)
-                    .map_err(|err| BotError::Serialization(err.to_string()))?;
-                Ok((
-                    build_run_record(kind, now_ms, stats, Some(brief_json)),
-                    Some(brief),
-                ))
+                let gardener = Arc::clone(&self.memory_gardener);
+                let maintenance = Arc::clone(&self.maintenance_target);
+                run_blocking_bot_op(move || {
+                    let (stats, brief) = gardener.run(
+                        &bot_events,
+                        maintenance.as_ref(),
+                        &store,
+                        &redactor,
+                        now_ms,
+                    )?;
+                    let brief_json = serde_json::to_string(&brief)
+                        .map_err(|err| BotError::Serialization(err.to_string()))?;
+                    let record = build_run_record(kind, now_ms, stats, Some(brief_json));
+                    store.record_bot_run(&record)?;
+                    Ok((record, Some(brief)))
+                })
+                .await
             }
         }
+    }
+
+    #[must_use]
+    pub fn staged_events_len(&self) -> usize {
+        self.staged_events.lock().map_or(0, |g| g.len())
     }
 
     pub fn status_snapshot(&self, now_ms: i64) -> Result<BotStatusSnapshot, BotError> {
@@ -374,7 +385,11 @@ impl ScavengerBotRuntime {
         mut shutdown: watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
+            let safe_interval = interval.max(Duration::from_millis(1));
+            let mut ticker = tokio::time::interval_at(
+                tokio::time::Instant::now() + safe_interval,
+                safe_interval,
+            );
             loop {
                 tokio::select! {
                     _ = shutdown.changed() => {
@@ -419,56 +434,4 @@ impl ScavengerBotRuntime {
         }
         Ok(matching)
     }
-}
-
-const fn event_owner(event: &GatewayRuntimeEvent) -> BotKind {
-    match event {
-        GatewayRuntimeEvent::SpotEscalationRecovered { .. } => BotKind::FlywheelEval,
-        GatewayRuntimeEvent::TelemetrySampled { .. } => BotKind::SreFinOps,
-        GatewayRuntimeEvent::ToolLoweringFailed { .. }
-        | GatewayRuntimeEvent::KanbanReviewRejected { .. } => BotKind::SkillSmith,
-        GatewayRuntimeEvent::OutboundPromptMirrored { .. } => BotKind::SecOpsAuditor,
-        GatewayRuntimeEvent::KanbanCardCompleted { .. } => BotKind::MemoryGardener,
-    }
-}
-
-fn build_run_record(
-    bot_kind: BotKind,
-    now_ms: i64,
-    stats: BotStepStats,
-    morning_brief_json: Option<String>,
-) -> BotRunRecord {
-    BotRunRecord {
-        id: format!("run_{}", Uuid::new_v4().simple()),
-        bot_kind,
-        started_at_ms: now_ms,
-        completed_at_ms: now_ms,
-        deferred_by_load: false,
-        events_processed: stats.events_processed,
-        proposals_created: stats.proposals_created,
-        alerts_raised: stats.alerts_raised,
-        morning_brief_json,
-        summary: stats.summary,
-    }
-}
-
-pub(crate) fn scrub_bearer_and_secrets(
-    raw: &str,
-    bearer: Option<&str>,
-    redactor: Option<&SecretRedactor>,
-) -> String {
-    let without_bearer = match bearer {
-        Some(tok) if !tok.is_empty() => raw.replace(tok, gw_vault::REDACTION_MARKER),
-        _ => raw.to_string(),
-    };
-    match redactor {
-        Some(r) => r.redact(&without_bearer),
-        None => without_bearer,
-    }
-}
-
-pub(crate) fn flatten_single_line(s: &str) -> String {
-    s.chars()
-        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
-        .collect()
 }

@@ -1,8 +1,10 @@
 //! Single-binary CLI entry point (`gw`) for Agentic AI Gateway.
 
 mod attach;
+mod bot;
 mod cli;
 mod error;
+mod m3_wiring;
 mod report;
 mod secret;
 mod serve;
@@ -68,6 +70,12 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
             let mut stdout_lock = stdout.lock();
             report::run_report(&args, &mut stdout_lock)
         }
+        Command::Bot(args) => {
+            let mut buf = Vec::new();
+            bot::run_bot(&args, &mut buf).await?;
+            std::io::Write::write_all(&mut std::io::stdout().lock(), &buf)?;
+            Ok(())
+        }
     }
 }
 
@@ -76,7 +84,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
 
-    use crate::cli::SecretAction;
+    use crate::cli::{BotAction, SecretAction};
 
     use super::*;
 
@@ -166,6 +174,85 @@ mod tests {
             Command::Secret(ref a)
                 if a.config == Some(PathBuf::from("configs/gateway.example.yaml"))
                     && matches!(a.action, SecretAction::Check { ref name } if name == "nvidia_nim")
+        ));
+    }
+
+    #[test]
+    fn cli_parses_all_m3_bot_subcommands() {
+        let list = Cli::try_parse_from([
+            "gw",
+            "bot",
+            "list",
+            "--status",
+            "pending",
+            "--db",
+            "data/test.db",
+            "--json",
+        ])
+        .expect("parse gw bot list");
+        assert!(matches!(
+            list.command,
+            Command::Bot(ref a)
+                if a.json
+                    && a.db == Some(PathBuf::from("data/test.db"))
+                    && matches!(a.action, BotAction::List { status: Some(ref s) } if s == "pending")
+        ));
+
+        let inspect =
+            Cli::try_parse_from(["gw", "bot", "inspect", "prop_123"]).expect("parse inspect");
+        assert!(matches!(
+            inspect.command,
+            Command::Bot(ref a)
+                if matches!(a.action, BotAction::Inspect { ref proposal_id } if proposal_id == "prop_123")
+        ));
+
+        let approve = Cli::try_parse_from(["gw", "bot", "approve", "prop_123", "--json"])
+            .expect("parse approve");
+        assert!(matches!(
+            approve.command,
+            Command::Bot(ref a)
+                if a.json
+                    && matches!(a.action, BotAction::Approve { ref proposal_id } if proposal_id == "prop_123")
+        ));
+
+        let reject = Cli::try_parse_from([
+            "gw",
+            "bot",
+            "reject",
+            "prop_123",
+            "--reason",
+            "out of scope",
+        ])
+        .expect("parse reject");
+        assert!(matches!(
+            reject.command,
+            Command::Bot(ref a)
+                if matches!(
+                    a.action,
+                    BotAction::Reject { ref proposal_id, reason: Some(ref r) }
+                    if proposal_id == "prop_123" && r == "out of scope"
+                )
+        ));
+
+        let run = Cli::try_parse_from([
+            "gw",
+            "bot",
+            "run",
+            "--bot",
+            "memory_gardener",
+            "--force",
+            "--config",
+            "configs/gateway.example.yaml",
+        ])
+        .expect("parse run");
+        assert!(matches!(
+            run.command,
+            Command::Bot(ref a)
+                if a.config == Some(PathBuf::from("configs/gateway.example.yaml"))
+                    && matches!(
+                        a.action,
+                        BotAction::Run { bot: Some(ref b), force: true } if b == "memory_gardener"
+                    )
         ));
     }
 }

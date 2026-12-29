@@ -22,6 +22,8 @@ pub(crate) enum Command {
     Attach(AttachArgs),
     /// Print terminal or JSON telemetry cost-savings and track health report from SQLite.
     Report(ReportArgs),
+    /// Manage `Scavenger Bot` proposals (`list`, `inspect`, `approve`, `reject`) and manual cycles (`run`).
+    Bot(BotArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -108,4 +110,56 @@ pub(crate) struct ReportArgs {
     /// Emit machine-readable JSON matching `TelemetrySnapshot`.
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct BotArgs {
+    /// Path to `gateway.yaml` configuration file.
+    #[arg(long, global = true)]
+    pub(crate) config: Option<PathBuf>,
+    /// Optional override for SQLite database path (defaults to `storage.sqlite_path` from config).
+    #[arg(long, global = true)]
+    pub(crate) db: Option<PathBuf>,
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+    #[command(subcommand)]
+    pub(crate) action: BotAction,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub(crate) enum BotAction {
+    /// List staged `Scavenger Bot` proposals (`pending`, `approved`, or `rejected`).
+    List {
+        /// Optional status filter (`pending`, `approved`, `rejected`).
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Inspect full proposal metadata and diff for `<proposal_id>`.
+    Inspect {
+        /// Proposal identifier (e.g. `prop_...`).
+        proposal_id: String,
+    },
+    /// Atomically approve a pending proposal and execute its deterministic side-effect.
+    Approve {
+        /// Proposal identifier (e.g. `prop_...`).
+        proposal_id: String,
+    },
+    /// Reject a pending proposal with an optional audit reason.
+    Reject {
+        /// Proposal identifier (e.g. `prop_...`).
+        proposal_id: String,
+        /// Optional rejection rationale persisted in `bot_proposals.decision_reason`.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Execute one `Scavenger Bot` cycle (`all` or a single `BotKind`).
+    Run {
+        /// Target bot role (`all`, `flywheel_eval`, `sre_finops`, `skill_smith`, `secops_auditor`, `memory_gardener`).
+        #[arg(long)]
+        bot: Option<String>,
+        /// Bypass `ScavengerPolicy` idle quiet-window backoff.
+        #[arg(long)]
+        force: bool,
+    },
 }

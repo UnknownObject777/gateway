@@ -1,4 +1,4 @@
-//! `Control Plane` MCP server (`/mcp` Streamable HTTP), M1 tools, and `mcp-stdio` bridge.
+//! `Control Plane` MCP server (`/mcp` Streamable HTTP), M1–M3 tools, and `mcp-stdio` bridge.
 
 mod error;
 mod server;
@@ -10,8 +10,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use gw_core::{HealthStatus, TelemetrySink, TelemetrySnapshot, TrackHealthRegistry};
+use gw_bots::BotEventBus;
+use gw_core::{
+    HealthStatus, MemoryConfig, ProjectClassification, RouteTrustLevel, TelemetrySink,
+    TelemetrySnapshot, TrackHealthRegistry,
+};
 use gw_guards::LogArchiveStore;
+use gw_memory::{MemoryBackend, SleepCycleWorker};
 use gw_vault::SecretRedactor;
 use gw_workflow::KanbanStore;
 use serde_json::Value;
@@ -20,8 +25,36 @@ pub use error::McpError;
 pub use skills::{SkillSummary, SkillsListOutput, SkillsReadOutput, MAX_SKILL_BYTES};
 pub use stdio_bridge::run_mcp_stdio;
 
-/// Shared `Control Plane` handle backing `/mcp` Streamable HTTP and M1/M2 governance tools.
-#[derive(Debug, Clone)]
+/// `[C1]` `Classification Sluice` ceiling, write floor, and egress trust policy for `/mcp` memory tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryMcpPolicy {
+    pub mcp_max_classification: ProjectClassification,
+    pub mcp_min_write_classification: ProjectClassification,
+    pub mcp_trust_level: RouteTrustLevel,
+}
+
+impl Default for MemoryMcpPolicy {
+    fn default() -> Self {
+        Self {
+            mcp_max_classification: ProjectClassification::InternalL2,
+            mcp_min_write_classification: ProjectClassification::InternalL2,
+            mcp_trust_level: RouteTrustLevel::Verified3rd,
+        }
+    }
+}
+
+impl From<&MemoryConfig> for MemoryMcpPolicy {
+    fn from(cfg: &MemoryConfig) -> Self {
+        Self {
+            mcp_max_classification: cfg.mcp_max_classification,
+            mcp_min_write_classification: cfg.mcp_min_write_classification,
+            mcp_trust_level: cfg.mcp_trust_level,
+        }
+    }
+}
+
+/// Shared `Control Plane` handle backing `/mcp` Streamable HTTP and M1–M3 governance tools.
+#[derive(Clone)]
 pub struct ControlPlane {
     bind_addr: String,
     skills_dirs: Vec<PathBuf>,
@@ -30,6 +63,26 @@ pub struct ControlPlane {
     redactor: Arc<SecretRedactor>,
     kanban: Option<Arc<KanbanStore>>,
     log_archive: Option<Arc<LogArchiveStore>>,
+    memory: Option<Arc<dyn MemoryBackend>>,
+    memory_policy: MemoryMcpPolicy,
+    bot_events: Option<Arc<BotEventBus>>,
+    sleep_worker: Option<SleepCycleWorker>,
+}
+
+impl std::fmt::Debug for ControlPlane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlPlane")
+            .field("bind_addr", &self.bind_addr)
+            .field("skills_dirs", &self.skills_dirs)
+            .field("has_telemetry", &self.telemetry.is_some())
+            .field("has_kanban", &self.kanban.is_some())
+            .field("has_log_archive", &self.log_archive.is_some())
+            .field("has_memory", &self.memory.is_some())
+            .field("memory_policy", &self.memory_policy)
+            .field("has_bot_events", &self.bot_events.is_some())
+            .field("has_sleep_worker", &self.sleep_worker.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ControlPlane {
@@ -63,6 +116,10 @@ impl ControlPlane {
             redactor,
             kanban: None,
             log_archive: None,
+            memory: None,
+            memory_policy: MemoryMcpPolicy::default(),
+            bot_events: None,
+            sleep_worker: None,
         }
     }
 
@@ -80,6 +137,29 @@ impl ControlPlane {
         self
     }
 
+    /// Attaches a [`MemoryBackend`] and [`MemoryMcpPolicy`] to enable the 4 M3 cognitive memory
+    /// and `Blackboard` MCP tools (`memory_search`, `memory_record`, `blackboard_post`, `blackboard_list`).
+    #[must_use]
+    pub fn with_memory(mut self, memory: Arc<dyn MemoryBackend>, policy: MemoryMcpPolicy) -> Self {
+        self.memory = Some(memory);
+        self.memory_policy = policy;
+        self
+    }
+
+    /// Attaches a non-blocking [`BotEventBus`] tap for Kanban review/completion events.
+    #[must_use]
+    pub fn with_bot_events(mut self, bus: Arc<BotEventBus>) -> Self {
+        self.bot_events = Some(bus);
+        self
+    }
+
+    /// Attaches a non-blocking [`SleepCycleWorker`] tap for Kanban review/completion distillation.
+    #[must_use]
+    pub fn with_sleep_worker(mut self, worker: SleepCycleWorker) -> Self {
+        self.sleep_worker = Some(worker);
+        self
+    }
+
     #[must_use]
     pub fn kanban(&self) -> Option<&Arc<KanbanStore>> {
         self.kanban.as_ref()
@@ -88,6 +168,26 @@ impl ControlPlane {
     #[must_use]
     pub fn log_archive(&self) -> Option<&Arc<LogArchiveStore>> {
         self.log_archive.as_ref()
+    }
+
+    #[must_use]
+    pub fn memory(&self) -> Option<&Arc<dyn MemoryBackend>> {
+        self.memory.as_ref()
+    }
+
+    #[must_use]
+    pub const fn memory_policy(&self) -> MemoryMcpPolicy {
+        self.memory_policy
+    }
+
+    #[must_use]
+    pub fn bot_events(&self) -> Option<&Arc<BotEventBus>> {
+        self.bot_events.as_ref()
+    }
+
+    #[must_use]
+    pub fn sleep_worker(&self) -> Option<&SleepCycleWorker> {
+        self.sleep_worker.as_ref()
     }
 
     #[must_use]

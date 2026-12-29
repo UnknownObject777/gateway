@@ -2,18 +2,23 @@ use std::collections::BTreeSet;
 
 use gw_compiler::{lower_virtual_tool_call_json, CompileInput, TargetShell, VirtualToolKind};
 use gw_core::{ActiveTier, ChatRequestIr, UsageIr, WorkflowScene};
+use gw_enterprise::PseudonymSession;
+use gw_vault::SecretRedactor;
 use serde_json::{Map, Value};
 
+use super::emit_tool_lowering_failed;
+use super::upstream::AttemptContext;
 use crate::error::ApiError;
 use crate::nim::{count_prompt_chars, estimate_tokens_from_chars};
 use crate::ProxyState;
 
-pub(super) type CompiledAttemptBody = (
-    Map<String, Value>,
-    usize,
-    TargetShell,
-    BTreeSet<VirtualToolKind>,
-);
+pub(super) struct CompiledAttempt {
+    pub body: Map<String, Value>,
+    pub prompt_chars: usize,
+    pub target_shell: TargetShell,
+    pub exposed_virtual_tools: BTreeSet<VirtualToolKind>,
+    pub pseudonym_session: PseudonymSession,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compile_attempt_body(
@@ -25,7 +30,8 @@ pub(super) fn compile_attempt_body(
     target_shell_hint: Option<&str>,
     folded_log_hints: &[String],
     spot_escalation_reminders: &[String],
-) -> Result<CompiledAttemptBody, ApiError> {
+    memory_reminders: &[String],
+) -> Result<CompiledAttempt, ApiError> {
     let mut attempt_ir = base_ir.clone();
     let redact_fn = |input: &str| state.redactor.redact(input);
     let compile_input = CompileInput::new(tier, scene)
@@ -34,6 +40,7 @@ pub(super) fn compile_attempt_body(
         .with_skills_dirs(&state.config.skills_dirs)
         .with_folded_log_hints(folded_log_hints)
         .with_spot_escalation_reminders(spot_escalation_reminders)
+        .with_memory_reminders(memory_reminders)
         .with_redactor(&redact_fn);
 
     let compiled = state
@@ -41,27 +48,100 @@ pub(super) fn compile_attempt_body(
         .compile(&mut attempt_ir, &compile_input)
         .map_err(|err| ApiError::bad_request("compiler_rejected", err.to_string()))?;
 
+    // Outbound [C2] Reversible Pseudonymization AFTER static prefix merge:
+    // 1. SecretRedactor runs first inside pseudonymize_messages;
+    // 2. Leading static_prefix_bytes & tools schema stay 100% untouched.
+    let pseudonym_session =
+        if state.config.enterprise.enabled && state.config.enterprise.pseudonymization.enabled {
+            if let Some(ref pseudonymizer) = state.enterprise.pseudonymizer {
+                pseudonymizer.pseudonymize_messages(
+                    &mut attempt_ir.messages,
+                    compiled.static_prefix_bytes,
+                    &state.redactor,
+                )
+            } else {
+                PseudonymSession::default()
+            }
+        } else {
+            PseudonymSession::default()
+        };
+
     let mut attempt_body = base_body.clone();
     apply_ir_updates_back(&mut attempt_body, &attempt_ir);
     let prompt_chars = count_prompt_chars(&attempt_body);
     let exposed_virtual_tools: BTreeSet<VirtualToolKind> =
         compiled.exposed_virtual_tools.into_iter().collect();
 
-    Ok((
-        attempt_body,
+    Ok(CompiledAttempt {
+        body: attempt_body,
         prompt_chars,
-        compiled.target_shell,
+        target_shell: compiled.target_shell,
         exposed_virtual_tools,
-    ))
+        pseudonym_session,
+    })
+}
+
+/// Executes inbound Steps 1 & 2 (`SecretRedactor` -> `PseudonymSession` restoration) on a
+/// normalized non-streaming JSON response before `Tool Lowering` (Step 3).
+pub(super) fn scrub_and_restore_non_streaming_value(
+    value: &mut Value,
+    session: &PseudonymSession,
+    redactor: &SecretRedactor,
+) -> u64 {
+    let mut redactions = 0_u64;
+    let Some(choices) = value.get_mut("choices").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+
+    for choice in choices {
+        let Some(msg) = choice.get_mut("message").and_then(Value::as_object_mut) else {
+            continue;
+        };
+
+        for field in ["content", "reasoning_content"] {
+            if let Some(raw) = msg.get(field).and_then(Value::as_str).map(str::to_string) {
+                let (scrubbed, c) = redactor.redact_and_count(&raw);
+                redactions = redactions.saturating_add(c);
+                let restored = if session.is_empty() {
+                    scrubbed
+                } else {
+                    session.restore_text(&scrubbed).0
+                };
+                msg.insert(field.to_string(), Value::String(restored));
+            }
+        }
+
+        if let Some(tool_calls) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for tc in tool_calls {
+                let Some(func_obj) = tc.get_mut("function").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if let Some(raw_args) = func_obj
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                {
+                    let (scrubbed, c) = redactor.redact_and_count(&raw_args);
+                    redactions = redactions.saturating_add(c);
+                    let restored = if session.is_empty() {
+                        scrubbed
+                    } else {
+                        session.restore_json_string_content(&scrubbed).0
+                    };
+                    func_obj.insert("arguments".to_string(), Value::String(restored));
+                }
+            }
+        }
+    }
+
+    redactions
 }
 
 pub(super) fn lower_non_streaming_virtual_tool_calls(
+    ctx: &AttemptContext<'_>,
     value: &mut Value,
-    target_shell: TargetShell,
-    bind_addr: &str,
-    exposed_virtual_tools: &BTreeSet<VirtualToolKind>,
 ) -> Result<bool, ApiError> {
-    if exposed_virtual_tools.is_empty() {
+    if ctx.exposed_virtual_tools.is_empty() {
         return Ok(false);
     }
     let Some(choices) = value.get_mut("choices").and_then(Value::as_array_mut) else {
@@ -92,21 +172,36 @@ pub(super) fn lower_non_streaming_virtual_tool_calls(
                 let Some(kind) = VirtualToolKind::from_tool_name(&name) else {
                     continue;
                 };
-                if !exposed_virtual_tools.contains(&kind) {
+                if !ctx.exposed_virtual_tools.contains(&kind) {
                     continue;
                 }
                 let args_str = func_obj
                     .get("arguments")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let lowered =
-                    lower_virtual_tool_call_json(&name, args_str, target_shell, bind_addr)
-                        .map_err(|err| {
-                            ApiError::bad_gateway(
-                                "tool_lowering_validation_failed",
-                                format!("virtual tool `{name}` lowering failed: {err}"),
-                            )
-                        })?;
+                let lowered = lower_virtual_tool_call_json(
+                    &name,
+                    args_str,
+                    ctx.target_shell,
+                    &ctx.state.bind_addr,
+                )
+                .map_err(|err| {
+                    let err_msg = err.to_string();
+                    emit_tool_lowering_failed(
+                        ctx.state.active_bot_events(),
+                        &ctx.state.redactor,
+                        ctx.effective_run_id.as_deref(),
+                        ctx.effective_scene,
+                        ctx.effective_classification,
+                        &name,
+                        args_str,
+                        &err_msg,
+                    );
+                    ApiError::bad_gateway(
+                        "tool_lowering_validation_failed",
+                        format!("virtual tool `{name}` lowering failed: {err_msg}"),
+                    )
+                })?;
                 func_obj.insert(
                     "name".to_string(),
                     Value::String(lowered.target_tool_name.to_string()),

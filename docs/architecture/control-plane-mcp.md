@@ -11,17 +11,17 @@
 ## 1. 模块边界与不变式（Invariants）
 
 1. **双传输统一核心（Single `ControlPlane` Seam）**：
-   - `ControlPlane`（通过 `ControlPlane::new` 或 `ControlPlane::from_runtime(bind_addr, skills_dirs, track_health, telemetry, redactor)` 构造，保持 M1 默认仅注册 `gateway_health`、`skills_list`、`skills_read` 三工具；M2 通过 `.with_kanban(Arc<KanbanStore>)` 与 `.with_log_archive(Arc<LogArchiveStore>)` 渐进式挂载）持有共享配置、只读 `TrackHealthRegistry`、`TelemetrySink` 快照访问器、受限 `skills_dirs` 根目录列表以及共享 `Arc<SecretRedactor>`；通过 `mcp_router(&ControlPlane) -> axum::Router` 挂载 `/mcp`，与 `run_mcp_stdio(url, stdin, stdout, client)` 共享同一套 JSON-RPC 工具语义。
+   - `ControlPlane`（通过 `ControlPlane::new` 或 `ControlPlane::from_runtime(bind_addr, skills_dirs, track_health, telemetry, redactor)` 构造，保持 M1 默认仅注册 `gateway_health`、`skills_list`、`skills_read` 三工具；M2 通过 `.with_kanban(Arc<KanbanStore>)` 与 `.with_log_archive(Arc<LogArchiveStore>)` 渐进式挂载；M3 通过 `.with_memory(Arc<dyn MemoryBackend>, MemoryMcpPolicy)`、`.with_bot_events(Arc<BotEventBus>)` 与 `.with_sleep_worker(SleepCycleWorker)` 按需挂载）持有共享配置、只读 `TrackHealthRegistry`、`TelemetrySink` 快照访问器、受限 `skills_dirs` 根目录列表以及共享 `Arc<SecretRedactor>`；通过 `mcp_router(&ControlPlane) -> axum::Router` 挂载 `/mcp`，与 `run_mcp_stdio(url, stdin, stdout, client)` 共享同一套 JSON-RPC 工具语义。
 2. **全量脱敏、阻塞隔离与路径禁闭**：
    - 所有 MCP 工具返回文本、结构化 JSON 与错误字符串在序列化出站前**必须**经过 `SecretRedactor::redact` 擦除为 `[GATEWAY_REDACTED_SECRET]`；
    - **`board_claim` 一次性令牌脱敏顺序不变式**：先擦除卡片其余字段，构造并序列化包含原始 `lease_token` 的一次性响应，**随后立即**调用 `redactor.register_secret(&raw_token)` 注册至运行时擦除器，确保客户端首次认领能拿到有效令牌而后续所有日志/回显均自动擦除该令牌；
    - 所有同步 `rusqlite` 操作（`KanbanStore`、`LogArchiveStore`）统一通过 `tokio::task::spawn_blocking` 执行，不阻塞异步 Tokio 工作线程；
    - `skills_read` 必须执行严格规范化路径校验，阻断一切目录穿越（`..`、符号链接逃逸、绝对路径越界）。
-3. **M1–M2 范围边界**：
-   - 默认实例暴露 3 个 M1 核心工具（`gateway_health`、`skills_list`、`skills_read`）；
+3. **M1–M3 渐进挂载范围边界**：
+   - 默认实例（未调用 `.with_kanban` / `.with_log_archive` / `.with_memory`）严格保持暴露 3 个 M1 核心工具（`gateway_health`、`skills_list`、`skills_read`）；
    - 挂载 `with_kanban` 后额外暴露 5 个 **Thin Kanban** 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`）；
    - 挂载 `with_log_archive` 后额外暴露 `inspect_archived_log(blob_id, start_line, end_line)`；
-   - `Blackboard`、长期记忆与多模态 OCR 工具（`vision/understand`、`ocr/document-parse`）归属 M3，不在 M1/M2 注册。
+   - 挂载 `with_memory(Arc<dyn MemoryBackend>, MemoryMcpPolicy)` 后额外暴露 4 个 M3 认知记忆与 **Blackboard** 工具（`memory_search`、`memory_record`、`blackboard_post`、`blackboard_list`）；同时挂载 `with_bot_events` / `with_sleep_worker` 时，`board_move`（`review_rejected == true`）与 `board_complete` 自动非阻塞发布 `GatewayRuntimeEvent::{KanbanReviewRejected, KanbanCardCompleted}` 与 `DistillationEvent::{ReviewRejected, CardCompleted}`。
 
 ---
 
@@ -176,8 +176,27 @@
 2. **归档日志分页工具（需 `ControlPlane::with_log_archive(Arc<LogArchiveStore>)`，详见 [`runtime-guards.md`](./runtime-guards.md)）**：
    - `inspect_archived_log({ blob_id, start_line, end_line })`：`start_line` 与 `end_line` 为必填 1-based 整数；按行区间读取本地折叠归档日志，输出内容与路径消息经 `SecretRedactor` 擦除，越界范围或缺失 `blob_id` 返回结构化 `isError: true`。
 
+## 5. Milestone 3 认知记忆、`Blackboard` 与 `[C1]` MCP 密级水闸契约
+
+当调用 `ControlPlane::with_memory(memory: Arc<dyn MemoryBackend>, policy: MemoryMcpPolicy)`（`MemoryMcpPolicy { mcp_max_classification, mcp_min_write_classification, mcp_trust_level }`，默认 `(InternalL2, InternalL2, Verified3rd)`，支持 `From<&MemoryConfig>`）后，额外暴露 4 个 MCP 工具（详细领域语义见 [`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md) §5）：
+
+1. **工具签名**：
+   - `memory_search({ query, project_classification?, lease_token?, kind?, scene?, limit? })`
+   - `memory_record({ title, trigger_condition, recommended_fix, project_classification?, lease_token?, kind?, scene?, error_pattern?, negative_snippet?, positive_snippet?, anchor_paths? })`
+   - `blackboard_post({ worktree_id, summary, project_classification?, lease_token?, batch_id?, branch_name?, affected_paths?, ttl_ms? })`
+   - `blackboard_list({ project_classification?, lease_token?, batch_id?, include_archived? })`
+2. **`[C1]` MCP Classification Sluice 强制校验**：
+   - **可选 `lease_token` 绑定**：若提供 `lease_token`，通过已挂载 `KanbanStore::validate_lease`（`spawn_blocking`）校验；若 `KanbanStore` 未挂载或租约无效/过期/吊销，立即 **Fail-Closed** 返回 `structured_tool_error("invalid_card_lease", ...)`；校验通过后立即向 `SecretRedactor` 注册该令牌并绑定 `lease_classification = Some(lease.classification)`。
+   - **严格枚举解析**：`project_classification`、`kind`（`MemoryKind`）、`scene`（`WorkflowScene`）未知字符串均返回 `structured_tool_error("invalid_argument", ...)`。
+   - **Read Ceiling（`memory_search`、`blackboard_list`）**：`ceiling = lease_classification.unwrap_or(policy.mcp_max_classification)`；若 `requested_classification > ceiling`，拒绝越权读取并返回 `structured_tool_error("classification_ceiling_exceeded", ...)`；检索水位线构造为 `SluiceWatermark::new(requested_classification.unwrap_or(ceiling), policy.mcp_trust_level)`（绝不硬编码 `IntranetPrivate`）。
+   - **Write Floor（`memory_record`、`blackboard_post`）**：`floor = lease_classification.unwrap_or(policy.mcp_min_write_classification)`；若 `requested_classification < floor`，拒绝降密外泄并返回 `structured_tool_error("classification_downgrade_denied", ...)`；落盘密级取 `requested_classification.unwrap_or(floor)`。
+   - **全量脱敏**：所有入站写负载与出站响应 JSON 全量经 `SecretRedactor` 擦除。
+
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-mcp/src/tools/mod.rs -->
+<!-- code-anchor: crates/gw-mcp/src/tools/memory.rs -->
+<!-- code-anchor: crates/gw-memory/src/lib.rs -->
+<!-- code-anchor: crates/gw-bots/src/lib.rs -->
 <!-- code-anchor: crates/gw-workflow/src/lib.rs -->
 <!-- code-anchor: crates/gw-guards/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->

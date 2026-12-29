@@ -1,32 +1,25 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use gw_compiler::{
-    AccumulateAction, CompletedVirtualSlot, TargetShell, ToolLoweringError, VirtualToolAccumulator,
-    VirtualToolKind,
+    AccumulateAction, TargetShell, ToolLoweringError, VirtualToolAccumulator, VirtualToolKind,
 };
 use gw_core::{StreamChunkIr, ToolCallDeltaIr};
-use gw_vault::{SecretRedactor, StreamingRedactor};
 use serde_json::{json, Map, Value};
 
-use super::normalizer::{run_outbound_hooks, SseProxyContext};
+use super::choice_delta::run_outbound_hooks;
+use super::normalizer::SseProxyContext;
+use super::telemetry::StreamAccumulators;
+use super::tool_slot::{
+    apply_passthrough_function_fields, build_completed_virtual_delta,
+    build_completed_virtual_value, report_lowering_failure, ToolSlotState,
+};
 
-struct ToolSlotState {
-    id: Option<String>,
-    first_name: Option<String>,
-    saw_distinct_name: bool,
-    args_scrubber: StreamingRedactor,
-}
-
-impl ToolSlotState {
-    fn new(redactor: &SecretRedactor) -> Self {
-        Self {
-            id: None,
-            first_name: None,
-            saw_distinct_name: false,
-            args_scrubber: redactor.new_stream_scrubber(),
-        }
-    }
+struct SlotRotationCheck<'a> {
+    choice_index: usize,
+    resolved_index: usize,
+    incoming_id: Option<&'a str>,
+    raw_name: Option<&'a str>,
+    incoming_virtual_kind: Option<VirtualToolKind>,
 }
 
 pub(super) struct ToolCallTracker {
@@ -63,8 +56,7 @@ impl ToolCallTracker {
     pub(super) fn normalize_delta_tool_calls(
         &mut self,
         ctx: &SseProxyContext,
-        completion_chars: &mut usize,
-        redactions_count: &mut u64,
+        acc: &mut StreamAccumulators,
         choice_index: usize,
         tool_calls: &mut Vec<Value>,
     ) -> Result<Vec<Map<String, Value>>, ToolLoweringError> {
@@ -80,8 +72,7 @@ impl ToolCallTracker {
 
             let keep = self.normalize_single_tool_call(
                 ctx,
-                completion_chars,
-                redactions_count,
+                acc,
                 choice_index,
                 tc_obj,
                 &mut pre_rotation_deltas,
@@ -125,85 +116,15 @@ impl ToolCallTracker {
         resolved_index
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn try_accumulate_virtual_tool_call(
-        &mut self,
-        ctx: &SseProxyContext,
-        choice_index: usize,
-        resolved_index: usize,
-        incoming_id: Option<&str>,
-        call_type: Option<&str>,
-        raw_name: Option<&str>,
-        raw_args_fragment: Option<&str>,
-        completion_chars: &mut usize,
-        redactions_count: &mut u64,
-        pre_rotation_deltas: &mut Vec<Map<String, Value>>,
-    ) -> Result<bool, ToolLoweringError> {
-        let is_exposed_virtual = raw_name
-            .and_then(VirtualToolKind::from_tool_name)
-            .is_some_and(|k| self.exposed_virtual_tools.contains(&k));
-        let slot_already_virtual = self
-            .virtual_acc
-            .has_buffered_slot(choice_index, resolved_index);
-
-        if slot_already_virtual && raw_name.is_some() && !is_exposed_virtual {
-            if let Some(completed) = self.virtual_acc.finish_slot(choice_index, resolved_index)? {
-                pre_rotation_deltas.push(build_completed_virtual_delta(
-                    ctx,
-                    completion_chars,
-                    redactions_count,
-                    completed,
-                ));
-            }
-            return Ok(true);
-        }
-
-        if is_exposed_virtual || slot_already_virtual {
-            if let Some(new_id) = incoming_id {
-                self.id_to_index.insert(new_id.to_string(), resolved_index);
-            }
-            match self.virtual_acc.push_delta(
-                choice_index,
-                resolved_index,
-                incoming_id,
-                call_type,
-                raw_name,
-                raw_args_fragment,
-            )? {
-                AccumulateAction::Buffered => return Ok(false),
-                AccumulateAction::FlushedVirtual(completed) => {
-                    pre_rotation_deltas.push(build_completed_virtual_delta(
-                        ctx,
-                        completion_chars,
-                        redactions_count,
-                        completed,
-                    ));
-                    return Ok(false);
-                }
-                AccumulateAction::FlushedThenPassthrough(completed) => {
-                    pre_rotation_deltas.push(build_completed_virtual_delta(
-                        ctx,
-                        completion_chars,
-                        redactions_count,
-                        completed,
-                    ));
-                }
-                AccumulateAction::Passthrough => {}
-            }
-        }
-        Ok(true)
-    }
-
+    #[allow(clippy::too_many_lines)]
     fn normalize_single_tool_call(
         &mut self,
         ctx: &SseProxyContext,
-        completion_chars: &mut usize,
-        redactions_count: &mut u64,
+        acc: &mut StreamAccumulators,
         choice_index: usize,
         tc_obj: &mut Map<String, Value>,
         pre_rotation_deltas: &mut Vec<Map<String, Value>>,
     ) -> Result<bool, ToolLoweringError> {
-        let redactor = Arc::clone(&ctx.redactor);
         self.saw_tool_calls = true;
 
         let incoming_id = tc_obj
@@ -212,7 +133,6 @@ impl ToolCallTracker {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-
         let resolved_index = self.resolve_or_assign_tool_index(tc_obj, incoming_id.as_deref());
 
         let call_type = tc_obj
@@ -232,46 +152,89 @@ impl ToolCallTracker {
             .and_then(Value::as_str)
             .map(str::to_string);
 
-        if !self.try_accumulate_virtual_tool_call(
+        let incoming_virtual_kind = raw_name
+            .as_deref()
+            .and_then(VirtualToolKind::from_tool_name)
+            .filter(|k| self.exposed_virtual_tools.contains(k));
+
+        self.flush_rotating_slot_if_needed(
             ctx,
-            choice_index,
-            resolved_index,
-            incoming_id.as_deref(),
-            call_type.as_deref(),
-            raw_name.as_deref(),
-            raw_args_fragment.as_deref(),
-            completion_chars,
-            redactions_count,
+            &SlotRotationCheck {
+                choice_index,
+                resolved_index,
+                incoming_id: incoming_id.as_deref(),
+                raw_name: raw_name.as_deref(),
+                incoming_virtual_kind,
+            },
+            acc,
             pre_rotation_deltas,
-        )? {
-            return Ok(false);
+        )?;
+
+        let slot = self
+            .tool_slots
+            .entry(resolved_index)
+            .or_insert_with(|| ToolSlotState::new(&ctx.redactor, &ctx.pseudonym_session));
+
+        if let Some(ref new_id) = incoming_id {
+            slot.id = Some(new_id.clone());
+            self.id_to_index.insert(new_id.clone(), resolved_index);
+        }
+        if incoming_virtual_kind.is_some() {
+            slot.virtual_kind = incoming_virtual_kind;
+        }
+
+        let restored_args = raw_args_fragment
+            .as_deref()
+            .map(|raw| slot.push_and_restore_args(raw, &mut acc.redactions_count));
+        let active_virtual_kind = slot.virtual_kind;
+
+        if let Some(vkind) = active_virtual_kind {
+            let action = self
+                .virtual_acc
+                .push_delta(
+                    choice_index,
+                    resolved_index,
+                    incoming_id.as_deref(),
+                    call_type.as_deref(),
+                    raw_name.as_deref(),
+                    restored_args.as_deref(),
+                )
+                .inspect_err(|err| {
+                    report_lowering_failure(
+                        ctx,
+                        vkind.as_tool_name(),
+                        restored_args.as_deref().unwrap_or(""),
+                        err,
+                    );
+                })?;
+
+            match action {
+                AccumulateAction::Buffered => return Ok(false),
+                AccumulateAction::FlushedVirtual(completed) => {
+                    pre_rotation_deltas.push(build_completed_virtual_delta(ctx, acc, completed));
+                    return Ok(false);
+                }
+                AccumulateAction::FlushedThenPassthrough(completed) => {
+                    pre_rotation_deltas.push(build_completed_virtual_delta(ctx, acc, completed));
+                }
+                AccumulateAction::Passthrough => {}
+            }
         }
 
         let slot = self
             .tool_slots
             .entry(resolved_index)
-            .or_insert_with(|| ToolSlotState::new(&redactor));
-
-        if let Some(ref new_id) = incoming_id {
-            rotate_tool_slot_if_changed(
-                slot,
-                &redactor,
-                ctx,
-                choice_index,
-                resolved_index,
-                new_id,
-                completion_chars,
-                redactions_count,
-                pre_rotation_deltas,
-            );
-            self.id_to_index.insert(new_id.clone(), resolved_index);
-        }
-
+            .or_insert_with(|| ToolSlotState::new(&ctx.redactor, &ctx.pseudonym_session));
         let (emitted_name, emitted_args) = tc_obj
             .get_mut("function")
             .and_then(Value::as_object_mut)
             .map_or((None, None), |func_obj| {
-                normalize_tool_function_fields(func_obj, slot, completion_chars, redactions_count)
+                apply_passthrough_function_fields(
+                    func_obj,
+                    slot,
+                    restored_args,
+                    &mut acc.completion_chars,
+                )
             });
 
         run_outbound_hooks(
@@ -289,204 +252,136 @@ impl ToolCallTracker {
         Ok(true)
     }
 
-    pub(super) fn flush_tails(
+    fn flush_rotating_slot_if_needed(
         &mut self,
         ctx: &SseProxyContext,
-        redactions_count: &mut u64,
-        completion_chars: &mut usize,
+        rot: &SlotRotationCheck<'_>,
+        acc: &mut StreamAccumulators,
+        pre_rotation_deltas: &mut Vec<Map<String, Value>>,
+    ) -> Result<(), ToolLoweringError> {
+        let Some(slot) = self.tool_slots.get_mut(&rot.resolved_index) else {
+            return Ok(());
+        };
+        let id_rotated = matches!(
+            (slot.id.as_deref(), rot.incoming_id),
+            (Some(prev), Some(new)) if prev != new
+        );
+        let virtual_kind_rotated = slot.virtual_kind.is_some()
+            && rot.raw_name.is_some()
+            && rot.incoming_virtual_kind != slot.virtual_kind;
+        let native_to_virtual = slot.virtual_kind.is_none()
+            && slot.first_name.is_some()
+            && rot.incoming_virtual_kind.is_some();
+
+        if !(id_rotated || virtual_kind_rotated || native_to_virtual) {
+            return Ok(());
+        }
+
+        let prev_id = slot.id.take();
+        let prev_virtual = slot.virtual_kind.take();
+        slot.first_name = None;
+        slot.saw_distinct_name = false;
+        let tail_args = slot.finish_and_reset_buffers(
+            &ctx.redactor,
+            &ctx.pseudonym_session,
+            &mut acc.redactions_count,
+        );
+
+        if let Some(vkind) = prev_virtual {
+            if !tail_args.is_empty() {
+                self.virtual_acc
+                    .push_delta(
+                        rot.choice_index,
+                        rot.resolved_index,
+                        None,
+                        None,
+                        None,
+                        Some(&tail_args),
+                    )
+                    .inspect_err(|err| {
+                        report_lowering_failure(ctx, vkind.as_tool_name(), &tail_args, err);
+                    })?;
+            }
+            if let Some(completed) = self
+                .virtual_acc
+                .finish_slot(rot.choice_index, rot.resolved_index)
+                .inspect_err(|err| {
+                    report_lowering_failure(ctx, vkind.as_tool_name(), &tail_args, err);
+                })?
+            {
+                pre_rotation_deltas.push(build_completed_virtual_delta(ctx, acc, completed));
+            }
+        } else if !tail_args.is_empty() {
+            acc.completion_chars = acc
+                .completion_chars
+                .saturating_add(tail_args.chars().count());
+            let mut flush_delta = Map::new();
+            flush_delta.insert(
+                "tool_calls".to_string(),
+                json!([{
+                    "index": rot.resolved_index,
+                    "id": prev_id,
+                    "function": { "arguments": tail_args }
+                }]),
+            );
+            pre_rotation_deltas.push(flush_delta);
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush_tails(
+        &mut self,
+        choice_index: usize,
+        ctx: &SseProxyContext,
+        acc: &mut StreamAccumulators,
         allow_virtual_flush: bool,
     ) -> Result<Vec<Value>, ToolLoweringError> {
-        let mut flushed_tools = Vec::new();
-        if allow_virtual_flush {
-            let completed_virtual = self.virtual_acc.finish_all()?;
-            for slot in completed_virtual {
-                flushed_tools.push(build_completed_virtual_value(
-                    ctx,
-                    completion_chars,
-                    redactions_count,
-                    slot,
-                ));
-            }
-        } else {
-            let keys: Vec<usize> = self.tool_slots.keys().copied().collect();
-            for tool_idx in keys {
-                self.virtual_acc.clear_slot(0, tool_idx);
+        let mut native_tails: Vec<(usize, String)> = Vec::new();
+        let mut last_virtual_name = "virtual_tool";
+
+        for (&tool_idx, slot) in &mut self.tool_slots {
+            let tail_args = slot.finish_and_reset_buffers(
+                &ctx.redactor,
+                &ctx.pseudonym_session,
+                &mut acc.redactions_count,
+            );
+            if let Some(vkind) = slot.virtual_kind.take() {
+                last_virtual_name = vkind.as_tool_name();
+                if allow_virtual_flush {
+                    if !tail_args.is_empty() {
+                        self.virtual_acc
+                            .push_delta(choice_index, tool_idx, None, None, None, Some(&tail_args))
+                            .inspect_err(|err| {
+                                report_lowering_failure(ctx, vkind.as_tool_name(), &tail_args, err);
+                            })?;
+                    }
+                } else {
+                    self.virtual_acc.clear_slot(choice_index, tool_idx);
+                }
+            } else if !tail_args.is_empty() {
+                native_tails.push((tool_idx, tail_args));
             }
         }
 
-        for (&tool_idx, slot) in &mut self.tool_slots {
-            let scrubber =
-                std::mem::replace(&mut slot.args_scrubber, ctx.redactor.new_stream_scrubber());
-            let before_t = scrubber.redactions_count();
-            let (tail_args, total_t) = scrubber.finish();
-            *redactions_count = redactions_count.saturating_add(total_t.saturating_sub(before_t));
-            if !tail_args.is_empty() {
-                *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
-                flushed_tools.push(json!({
-                    "index": tool_idx,
-                    "function": {
-                        "arguments": tail_args,
-                    }
-                }));
+        let mut flushed_tools = Vec::new();
+        if allow_virtual_flush {
+            let completed_virtual = self.virtual_acc.finish_all().inspect_err(|err| {
+                report_lowering_failure(ctx, last_virtual_name, "", err);
+            })?;
+            for completed in completed_virtual {
+                flushed_tools.push(build_completed_virtual_value(ctx, acc, completed));
             }
+        }
+
+        for (tool_idx, tail_args) in native_tails {
+            acc.completion_chars = acc
+                .completion_chars
+                .saturating_add(tail_args.chars().count());
+            flushed_tools.push(json!({
+                "index": tool_idx,
+                "function": { "arguments": tail_args }
+            }));
         }
         Ok(flushed_tools)
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rotate_tool_slot_if_changed(
-    slot: &mut ToolSlotState,
-    redactor: &Arc<gw_vault::SecretRedactor>,
-    ctx: &SseProxyContext,
-    choice_index: usize,
-    resolved_index: usize,
-    new_id: &str,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    pre_rotation_deltas: &mut Vec<Map<String, Value>>,
-) {
-    if let Some(ref prev_id) = slot.id {
-        if prev_id != new_id {
-            let before = slot.args_scrubber.redactions_count();
-            let (tail_args, total) =
-                std::mem::replace(&mut slot.args_scrubber, redactor.new_stream_scrubber()).finish();
-            *redactions_count = redactions_count.saturating_add(total.saturating_sub(before));
-            if !tail_args.is_empty() {
-                *completion_chars = completion_chars.saturating_add(tail_args.chars().count());
-                run_outbound_hooks(
-                    ctx,
-                    StreamChunkIr::ToolCallDelta(ToolCallDeltaIr {
-                        choice_index,
-                        tool_index: resolved_index,
-                        id: Some(prev_id.clone()),
-                        call_type: None,
-                        name: None,
-                        arguments_fragment: Some(tail_args.clone()),
-                    }),
-                );
-                let mut flush_delta = Map::new();
-                flush_delta.insert(
-                    "tool_calls".to_string(),
-                    json!([{
-                        "index": resolved_index,
-                        "id": prev_id,
-                        "function": {
-                            "arguments": tail_args,
-                        }
-                    }]),
-                );
-                pre_rotation_deltas.push(flush_delta);
-            }
-            slot.first_name = None;
-            slot.saw_distinct_name = false;
-        }
-    }
-    slot.id = Some(new_id.to_string());
-}
-
-fn build_completed_virtual_delta(
-    ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    slot: CompletedVirtualSlot,
-) -> Map<String, Value> {
-    let val = build_completed_virtual_value(ctx, completion_chars, redactions_count, slot);
-    let mut delta = Map::new();
-    delta.insert("tool_calls".to_string(), Value::Array(vec![val]));
-    delta
-}
-
-fn build_completed_virtual_value(
-    ctx: &SseProxyContext,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-    slot: CompletedVirtualSlot,
-) -> Value {
-    let (scrubbed_args, count) = ctx.redactor.redact_and_count(&slot.lowered.arguments_json);
-    *redactions_count = redactions_count.saturating_add(count);
-
-    let target_name = slot.lowered.target_tool_name.to_string();
-    *completion_chars = completion_chars
-        .saturating_add(target_name.chars().count())
-        .saturating_add(scrubbed_args.chars().count());
-
-    let call_id = slot
-        .id
-        .unwrap_or_else(|| format!("call_lowered_{}", slot.tool_index));
-    let call_type = slot.call_type.unwrap_or_else(|| "function".to_string());
-
-    run_outbound_hooks(
-        ctx,
-        StreamChunkIr::ToolCallDelta(ToolCallDeltaIr {
-            choice_index: slot.choice_index,
-            tool_index: slot.tool_index,
-            id: Some(call_id.clone()),
-            call_type: Some(call_type.clone()),
-            name: Some(target_name.clone()),
-            arguments_fragment: Some(scrubbed_args.clone()),
-        }),
-    );
-
-    json!({
-        "index": slot.tool_index,
-        "id": call_id,
-        "type": call_type,
-        "function": {
-            "name": target_name,
-            "arguments": scrubbed_args,
-        }
-    })
-}
-
-fn normalize_tool_function_fields(
-    func_obj: &mut Map<String, Value>,
-    slot: &mut ToolSlotState,
-    completion_chars: &mut usize,
-    redactions_count: &mut u64,
-) -> (Option<String>, Option<String>) {
-    let mut emitted_name = None;
-    let mut emitted_args = None;
-
-    if let Some(raw_name) = func_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    {
-        if raw_name.is_empty() {
-            func_obj.remove("name");
-        } else if let Some(ref first) = slot.first_name {
-            if *first == raw_name && !slot.saw_distinct_name {
-                func_obj.remove("name");
-            } else {
-                slot.saw_distinct_name = true;
-                *completion_chars = completion_chars.saturating_add(raw_name.chars().count());
-                emitted_name = Some(raw_name);
-            }
-        } else {
-            slot.first_name = Some(raw_name.clone());
-            *completion_chars = completion_chars.saturating_add(raw_name.chars().count());
-            emitted_name = Some(raw_name);
-        }
-    }
-
-    if let Some(raw_args) = func_obj
-        .get("arguments")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    {
-        let before_count = slot.args_scrubber.redactions_count();
-        let scrubbed_args = slot.args_scrubber.push_str(&raw_args);
-        *redactions_count =
-            redactions_count.saturating_add(slot.args_scrubber.redactions_count() - before_count);
-        if scrubbed_args.is_empty() {
-            func_obj.remove("arguments");
-        } else {
-            *completion_chars = completion_chars.saturating_add(scrubbed_args.chars().count());
-            emitted_args = Some(scrubbed_args.clone());
-            func_obj.insert("arguments".to_string(), Value::String(scrubbed_args));
-        }
-    }
-
-    (emitted_name, emitted_args)
 }

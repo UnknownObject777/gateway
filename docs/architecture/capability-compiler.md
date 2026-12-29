@@ -15,7 +15,7 @@
    - `static_virtual_tools(target_shell, include_inspect_archived_log, lock_file_edit)` 对相同参数输出**字节级完全一致**的 JSON-Schema 工具数组，且所有虚拟工具均声明 `"additionalProperties": false`。
    - 若入站 `messages[0]` 角色为 `"system"` 或 `"developer"`，仅在其顶部合并一次静态网关前缀（以 `\n\n` 分隔），**绝不**插入第二个连续 `"system"` 消息。
 2. **单一尾部 `<system-reminder>` 动态注入**：
-   - 所有动态上下文（`FlashGuided` SOP 检查单、`tutor` 苏格拉底引导教学指令、经由 `skills_dirs` 匹配并按数量/字符上限截断且经脱敏处理的 `SKILL.md` 片段、折叠日志提示与 Stage 1/2 **Spot Escalation** 提醒）仅作为**单个尾部 `<system-reminder>...</system-reminder>` 块**追加到最新一条 `"user"` 消息末尾；历史更早消息保持完全不变。
+   - 所有动态上下文（`FlashGuided` SOP 检查单、`tutor` 苏格拉底引导教学指令、经由 `skills_dirs` 匹配并按数量/字符上限截断且经脱敏处理的 `SKILL.md` 片段、折叠日志提示、Stage 1/2 **Spot Escalation** 提醒，以及 M3 经由 `CompileInput::with_memory_reminders` 传入并经可选 `redact` 回调擦除的按轨道长期认知记忆与 **Blackboard** 摘要片段 `memory_reminders`）仅作为**单个尾部 `<system-reminder>...</system-reminder>` 块**追加到最新一条 `"user"` 消息末尾；`static_system_prompt`、`static_virtual_tools` 与历史更早消息保持 100% 字节级不变。
 3. **跨平台 `Tool Lowering` 失败关闭（Fail-Closed）与只读桥接兼容**：
    - 任何参数均先执行预转义字符拒止，再执行严格白名单正则/长度/无前导 `-` 校验与目标 Shell 单引号转义；任何异常或越界均直接拒绝，绝不拼接未转义原串。
    - 生成的底层命令与 `companion/dsh-plugin-gateway-bridge` 的只读命令分类器兼容，确保在 `ask` / `tutor` / `review` 场景下只读检索与只读状态查询安全通过。
@@ -27,6 +27,7 @@
 | 类型 / 函数 | 职责与契约 |
 | :--- | :--- |
 | `AdaptiveCompiler::compile(&self, ir: &mut ChatRequestIr, input: &CompileInput<'_>) -> Result<CompiledRequest, CompilerError>` | 主编译入口：检测 `TargetShell`，在 `FlagshipMinimal` 下归一化历史虚拟工具调用，按档位编译 `ir.tools`，合并唯一前导系统前缀，加载并裁剪 `SKILL.md` 片段，向最新 `user` 消息追加单个 `<system-reminder>`。 |
+| `CompileInput::with_memory_reminders(mut self, reminders: &'a [String]) -> Self` | M3 动态记忆与 `Blackboard` 注入构建器（`memory_reminders: &'a [String]`，默认 `&[]`）：每条非空提醒经 `CompileInput.redact` 擦除后追加至同一尾部 `<system-reminder>` 内部，绝不污染静态系统前缀缓存。 |
 | `TargetShell::detect(tools: Option<&[Value]>, header_hint: Option<&str>) -> TargetShell` | 按优先级判定目标 Shell：含 `"pwsh"` 且不含 `"bash"` → `Pwsh`；含 `"bash"` → `Bash`；均缺失时读取 `X-Target-Shell`（`bash` \| `pwsh`），默认回退 `Bash`。 |
 | `static_system_prompt(tier, scene, target_shell, exposed_virtual_tools) -> String` | 生成与编译后工具集严格对齐的确定性静态前缀（仅描述实际暴露的虚拟工具）。 |
 | `static_virtual_tools(target_shell, include_inspect_archived_log, lock_file_edit) -> Vec<Value>` | 生成严格 `additionalProperties: false` 的虚拟工具声明；仅当入站 `tools` 未声明 `inspect_archived_log` 时注入该工具。 |

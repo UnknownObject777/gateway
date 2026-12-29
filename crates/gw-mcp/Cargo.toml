@@ -6,8 +6,10 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+gw-bots.workspace = true
 gw-core.workspace = true
 gw-guards.workspace = true
+gw-memory.workspace = true
 gw-vault.workspace = true
 gw-workflow.workspace = true
 http.workspace = true
