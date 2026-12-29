@@ -7,6 +7,7 @@ members = [
     "crates/gw-guards",
     "crates/gw-proxy",
     "crates/gw-mcp",
+    "crates/gw-bots",
     "crates/gw-cli",
 ]
 resolver = "2"
@@ -24,6 +25,7 @@ gw-compiler = { path = "crates/gw-compiler" }
 gw-guards = { path = "crates/gw-guards" }
 gw-proxy = { path = "crates/gw-proxy" }
 gw-mcp = { path = "crates/gw-mcp" }
+gw-bots = { path = "crates/gw-bots" }
 
 axum = "0.8.9"
 tower = { version = "0.5.3", features = ["util"] }

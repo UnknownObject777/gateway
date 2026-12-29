@@ -690,6 +690,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gw-bots"
+version = "0.1.0"
+dependencies = [
+ "gw-core",
+ "gw-vault",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "gw-cli"
 version = "0.1.0"
 dependencies = [

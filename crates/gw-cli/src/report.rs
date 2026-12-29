@@ -79,6 +79,8 @@ fn query_track_summaries(db_path: &Path) -> Result<Vec<TrackHealth>, CliError> {
                 last_error_code,
                 total_requests,
                 failed_requests,
+                demoted: false,
+                priority_override: None,
             })
         })
         .map_err(|err| CoreError::Telemetry(format!("sqlite track query failed: {err}")))?;
