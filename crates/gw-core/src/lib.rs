@@ -3,6 +3,7 @@
 
 mod config;
 mod config_m3;
+mod config_m3_validate;
 mod domain;
 mod error;
 mod health;

@@ -15,7 +15,7 @@ use gw_vault::SecretRedactor;
 
 use crate::completions::{
     emit_spot_escalation_recovered, emit_telemetry_sampled, emit_tutor_session_completed,
-    record_otel_span, OtelSpanMeta, SpotRecoveryHint,
+    OtelSpanMeta, SpotRecoveryHint,
 };
 use crate::nim::estimate_tokens_from_chars;
 
@@ -130,14 +130,15 @@ pub(super) async fn finalize_stream_telemetry(
         );
     }
 
-    record_otel_span(
-        ctx.otel_meta.as_ref(),
-        ctx.workflow_scene,
-        ctx.project_classification,
-        &ctx.track_id,
-        ctx.active_tier,
-        status_code,
-    );
+    if let Some(ref meta) = ctx.otel_meta {
+        meta.record_completion(
+            ctx.workflow_scene,
+            ctx.project_classification,
+            &ctx.track_id,
+            ctx.active_tier,
+            status_code,
+        );
+    }
 
     if let Some(ref sink) = ctx.telemetry {
         let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);

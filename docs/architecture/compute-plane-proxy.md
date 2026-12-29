@@ -39,7 +39,7 @@
 | `GET/POST /api/blackboard/entries` | `application/json` | 环回跨 Worktree **Blackboard** 广播列表（`?classification=&batch_id=&include_archived=` -> `{ entries }`）与发布（`POST` -> `BlackboardEntry`），非法密级 `400`，未挂载 `503` |
 | `GET /api/bots/status` & `GET /api/bots/proposals` | `application/json` | 返回 **Scavenger Bot** 运行态、队列积压、前台在途请求、近期 `bot_runs` 与最新 `MorningBrief`，以及按 `?status=` 过滤的提案队列（全量经 `SecretRedactor` 擦除） |
 | `POST /api/bots/proposals/{id}/{approve,reject}` & `POST /api/bots/run` | `application/json` | 原子审批/驳回提案（触发四类审批落盘/热更新副作用）与按需手动触发单个或全部 **Scavenger Bot** 巡检周期（返回 `BotCycleReport`） |
-| `GET /api/governance/{status,traces}` | `application/json` | 返回企业治理开关、配额使用快照 `QuotaUsageStatus`（未配置的 `max_tokens` / `max_cost_usd` 上限序列化为 JSON `null`，绝不暴露敏感匹配词或 JWT 密钥）与近期脱敏 OTLP Span 环形缓冲快照 `OtelTracesSnapshot`（未启用企业特性时返回 `200` 零值快照以保证 Console 正常渲染） |
+| `GET /api/governance/{status,traces}` | `application/json` | 返回企业治理开关、由 `QuotaLedger::snapshot` 直接序列化的配额使用快照 `QuotaUsageStatus`（原生 `Option<u64>` / `Option<f64>` 上限在未配置时输出 JSON `null`，场景键名为 `workflow_scene`，绝不暴露敏感匹配词或 JWT 密钥）与近期脱敏 OTLP Span 环形缓冲快照 `OtelTracesSnapshot`（未启用企业特性时返回 `200` 零值快照以保证 Console 正常渲染） |
 | `GET /api/bench/latest` & `POST /api/bench/run` | `application/json` | 通过 `BenchRunnerHook` 返回最新基准评测报告（`{ available, report }`）或触发指定 `suite` 评测（未挂载时 `POST` 返回 `503` `"bench_runner_unavailable"`） |
 | `ANY /mcp`（由 `gw-cli` 组合路由挂载） | MCP Streamable HTTP | 委托给 [`control-plane-mcp.md`](./control-plane-mcp.md) 定义的 `gw-mcp` 服务路由 |
 

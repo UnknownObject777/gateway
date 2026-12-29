@@ -1,146 +1,37 @@
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use gw_bots::{
-    AnchoredMemoryItem, ApprovedPseudonymRule, BotError, BotEventBus, CanaryProbeTarget,
-    CompletedWorktreeScope, DiclPromotionPayload, DiclPromotionSink, ForegroundActivityTracker,
-    MemoryMaintenanceTarget, ProposalStore, PseudonymRuleSink, ReqwestCanaryTransport,
-    ScavengerBotRuntime, ScavengerPolicy,
+    BotEventBus, CanaryProbeTarget, ForegroundActivityTracker, ProposalStore,
+    ReqwestCanaryTransport, ScavengerBotRuntime, ScavengerPolicy,
 };
 use gw_core::{
-    EmbeddingProviderKind, GatewayConfig, MemoryBackendKind, ProjectClassification,
-    QuotaBackendKind, RouteTrustLevel, TrackHealthRegistry,
+    EmbeddingProviderKind, GatewayConfig, MemoryBackendKind, QuotaBackendKind, RouteTrustLevel,
+    TrackHealthRegistry,
 };
 use gw_enterprise::{
     CasbinGovernor, OidcAuthenticator, OidcConfig, OtelTracer, OtelTracerConfig, QuotaRule,
     RedisQuotaLedger, ReversiblePseudonymizer, SqliteQuotaLedger,
 };
 use gw_memory::{
-    DeterministicHashEmbedder, EmbeddingProvider, HttpOpenAiEmbedder, MemoryBackend, MemoryError,
-    MemoryKind, PostgresRedisMemoryStore, RecordMemoryInput, SqliteMemoryStore,
+    DeterministicHashEmbedder, EmbeddingProvider, HttpOpenAiEmbedder, MemoryBackend,
+    PostgresRedisMemoryStore, SqliteMemoryStore,
 };
 use gw_proxy::EnterpriseProxyHandle;
 use gw_vault::{CredentialBroker, SecretRedactor};
 
 use crate::error::CliError;
+use crate::m3_bot_adapters::{MemoryBackendBotAdapter, PseudonymizerRuleSink};
 
-type BoxStaticMemoryResult<T> = Pin<Box<dyn Future<Output = Result<T, MemoryError>> + Send>>;
-
-fn run_memory_sync<T, F>(backend: Arc<dyn MemoryBackend>, op: F) -> Result<T, BotError>
-where
-    T: Send + 'static,
-    F: FnOnce(Arc<dyn MemoryBackend>) -> BoxStaticMemoryResult<T> + Send + 'static,
-{
-    let outer_multi_handle = tokio::runtime::Handle::try_current()
-        .ok()
-        .filter(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-
-    std::thread::spawn(move || {
-        if let Some(handle) = outer_multi_handle {
-            handle
-                .block_on(op(backend))
-                .map_err(|err| BotError::SinkFailed(err.to_string()))
-        } else {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|err| {
-                    BotError::SinkFailed(format!("tokio helper runtime failed: {err}"))
-                })?;
-            rt.block_on(op(backend))
-                .map_err(|err| BotError::SinkFailed(err.to_string()))
-        }
-    })
-    .join()
-    .map_err(|_| BotError::SinkFailed("memory sync worker thread panicked".to_string()))?
-}
-
-/// Bridges synchronous `gw-bots` traits (`DiclPromotionSink` & `MemoryMaintenanceTarget`)
-/// onto the async `gw-memory` `MemoryBackend`.
-pub(crate) struct MemoryBackendBotAdapter(pub(crate) Arc<dyn MemoryBackend>);
-
-impl DiclPromotionSink for MemoryBackendBotAdapter {
-    fn promote_dicl(
-        &self,
-        proposal_id: &str,
-        payload: &DiclPromotionPayload,
-        approved_at_ms: i64,
-    ) -> Result<(), BotError> {
-        let input = RecordMemoryInput {
-            id: Some(format!("mem_dicl_{proposal_id}")),
-            project_id: payload.project_id.clone(),
-            classification: payload.classification,
-            kind: MemoryKind::DiclExemplar,
-            scene: payload.scene,
-            title: payload.title.clone(),
-            trigger_condition: payload.trigger_condition.clone(),
-            error_pattern: payload.error_pattern.clone(),
-            recommended_fix: payload.recommended_fix.clone(),
-            negative_snippet: Some(payload.negative_snippet.clone()),
-            positive_snippet: Some(payload.positive_snippet.clone()),
-            anchor_paths: payload.anchor_paths.clone(),
-            now_ms: approved_at_ms,
-        };
-        run_memory_sync(Arc::clone(&self.0), move |backend| {
-            Box::pin(async move { backend.record_memory(input).await.map(|_| ()) })
-        })
-    }
-}
-
-impl MemoryMaintenanceTarget for MemoryBackendBotAdapter {
-    fn list_active_memory_anchors(&self) -> Result<Vec<AnchoredMemoryItem>, BotError> {
-        let candidates = run_memory_sync(Arc::clone(&self.0), move |backend| {
-            Box::pin(async move { backend.list_anchor_candidates().await })
-        })?;
-        Ok(candidates
-            .into_iter()
-            .map(|c| AnchoredMemoryItem {
-                memory_id: c.id,
-                title: String::new(),
-                classification: ProjectClassification::InternalL2,
-                anchor_paths: c.anchor_paths,
-            })
-            .collect())
-    }
-
-    fn mark_memories_stale(&self, memory_ids: &[String], now_ms: i64) -> Result<usize, BotError> {
-        let ids = memory_ids.to_vec();
-        let marked = run_memory_sync(Arc::clone(&self.0), move |backend| {
-            Box::pin(async move { backend.mark_stale_memories(&ids, now_ms).await })
-        })?;
-        Ok(usize::try_from(marked).unwrap_or(usize::MAX))
-    }
-
-    fn prune_blackboard(
-        &self,
-        now_ms: i64,
-        completed_scopes: &[CompletedWorktreeScope],
-    ) -> Result<usize, BotError> {
-        let branches: Vec<String> = completed_scopes
-            .iter()
-            .filter_map(|scope| scope.branch_name.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        let pruned = run_memory_sync(Arc::clone(&self.0), move |backend| {
-            Box::pin(async move { backend.prune_blackboard(now_ms, &branches).await })
-        })?;
-        Ok(usize::try_from(pruned).unwrap_or(usize::MAX))
-    }
-}
-
-/// Hot-reloads approved `pseudonym_rule` proposals into `ReversiblePseudonymizer`.
-pub(crate) struct PseudonymizerRuleSink(pub(crate) Arc<ReversiblePseudonymizer>);
-
-impl PseudonymRuleSink for PseudonymizerRuleSink {
-    fn on_pseudonym_rule_approved(&self, rule: &ApprovedPseudonymRule) -> Result<(), BotError> {
-        self.0
-            .register_rule(rule.rule_kind, &rule.pattern)
-            .map_err(|err| BotError::SinkFailed(err.to_string()))
-    }
+pub(crate) struct ScavengerWiringDeps<'a> {
+    pub config: &'a GatewayConfig,
+    pub event_bus: Arc<BotEventBus>,
+    pub activity_tracker: ForegroundActivityTracker,
+    pub proposal_store: ProposalStore,
+    pub redactor: Arc<SecretRedactor>,
+    pub health_registry: Arc<TrackHealthRegistry>,
+    pub broker: &'a CredentialBroker,
+    pub memory: Arc<dyn MemoryBackend>,
 }
 
 /// Builds the configured `MemoryBackend` (`SqliteMemoryStore` or `PostgresRedisMemoryStore`)
@@ -292,32 +183,22 @@ fn build_canary_targets(
     targets
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_scavenger_runtime(
-    config: &GatewayConfig,
-    event_bus: Arc<BotEventBus>,
-    activity_tracker: ForegroundActivityTracker,
-    proposal_store: ProposalStore,
-    redactor: Arc<SecretRedactor>,
-    health_registry: Arc<TrackHealthRegistry>,
-    broker: &CredentialBroker,
-    memory: Arc<dyn MemoryBackend>,
-) -> Arc<ScavengerBotRuntime> {
-    let policy = ScavengerPolicy::new(config.bots.idle_quiet_window_ms);
+pub(crate) fn build_scavenger_runtime(deps: ScavengerWiringDeps<'_>) -> Arc<ScavengerBotRuntime> {
+    let policy = ScavengerPolicy::new(deps.config.bots.idle_quiet_window_ms);
     let transport =
-        Arc::new(ReqwestCanaryTransport::default().with_redactor(Arc::clone(&redactor)));
-    let targets = build_canary_targets(config, broker);
-    let maintenance = Arc::new(MemoryBackendBotAdapter(memory));
+        Arc::new(ReqwestCanaryTransport::default().with_redactor(Arc::clone(&deps.redactor)));
+    let targets = build_canary_targets(deps.config, deps.broker);
+    let maintenance = Arc::new(MemoryBackendBotAdapter(deps.memory));
 
     Arc::new(
         ScavengerBotRuntime::new(
-            event_bus,
-            activity_tracker,
+            deps.event_bus,
+            deps.activity_tracker,
             policy,
-            proposal_store,
-            redactor,
+            deps.proposal_store,
+            deps.redactor,
         )
-        .with_health_registry(health_registry)
+        .with_health_registry(deps.health_registry)
         .with_canary_transport(transport)
         .with_canary_targets(targets)
         .with_memory_maintenance(maintenance),
@@ -372,8 +253,8 @@ pub(crate) async fn build_enterprise_handle(
                 classification: q.classification,
                 scene: q.workflow_scene,
                 window_seconds: q.window_seconds,
-                max_tokens: q.max_tokens.unwrap_or(u64::MAX),
-                max_cost_usd: q.max_cost_usd.unwrap_or(f64::MAX),
+                max_tokens: q.max_tokens,
+                max_cost_usd: q.max_cost_usd,
             })
             .collect();
 

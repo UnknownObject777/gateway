@@ -28,8 +28,10 @@ pub enum EnterpriseError {
     },
 
     #[error(
-        "quota exceeded for role='{role}', classification='{}', window={window_seconds}s (tokens: {used_tokens}+{requested_tokens}/{max_tokens}, cost_usd: {used_cost_usd:.6}/{max_cost_usd:.6})",
-        classification.as_header_value()
+        "quota exceeded for role='{role}', classification='{}', window={window_seconds}s (tokens: {used_tokens}+{requested_tokens}/{}, cost_usd: {used_cost_usd:.6}/{})",
+        classification.as_header_value(),
+        max_tokens.map_or_else(|| "unlimited".to_string(), |n| n.to_string()),
+        max_cost_usd.map_or_else(|| "unlimited".to_string(), |c| format!("{c:.6}"))
     )]
     QuotaExceeded {
         role: String,
@@ -38,9 +40,9 @@ pub enum EnterpriseError {
         window_seconds: u64,
         used_tokens: u64,
         requested_tokens: u64,
-        max_tokens: u64,
+        max_tokens: Option<u64>,
         used_cost_usd: f64,
-        max_cost_usd: f64,
+        max_cost_usd: Option<f64>,
     },
 
     #[error("casbin engine error: {0}")]

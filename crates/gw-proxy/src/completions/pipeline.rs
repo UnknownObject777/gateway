@@ -5,17 +5,18 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::Response;
 use axum::Extension;
-use gw_core::{ActiveTier, MiddlewareContext, WorkflowScene};
+use gw_core::ActiveTier;
 use gw_enterprise::{EnterpriseError, Principal, TraceContext};
 use serde_json::{Map, Value};
 
 use super::guards_and_lease::{
-    handle_stage3_suspend_thrashing, run_tool_output_folding, validate_inbound_card_lease,
+    handle_stage3_suspend_thrashing, run_inbound_hooks, run_tool_output_folding,
+    validate_inbound_card_lease,
 };
-use super::lowering::{apply_ir_updates_back, compile_attempt_body};
+use super::lowering::compile_attempt_body;
 use super::m3_taps::{
     build_spot_recovery_hint, emit_outbound_prompt_mirrored, extract_latest_user_text,
-    query_per_track_memory_reminders, record_otel_span, unix_epoch_ns, OtelSpanMeta,
+    query_per_track_memory_reminders, unix_epoch_ns, OtelSpanMeta, PerTrackMemoryQuery,
 };
 use super::routing::{
     resolve_governance_route_context, resolve_origin_family, resolve_target_candidates,
@@ -169,7 +170,7 @@ async fn handle_chat_completions(
         Err(err) => {
             if otel_active {
                 if let Some(ref tracer) = state.enterprise.otel_tracer {
-                    let meta = OtelSpanMeta {
+                    OtelSpanMeta {
                         tracer: Arc::clone(tracer),
                         trace_ctx,
                         start_unix_nano,
@@ -177,9 +178,8 @@ async fn handle_chat_completions(
                         casbin_verdict: "deny",
                         egress_mode: gov.egress_mode,
                         pseudonym_replacements: 0,
-                    };
-                    record_otel_span(
-                        Some(&meta),
+                    }
+                    .record_completion(
                         effective_scene,
                         effective_classification,
                         "none",
@@ -238,12 +238,14 @@ async fn handle_chat_completions(
         // Step 5a: Per-candidate-track memory & Blackboard query enforced by raw track.trust_level!
         let memory_reminders = query_per_track_memory_reminders(
             state,
-            &ir.messages,
-            target.effective_tier,
-            effective_scene,
-            effective_classification,
-            target.track.trust_level,
-            effective_worktree_id.clone(),
+            PerTrackMemoryQuery {
+                messages: &ir.messages,
+                effective_tier: target.effective_tier,
+                effective_scene,
+                effective_classification,
+                raw_track_trust_level: target.track.trust_level,
+                exclude_worktree_id: effective_worktree_id.clone(),
+            },
         )
         .await;
 
@@ -348,38 +350,4 @@ async fn handle_chat_completions(
         "no_configured_tracks",
         "no compute tracks had resolvable credentials",
     ))
-}
-
-fn run_inbound_hooks(
-    state: &ProxyState,
-    body_map: &mut Map<String, Value>,
-    effective_scene: WorkflowScene,
-    effective_classification: gw_core::ProjectClassification,
-    effective_run_id: Option<&str>,
-) -> Result<(), ApiError> {
-    if state.inbound_hooks.is_empty() {
-        return Ok(());
-    }
-    let mut ir = into_chat_request_ir(body_map);
-    ir.workflow_scene = Some(effective_scene);
-    ir.project_classification = Some(effective_classification);
-    ir.workflow_run_id = effective_run_id.map(str::to_string);
-
-    let hook_ctx = MiddlewareContext {
-        workflow_run_id: ir.workflow_run_id.clone(),
-        workflow_scene: effective_scene,
-        project_classification: effective_classification,
-        active_tier: state
-            .config
-            .tracks
-            .first()
-            .map_or(ActiveTier::FlagshipMinimal, |t| t.tier),
-        track_id: None,
-    };
-    for hook in &state.inbound_hooks {
-        hook.on_inbound(&hook_ctx, &mut ir)
-            .map_err(|err| ApiError::bad_request("middleware_rejected", err.to_string()))?;
-    }
-    apply_ir_updates_back(body_map, &ir);
-    Ok(())
 }

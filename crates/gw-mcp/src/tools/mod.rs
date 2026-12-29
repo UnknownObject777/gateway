@@ -1,6 +1,7 @@
 mod kanban;
 mod logs_and_skills;
 mod memory;
+mod memory_sluice;
 
 use gw_bots::GatewayRuntimeEvent;
 use gw_memory::DistillationEvent;

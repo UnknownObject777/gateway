@@ -266,8 +266,8 @@ async fn quota_ledger_decouples_from_casbin_authorize_and_enforces_token_cap() {
         classification: ProjectClassification::InternalL2,
         scene: Some(WorkflowScene::Refactor),
         window_seconds: 60,
-        max_tokens: 1_000,
-        max_cost_usd: 0.50,
+        max_tokens: Some(1_000),
+        max_cost_usd: Some(0.50),
     }])
     .expect("in-memory sqlite quota ledger");
 
@@ -331,7 +331,7 @@ async fn quota_ledger_decouples_from_casbin_authorize_and_enforces_token_cap() {
         EnterpriseError::QuotaExceeded {
             used_tokens: 600,
             requested_tokens: 450,
-            max_tokens: 1_000,
+            max_tokens: Some(1_000),
             ..
         }
     ));
@@ -349,16 +349,16 @@ async fn quota_ledger_enforces_rolling_usd_cap_and_window_expiry_reset() {
                 classification: ProjectClassification::InternalL2,
                 scene: Some(WorkflowScene::Refactor),
                 window_seconds: 60,
-                max_tokens: 1_000,
-                max_cost_usd: 0.50,
+                max_tokens: Some(1_000),
+                max_cost_usd: Some(0.50),
             },
             QuotaRule {
                 role: "developer".to_string(),
                 classification: ProjectClassification::InternalL2,
                 scene: None,
                 window_seconds: 300,
-                max_tokens: 5_000,
-                max_cost_usd: 1.00,
+                max_tokens: Some(5_000),
+                max_cost_usd: Some(1.00),
             },
         ],
     )
@@ -430,8 +430,8 @@ async fn quota_ledger_trims_rule_role_and_rejects_exhausted_usd_budget_at_zero_p
         classification: ProjectClassification::InternalL2,
         scene: Some(WorkflowScene::Ask),
         window_seconds: 60,
-        max_tokens: 10_000,
-        max_cost_usd: 0.50,
+        max_tokens: Some(10_000),
+        max_cost_usd: Some(0.50),
     }])
     .expect("in-memory sqlite quota ledger");
 
@@ -475,8 +475,8 @@ async fn quota_ledger_rejects_exhausted_token_budget_at_zero_prompt_tokens() {
         classification: ProjectClassification::InternalL2,
         scene: Some(WorkflowScene::Ask),
         window_seconds: 60,
-        max_tokens: 1_000,
-        max_cost_usd: 0.50,
+        max_tokens: Some(1_000),
+        max_cost_usd: Some(0.50),
     }])
     .expect("in-memory sqlite quota ledger");
 
@@ -507,9 +507,21 @@ async fn quota_ledger_rejects_exhausted_token_budget_at_zero_prompt_tokens() {
         EnterpriseError::QuotaExceeded {
             used_tokens: 1_000,
             requested_tokens: 0,
-            max_tokens: 1_000,
+            max_tokens: Some(1_000),
             ..
         }
+    ));
+
+    assert!(matches!(
+        SqliteQuotaLedger::open_in_memory(vec![QuotaRule {
+            role: "developer".to_string(),
+            classification: ProjectClassification::InternalL2,
+            scene: None,
+            window_seconds: 60,
+            max_tokens: None,
+            max_cost_usd: None,
+        }]),
+        Err(EnterpriseError::InvalidConfig(_))
     ));
 }
 
@@ -641,8 +653,8 @@ async fn multi_instance_redis_quota_ledgers_generate_unique_uuid_zset_members() 
         classification: ProjectClassification::InternalL2,
         scene: Some(WorkflowScene::Refactor),
         window_seconds: 60,
-        max_tokens: 1_000,
-        max_cost_usd: 1.00,
+        max_tokens: Some(1_000),
+        max_cost_usd: Some(1.00),
     }];
 
     // Simulate two horizontal replicas (or a restarted process) connecting independently
@@ -714,7 +726,7 @@ async fn multi_instance_redis_quota_ledgers_generate_unique_uuid_zset_members() 
         EnterpriseError::QuotaExceeded {
             used_tokens: 800,
             requested_tokens: 250,
-            max_tokens: 1_000,
+            max_tokens: Some(1_000),
             ..
         }
     ));

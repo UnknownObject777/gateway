@@ -16,7 +16,7 @@ use super::lowering::{
 use super::upstream::AttemptContext;
 use super::{
     attach_gateway_headers, emit_spot_escalation_recovered, emit_telemetry_sampled,
-    emit_tutor_session_completed, record_otel_span,
+    emit_tutor_session_completed,
 };
 use crate::error::ApiError;
 use crate::nim::{estimate_tokens_from_chars, normalize_non_streaming_response};
@@ -56,14 +56,15 @@ pub(super) async fn handle_non_streaming_success(
                     ctx.state
                         .health_registry
                         .record_failure(&ctx.track.id, Some(502));
-                    record_otel_span(
-                        ctx.otel_meta.as_ref(),
-                        ctx.effective_scene,
-                        ctx.effective_classification,
-                        &ctx.track.id,
-                        ctx.effective_tier,
-                        502,
-                    );
+                    if let Some(ref meta) = ctx.otel_meta {
+                        meta.record_completion(
+                            ctx.effective_scene,
+                            ctx.effective_classification,
+                            &ctx.track.id,
+                            ctx.effective_tier,
+                            502,
+                        );
+                    }
                     err.with_headers(ctx.gw_headers.clone())
                 })?;
             if (lowered_any || !ctx.pseudonym_session.is_empty()) && usage.estimated {
@@ -137,14 +138,15 @@ pub(super) async fn handle_non_streaming_success(
         &ctx.user_topic,
         &completion_preview,
     );
-    record_otel_span(
-        ctx.otel_meta.as_ref(),
-        ctx.effective_scene,
-        ctx.effective_classification,
-        &ctx.track.id,
-        ctx.effective_tier,
-        200,
-    );
+    if let Some(ref meta) = ctx.otel_meta {
+        meta.record_completion(
+            ctx.effective_scene,
+            ctx.effective_classification,
+            &ctx.track.id,
+            ctx.effective_tier,
+            200,
+        );
+    }
 
     if let Some(ref sink) = ctx.state.telemetry {
         let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -208,14 +210,15 @@ pub(super) fn build_scrubbed_upstream_error(
     err_body: &str,
 ) -> Response {
     let (scrubbed_body, redactions) = ctx.state.redactor.redact_and_count(err_body);
-    record_otel_span(
-        ctx.otel_meta.as_ref(),
-        ctx.effective_scene,
-        ctx.effective_classification,
-        &ctx.track.id,
-        ctx.effective_tier,
-        status.as_u16(),
-    );
+    if let Some(ref meta) = ctx.otel_meta {
+        meta.record_completion(
+            ctx.effective_scene,
+            ctx.effective_classification,
+            &ctx.track.id,
+            ctx.effective_tier,
+            status.as_u16(),
+        );
+    }
     if let Some(ref sink) = ctx.state.telemetry {
         let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         sink.record_non_blocking(TelemetryEvent {

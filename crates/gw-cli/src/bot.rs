@@ -14,6 +14,7 @@ use crate::cli::{BotAction, BotArgs};
 use crate::error::CliError;
 use crate::m3_wiring::{
     build_memory_backend, build_pseudonymizer_and_proposal_store, build_scavenger_runtime,
+    ScavengerWiringDeps,
 };
 use crate::serve::{broker_options_from_config, load_gateway_config};
 
@@ -94,16 +95,16 @@ pub(crate) async fn run_bot(args: &BotArgs, out: &mut (dyn Write + Send)) -> Res
             let filter = parse_bot_filter(bot.as_deref())?;
             let event_bus = Arc::new(BotEventBus::with_capacity(config.bots.event_bus_capacity));
             let tracker = ForegroundActivityTracker::new();
-            let runtime = build_scavenger_runtime(
-                &config,
+            let runtime = build_scavenger_runtime(ScavengerWiringDeps {
+                config: &config,
                 event_bus,
-                tracker.clone(),
+                activity_tracker: tracker.clone(),
                 proposal_store,
-                Arc::clone(&redactor),
+                redactor: Arc::clone(&redactor),
                 health_registry,
-                &broker,
+                broker: &broker,
                 memory,
-            );
+            });
             let now_ms = tracker.now_ms_i64();
             let report = runtime.run_cycle(filter, *force, now_ms).await?;
             write_cycle_output(out, args.json, &report, &redactor)

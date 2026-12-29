@@ -10,6 +10,7 @@ mod pseudonym;
 mod pseudonym_session;
 mod quota;
 mod quota_redis;
+mod quota_sqlite;
 
 pub use casbin_gov::{
     resolve_sub_role, AccessDecision, AccessRequest, CasbinGovernor, EgressMode, EgressModeInput,
@@ -27,6 +28,6 @@ pub use pseudonym::ReversiblePseudonymizer;
 pub use pseudonym_session::{PseudonymSession, StreamingPseudonymRestorer};
 pub use quota::{
     BoxQuotaFuture, QuotaBackend, QuotaLedger, QuotaRule, QuotaUsageEntry, QuotaUsageStatus,
-    SqliteQuotaLedger,
 };
 pub use quota_redis::RedisQuotaLedger;
+pub use quota_sqlite::SqliteQuotaLedger;

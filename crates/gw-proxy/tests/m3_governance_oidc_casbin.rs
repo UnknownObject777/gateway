@@ -172,7 +172,7 @@ p, developer, public_L1, *, untrusted_relay, direct
             .expect("casbin"),
     );
 
-    // Token-only rule (max_cost_usd = f64::MAX -> null) + cost-only rule (max_tokens = u64::MAX -> null)
+    // Token-only rule (max_cost_usd = None -> null) + cost-only rule (max_tokens = None -> null)
     let quota_ledger = Arc::new(
         SqliteQuotaLedger::open_in_memory(vec![
             QuotaRule {
@@ -180,16 +180,16 @@ p, developer, public_L1, *, untrusted_relay, direct
                 classification: ProjectClassification::InternalL2,
                 scene: Some(WorkflowScene::Refactor),
                 window_seconds: 3600,
-                max_tokens: 45,
-                max_cost_usd: f64::MAX,
+                max_tokens: Some(45),
+                max_cost_usd: None,
             },
             QuotaRule {
                 role: "auditor".to_string(),
                 classification: ProjectClassification::PublicL1,
                 scene: None,
                 window_seconds: 86400,
-                max_tokens: u64::MAX,
-                max_cost_usd: 25.0,
+                max_tokens: None,
+                max_cost_usd: Some(25.0),
             },
         ])
         .expect("quota"),
@@ -306,8 +306,10 @@ p, developer, public_L1, *, untrusted_relay, direct
             .expect("bytes"),
     )
     .expect("json");
+    assert_eq!(gov_json["quotas"][0]["workflow_scene"], "refactor");
     assert_eq!(gov_json["quotas"][0]["max_tokens"], 45);
     assert!(gov_json["quotas"][0]["max_cost_usd"].is_null());
+    assert!(gov_json["quotas"][1]["workflow_scene"].is_null());
     assert!(gov_json["quotas"][1]["max_tokens"].is_null());
     assert_eq!(gov_json["quotas"][1]["max_cost_usd"], 25.0);
 

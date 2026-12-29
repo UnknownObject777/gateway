@@ -4,6 +4,7 @@ mod attach;
 mod bot;
 mod cli;
 mod error;
+mod m3_bot_adapters;
 mod m3_wiring;
 mod report;
 mod secret;

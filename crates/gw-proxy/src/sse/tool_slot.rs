@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use super::choice_delta::{append_bounded_preview, run_outbound_hooks};
 use super::normalizer::SseProxyContext;
 use super::telemetry::StreamAccumulators;
-use crate::completions::emit_tool_lowering_failed;
+use crate::completions::{emit_tool_lowering_failed, ToolLoweringFailureTap};
 
 pub(super) struct ToolSlotState {
     pub(super) id: Option<String>,
@@ -71,16 +71,16 @@ pub(super) fn report_lowering_failure(
     raw_args: &str,
     err: &ToolLoweringError,
 ) {
-    emit_tool_lowering_failed(
-        ctx.bot_events.as_ref(),
-        &ctx.redactor,
-        ctx.workflow_run_id.as_deref(),
-        ctx.workflow_scene,
-        ctx.project_classification,
-        tool_name,
-        raw_args,
-        &err.to_string(),
-    );
+    emit_tool_lowering_failed(&ToolLoweringFailureTap {
+        bus: ctx.bot_events.as_ref(),
+        redactor: &ctx.redactor,
+        workflow_run_id: ctx.workflow_run_id.as_deref(),
+        scene: ctx.workflow_scene,
+        classification: ctx.project_classification,
+        virtual_tool: tool_name,
+        raw_arguments: raw_args,
+        reason: &err.to_string(),
+    });
 }
 
 pub(super) fn build_completed_virtual_delta(

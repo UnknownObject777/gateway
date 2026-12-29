@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use gw_bots::{BotError, BotKind, ProposalStatus};
-use gw_enterprise::OtelTracesSnapshot;
+use gw_enterprise::{OtelTracesSnapshot, QuotaUsageStatus};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -39,11 +39,12 @@ pub(crate) struct RunBenchRequest {
     pub suite: Option<String>,
 }
 
+fn finish_api_result(state: &ProxyState, res: Result<Response, ApiError>) -> Response {
+    res.unwrap_or_else(|err| err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()))
+}
+
 pub(crate) async fn get_bots_status_handler(State(state): State<ProxyState>) -> Response {
-    match handle_get_bots_status(&state).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(&state, handle_get_bots_status(&state).await)
 }
 
 async fn handle_get_bots_status(state: &ProxyState) -> Result<Response, ApiError> {
@@ -81,10 +82,7 @@ pub(crate) async fn list_bot_proposals_handler(
     State(state): State<ProxyState>,
     Query(query): Query<ListProposalsQuery>,
 ) -> Response {
-    match handle_list_bot_proposals(&state, query).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(&state, handle_list_bot_proposals(&state, query).await)
 }
 
 async fn handle_list_bot_proposals(
@@ -117,10 +115,10 @@ pub(crate) async fn approve_bot_proposal_handler(
     State(state): State<ProxyState>,
     Path(proposal_id): Path<String>,
 ) -> Response {
-    match handle_approve_bot_proposal(&state, proposal_id).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(
+        &state,
+        handle_approve_bot_proposal(&state, proposal_id).await,
+    )
 }
 
 async fn handle_approve_bot_proposal(
@@ -144,10 +142,10 @@ pub(crate) async fn reject_bot_proposal_handler(
     Path(proposal_id): Path<String>,
     body: Bytes,
 ) -> Response {
-    match handle_reject_bot_proposal(&state, proposal_id, &body).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(
+        &state,
+        handle_reject_bot_proposal(&state, proposal_id, &body).await,
+    )
 }
 
 async fn handle_reject_bot_proposal(
@@ -178,10 +176,7 @@ async fn handle_reject_bot_proposal(
 }
 
 pub(crate) async fn run_bots_handler(State(state): State<ProxyState>, body: Bytes) -> Response {
-    match handle_run_bots(&state, &body).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(&state, handle_run_bots(&state, &body).await)
 }
 
 async fn handle_run_bots(state: &ProxyState, body: &[u8]) -> Result<Response, ApiError> {
@@ -213,10 +208,7 @@ async fn handle_run_bots(state: &ProxyState, body: &[u8]) -> Result<Response, Ap
 }
 
 pub(crate) async fn get_governance_status_handler(State(state): State<ProxyState>) -> Response {
-    match handle_get_governance_status(&state).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(&state, handle_get_governance_status(&state).await)
 }
 
 async fn handle_get_governance_status(state: &ProxyState) -> Result<Response, ApiError> {
@@ -235,29 +227,12 @@ async fn handle_get_governance_status(state: &ProxyState) -> Result<Response, Ap
         (0, 0)
     };
 
-    let quotas: Vec<serde_json::Value> = if casbin_enabled {
+    let quotas: Vec<QuotaUsageStatus> = if casbin_enabled {
         if let Some(ref ledger) = state.enterprise.quota_ledger {
             ledger
                 .snapshot(unix_epoch_ms_i64())
                 .await
                 .map_err(|err| ApiError::internal(err.to_string()))?
-                .into_iter()
-                .map(|q| {
-                    let max_tokens = (q.max_tokens != u64::MAX).then_some(q.max_tokens);
-                    #[allow(clippy::float_cmp)]
-                    let max_cost_usd = (q.max_cost_usd != f64::MAX).then_some(q.max_cost_usd);
-                    json!({
-                        "role": q.role,
-                        "classification": q.classification,
-                        "scene": q.scene,
-                        "window_seconds": q.window_seconds,
-                        "max_tokens": max_tokens,
-                        "used_tokens": q.used_tokens,
-                        "max_cost_usd": max_cost_usd,
-                        "used_cost_usd": q.used_cost_usd,
-                    })
-                })
-                .collect()
         } else {
             Vec::new()
         }
@@ -283,10 +258,7 @@ async fn handle_get_governance_status(state: &ProxyState) -> Result<Response, Ap
 }
 
 pub(crate) async fn get_governance_traces_handler(State(state): State<ProxyState>) -> Response {
-    match handle_get_governance_traces(&state) {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(&state, handle_get_governance_traces(&state))
 }
 
 fn handle_get_governance_traces(state: &ProxyState) -> Result<Response, ApiError> {
@@ -309,24 +281,21 @@ pub(crate) async fn get_bench_latest_handler(State(state): State<ProxyState>) ->
         .bench_runner
         .as_ref()
         .and_then(|hook| hook.latest_report());
-    match scrubbed_json_response(
+    finish_api_result(
         &state,
-        StatusCode::OK,
-        &json!({
-            "available": available,
-            "report": report,
-        }),
-    ) {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+        scrubbed_json_response(
+            &state,
+            StatusCode::OK,
+            &json!({
+                "available": available,
+                "report": report,
+            }),
+        ),
+    )
 }
 
 pub(crate) async fn run_bench_handler(State(state): State<ProxyState>, body: Bytes) -> Response {
-    match handle_run_bench(&state, &body).await {
-        Ok(resp) => resp,
-        Err(err) => err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+    finish_api_result(&state, handle_run_bench(&state, &body).await)
 }
 
 async fn handle_run_bench(state: &ProxyState, body: &[u8]) -> Result<Response, ApiError> {

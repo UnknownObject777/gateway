@@ -20,7 +20,7 @@ use crate::cli::ServeArgs;
 use crate::error::CliError;
 use crate::m3_wiring::{
     build_enterprise_handle, build_memory_backend, build_pseudonymizer_and_proposal_store,
-    build_scavenger_runtime,
+    build_scavenger_runtime, ScavengerWiringDeps,
 };
 use crate::report::{format_terminal_report, redact_report};
 
@@ -163,16 +163,16 @@ where
     let (bot_shutdown_tx, bot_shutdown_rx) = watch::channel(false);
     let event_bus = Arc::new(BotEventBus::with_capacity(config.bots.event_bus_capacity));
     let activity_tracker = ForegroundActivityTracker::new();
-    let scavenger_rt = build_scavenger_runtime(
-        &config,
-        Arc::clone(&event_bus),
-        activity_tracker.clone(),
-        proposal_store.clone(),
-        Arc::clone(&redactor),
-        Arc::clone(&health_registry),
-        &broker,
-        Arc::clone(&memory),
-    );
+    let scavenger_rt = build_scavenger_runtime(ScavengerWiringDeps {
+        config: &config,
+        event_bus: Arc::clone(&event_bus),
+        activity_tracker: activity_tracker.clone(),
+        proposal_store: proposal_store.clone(),
+        redactor: Arc::clone(&redactor),
+        health_registry: Arc::clone(&health_registry),
+        broker: &broker,
+        memory: Arc::clone(&memory),
+    });
     let bot_loop_task = if config.bots.enabled {
         let loop_interval =
             Duration::from_millis(config.bots.idle_quiet_window_ms.clamp(10_000, 60_000));

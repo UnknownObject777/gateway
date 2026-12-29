@@ -6,8 +6,8 @@ use gw_enterprise::PseudonymSession;
 use gw_vault::SecretRedactor;
 use serde_json::{Map, Value};
 
-use super::emit_tool_lowering_failed;
 use super::upstream::AttemptContext;
+use super::{emit_tool_lowering_failed, ToolLoweringFailureTap};
 use crate::error::ApiError;
 use crate::nim::{count_prompt_chars, estimate_tokens_from_chars};
 use crate::ProxyState;
@@ -187,16 +187,16 @@ pub(super) fn lower_non_streaming_virtual_tool_calls(
                 )
                 .map_err(|err| {
                     let err_msg = err.to_string();
-                    emit_tool_lowering_failed(
-                        ctx.state.active_bot_events(),
-                        &ctx.state.redactor,
-                        ctx.effective_run_id.as_deref(),
-                        ctx.effective_scene,
-                        ctx.effective_classification,
-                        &name,
-                        args_str,
-                        &err_msg,
-                    );
+                    emit_tool_lowering_failed(&ToolLoweringFailureTap {
+                        bus: ctx.state.active_bot_events(),
+                        redactor: &ctx.state.redactor,
+                        workflow_run_id: ctx.effective_run_id.as_deref(),
+                        scene: ctx.effective_scene,
+                        classification: ctx.effective_classification,
+                        virtual_tool: &name,
+                        raw_arguments: args_str,
+                        reason: &err_msg,
+                    });
                     ApiError::bad_gateway(
                         "tool_lowering_validation_failed",
                         format!("virtual tool `{name}` lowering failed: {err_msg}"),
