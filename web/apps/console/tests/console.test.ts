@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import type { KanbanCardData } from '@gateway/ui';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import type { KanbanCardData, KanbanColumnId } from '@gateway/ui';
 import App from '../src/App.svelte';
 import { en } from '../src/lib/i18n/en.js';
 import { zhCN } from '../src/lib/i18n/zh-CN.js';
-import { LOCALE_STORAGE_KEY, formatActiveTier } from '../src/lib/i18n/index.js';
+import {
+  LOCALE_STORAGE_KEY,
+  formatActiveTier,
+  formatMessage
+} from '../src/lib/i18n/index.js';
 
 const baseCards: KanbanCardData[] = [
   {
@@ -475,5 +479,631 @@ describe('@gateway/console SPA', () => {
     expect(localeSelect.value).toBe('zh-CN');
     expect(screen.getByText(zhCN.shell.consoleTitle)).toBeInTheDocument();
     expect(screen.getByText(zhCN.telemetry.totalRequests)).toBeInTheDocument();
+  });
+
+  it('switches KanbanTab, KanbanBoard, and KanbanCard live between en and zh-CN without reload', async () => {
+    cardsState = [
+      ...structuredClone(baseCards),
+      {
+        id: 'card-backlog-plain',
+        title: 'Triage tool schema',
+        description: 'Plain backlog item without ask blocker',
+        column_state: 'backlog_ask',
+        scene: 'tutor',
+        classification: 'public_L1',
+        depends_on: [],
+        review_rejections: 0,
+        max_review_rejections: 3,
+        created_at_ms: 1000,
+        updated_at_ms: 2000
+      },
+      {
+        id: 'card-review-04',
+        title: 'Cross-review migration',
+        description: 'Heterogeneous review card',
+        column_state: 'ai_review',
+        scene: 'migration',
+        classification: 'secret_L3',
+        depends_on: [],
+        review_rejections: 1,
+        max_review_rejections: 3,
+        created_at_ms: 1000,
+        updated_at_ms: 2000
+      }
+    ];
+
+    const { container } = render(App);
+    await waitFor(() => expect(screen.getByText('Clarify migration scope')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('switch', { name: en.kanban.showDoneAriaLabel }));
+
+    const columns: KanbanColumnId[] = [
+      'backlog_ask',
+      'ready',
+      'in_progress',
+      'ai_review',
+      'human_gate',
+      'done'
+    ];
+
+    const assertKanbanLocale = (catalog: typeof en | typeof zhCN) => {
+      expect(
+        screen.getByRole('region', { name: catalog.kanban.sectionAriaLabel })
+      ).toBeInTheDocument();
+      expect(screen.getByText(catalog.kanban.workspaceTitle)).toBeInTheDocument();
+      expect(screen.getByText(catalog.kanban.workspaceSubtitle)).toBeInTheDocument();
+      expect(screen.getByText(catalog.kanban.showDone)).toBeInTheDocument();
+      expect(
+        screen.getByRole('switch', { name: catalog.kanban.showDoneAriaLabel })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: catalog.kanban.newCardButton })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(formatMessage(catalog.kanban.summaryTemplate, { cols: 6, total: 6 }))
+      ).toBeInTheDocument();
+
+      for (const colId of columns) {
+        const colSection = container.querySelector(`[data-kanban-column="${colId}"]`) as HTMLElement;
+        expect(colSection).not.toBeNull();
+        expect(colSection).toHaveAttribute('aria-label', catalog.kanban.columns[colId].label);
+        expect(within(colSection).getByText(catalog.kanban.columns[colId].label)).toBeInTheDocument();
+        expect(
+          within(colSection).getByText(catalog.kanban.columns[colId].subtitle)
+        ).toBeInTheDocument();
+      }
+
+      const doneCol = container.querySelector('[data-kanban-column="done"]') as HTMLElement;
+      expect(within(doneCol).getByText(catalog.kanban.emptyColumn)).toBeInTheDocument();
+
+      const askCard = container.querySelector('[data-card-id="card-ask-01"]') as HTMLElement;
+      expect(within(askCard).getByText('Clarify migration scope')).toBeInTheDocument();
+      expect(within(askCard).getByText(catalog.enums.workflowScene.ask)).toBeInTheDocument();
+      expect(
+        within(askCard).getByText(catalog.enums.projectClassification.internal_L2)
+      ).toBeInTheDocument();
+      expect(within(askCard).getByText(catalog.kanban.card.askBlockerTitle)).toBeInTheDocument();
+      expect(
+        within(askCard).getByRole('button', { name: catalog.kanban.card.resolveAsk })
+      ).toBeInTheDocument();
+
+      const plainBacklogCard = container.querySelector(
+        '[data-card-id="card-backlog-plain"]'
+      ) as HTMLElement;
+      expect(
+        within(plainBacklogCard).getByText(catalog.enums.workflowScene.tutor)
+      ).toBeInTheDocument();
+      expect(
+        within(plainBacklogCard).getByRole('button', { name: catalog.kanban.card.moveToReady })
+      ).toBeInTheDocument();
+
+      const blockedReadyCard = container.querySelector(
+        '[data-card-id="card-ready-blocked"]'
+      ) as HTMLElement;
+      expect(
+        within(blockedReadyCard).getByText(catalog.kanban.card.blockedByDeps)
+      ).toBeInTheDocument();
+      expect(
+        within(blockedReadyCard).getByText(catalog.kanban.card.depsPrefix)
+      ).toBeInTheDocument();
+      expect(
+        within(blockedReadyCard).getByRole('button', { name: catalog.kanban.card.startCard })
+      ).toBeInTheDocument();
+
+      const progCard = container.querySelector('[data-card-id="card-prog-02"]') as HTMLElement;
+      expect(within(progCard).getByTestId('card-lease-badge')).toHaveTextContent(
+        `${catalog.kanban.card.leasePrefix}: wt-m2-t3`
+      );
+      expect(
+        within(progCard).getByRole('button', {
+          name: formatMessage(catalog.kanban.card.logButtonTemplate, { id: 'blob_9988776' })
+        })
+      ).toBeInTheDocument();
+      expect(
+        within(progCard).getByRole('button', { name: catalog.kanban.card.sendToAiReview })
+      ).toBeInTheDocument();
+
+      const reviewCard = container.querySelector('[data-card-id="card-review-04"]') as HTMLElement;
+      expect(
+        within(reviewCard).getByText(catalog.enums.workflowScene.migration)
+      ).toBeInTheDocument();
+      expect(
+        within(reviewCard).getByText(catalog.enums.projectClassification.secret_L3)
+      ).toBeInTheDocument();
+      expect(
+        within(reviewCard).getByText(
+          formatMessage(catalog.kanban.card.rejectsTemplate, { count: 1, max: 3 })
+        )
+      ).toBeInTheDocument();
+      expect(
+        within(reviewCard).getByRole('button', { name: catalog.kanban.card.sendToHumanGate })
+      ).toBeInTheDocument();
+
+      const gateCard = container.querySelector('[data-card-id="card-gate-03"]') as HTMLElement;
+      expect(within(gateCard).getByText(catalog.enums.workflowScene.review)).toBeInTheDocument();
+      expect(
+        within(gateCard).getByText(catalog.enums.projectClassification.public_L1)
+      ).toBeInTheDocument();
+      expect(
+        within(gateCard).getByText(`${catalog.kanban.card.originPrefix}:deepseek`)
+      ).toBeInTheDocument();
+      expect(
+        within(gateCard).getByRole('button', { name: catalog.kanban.card.approveDone })
+      ).toBeInTheDocument();
+      expect(
+        within(gateCard).getByRole('button', { name: catalog.kanban.card.returnCard })
+      ).toBeInTheDocument();
+    };
+
+    assertKanbanLocale(en);
+
+    const localeSelect = screen.getByRole('combobox', {
+      name: en.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+    assertKanbanLocale(zhCN);
+    expect(screen.getByText('+ 新建卡片')).toBeInTheDocument();
+    expect(screen.getByText('显示已完成')).toBeInTheDocument();
+    expect(screen.getByText('Ask 阻塞提问')).toBeInTheDocument();
+
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    assertKanbanLocale(en);
+  });
+
+  it('localizes CardDialogs (Create, Resolve Ask, Archived Log) live while preserving raw canonical enum wire values', async () => {
+    render(App);
+    await waitFor(() => expect(screen.getByText('Clarify migration scope')).toBeInTheDocument());
+
+    const localeSelect = screen.getByRole('combobox', {
+      name: en.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+
+    // 1. Create Card Modal: en -> zh-CN live switch + canonical enum POST payload
+    await fireEvent.click(screen.getByRole('button', { name: en.kanban.newCardButton }));
+    const createDialog = screen.getByRole('dialog');
+    expect(within(createDialog).getByText(en.dialogs.createModalTitle)).toBeInTheDocument();
+    expect(
+      within(createDialog).getByRole('button', { name: en.dialogs.closeModalAriaLabel })
+    ).toBeInTheDocument();
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+
+    expect(within(createDialog).getByText(zhCN.dialogs.createModalTitle)).toBeInTheDocument();
+    expect(
+      within(createDialog).getByRole('button', { name: zhCN.dialogs.closeModalAriaLabel })
+    ).toBeInTheDocument();
+    expect(within(createDialog).getByLabelText(zhCN.dialogs.titleLabel)).toHaveAttribute(
+      'placeholder',
+      zhCN.dialogs.titlePlaceholder
+    );
+    expect(within(createDialog).getByLabelText(zhCN.dialogs.descriptionLabel)).toHaveAttribute(
+      'placeholder',
+      zhCN.dialogs.descriptionPlaceholder
+    );
+    expect(within(createDialog).getByLabelText(zhCN.dialogs.dependsOnLabel)).toHaveAttribute(
+      'placeholder',
+      zhCN.dialogs.dependsOnPlaceholder
+    );
+    expect(within(createDialog).getByLabelText(zhCN.dialogs.originFamilyLabel)).toHaveAttribute(
+      'placeholder',
+      zhCN.dialogs.originFamilyPlaceholder
+    );
+
+    const sceneSelect = within(createDialog).getByLabelText(
+      zhCN.dialogs.sceneLabel
+    ) as HTMLSelectElement;
+    expect(
+      Array.from(sceneSelect.options).map((o) => [o.value, o.textContent])
+    ).toEqual([
+      ['ask', zhCN.enums.workflowSceneOption.ask],
+      ['tutor', zhCN.enums.workflowSceneOption.tutor],
+      ['refactor', zhCN.enums.workflowSceneOption.refactor],
+      ['review', zhCN.enums.workflowSceneOption.review],
+      ['migration', zhCN.enums.workflowSceneOption.migration]
+    ]);
+
+    const classSelect = within(createDialog).getByLabelText(
+      zhCN.dialogs.classificationLabel
+    ) as HTMLSelectElement;
+    expect(
+      Array.from(classSelect.options).map((o) => [o.value, o.textContent])
+    ).toEqual([
+      ['public_L1', zhCN.enums.projectClassification.public_L1],
+      ['internal_L2', zhCN.enums.projectClassification.internal_L2],
+      ['secret_L3', zhCN.enums.projectClassification.secret_L3]
+    ]);
+
+    expect(
+      within(createDialog).getByRole('button', { name: zhCN.dialogs.cancel })
+    ).toBeInTheDocument();
+    await fireEvent.input(within(createDialog).getByLabelText(zhCN.dialogs.titleLabel), {
+      target: { value: 'Wire Payload Invariance Card' }
+    });
+    await fireEvent.click(
+      within(createDialog).getByRole('button', { name: zhCN.dialogs.createSubmit })
+    );
+
+    await waitFor(() => {
+      const createCall = fetchMock.mock.calls.find(
+        ([u, init]) => u === '/api/kanban/cards' && init?.method === 'POST'
+      );
+      expect(createCall).toBeDefined();
+      const body = JSON.parse(String(createCall?.[1]?.body ?? '{}'));
+      expect(body.title).toBe('Wire Payload Invariance Card');
+      expect(body.scene).toBe('refactor');
+      expect(body.classification).toBe('internal_L2');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // 2. Resolve Ask Modal: zh-CN -> en -> zh-CN live switch + raw target_column wire value
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.kanban.card.resolveAsk }));
+    const askDialog = screen.getByRole('dialog');
+    expect(
+      within(askDialog).getByText(
+        formatMessage(zhCN.dialogs.resolveAskTitleTemplate, { title: 'Clarify migration scope' })
+      )
+    ).toBeInTheDocument();
+    expect(within(askDialog).getByText(zhCN.dialogs.selectDecision)).toBeInTheDocument();
+    expect(within(askDialog).getByLabelText(zhCN.dialogs.freeformLabel)).toHaveAttribute(
+      'placeholder',
+      zhCN.dialogs.freeformPlaceholder
+    );
+    expect(
+      within(askDialog).getByRole('button', { name: zhCN.dialogs.closeModalAriaLabel })
+    ).toBeInTheDocument();
+
+    const zhTargetColSelect = within(askDialog).getByLabelText(
+      zhCN.dialogs.targetColumnLabel
+    ) as HTMLSelectElement;
+    expect(
+      Array.from(zhTargetColSelect.options).map((o) => [o.value, o.textContent])
+    ).toEqual([
+      ['ready', zhCN.enums.kanbanColumn.ready],
+      ['human_gate', zhCN.enums.kanbanColumn.human_gate],
+      ['done', zhCN.enums.kanbanColumn.done]
+    ]);
+
+    // Switch live to en while Resolve Ask Modal is open
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    expect(
+      within(askDialog).getByText(
+        formatMessage(en.dialogs.resolveAskTitleTemplate, { title: 'Clarify migration scope' })
+      )
+    ).toBeInTheDocument();
+    expect(within(askDialog).getByText(en.dialogs.selectDecision)).toBeInTheDocument();
+    expect(
+      within(askDialog).getByRole('button', { name: en.dialogs.closeModalAriaLabel })
+    ).toBeInTheDocument();
+    expect(
+      within(askDialog).getByRole('button', { name: en.dialogs.submitResolution })
+    ).toBeInTheDocument();
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+    await fireEvent.change(
+      within(askDialog).getByLabelText(zhCN.dialogs.targetColumnLabel),
+      { target: { value: 'human_gate' } }
+    );
+    await fireEvent.click(
+      within(askDialog).getByRole('button', { name: zhCN.dialogs.submitResolution })
+    );
+
+    await waitFor(() => {
+      const resolveCall = fetchMock.mock.calls.find(
+        ([u, init]) =>
+          u === '/api/kanban/cards/card-ask-01/resolve-block' && init?.method === 'POST'
+      );
+      expect(resolveCall).toBeDefined();
+      const body = JSON.parse(String(resolveCall?.[1]?.body ?? '{}'));
+      expect(body.target_column).toBe('human_gate');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // 3. Archived Log Drawer + ArchivedLogViewer: empty hint + loaded slice live en <-> zh-CN
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.shell.archivedLogs }));
+    const logDrawer = screen.getByRole('dialog');
+    expect(within(logDrawer).getByText(zhCN.dialogs.logDrawerTitle)).toBeInTheDocument();
+    expect(within(logDrawer).getByText(zhCN.dialogs.logDrawerDefaultSubtitle)).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', { name: zhCN.dialogs.closeDrawerAriaLabel })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', { name: zhCN.dialogs.fetchBlob })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByText((_, node) =>
+        Boolean(
+          node?.tagName === 'DIV' &&
+            node.children.length === 1 &&
+            node.firstElementChild?.tagName === 'CODE' &&
+            node.textContent?.includes(zhCN.dialogs.logViewer.emptyHintBeforeBlobId.trim()) &&
+            node.textContent?.includes('blob_id') &&
+            node.textContent?.includes(zhCN.dialogs.logViewer.emptyHintAfterBlobId.trim())
+        )
+      )
+    ).toBeInTheDocument();
+
+    // Live switch to en on empty drawer
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    expect(within(logDrawer).getByText(en.dialogs.logDrawerTitle)).toBeInTheDocument();
+    expect(within(logDrawer).getByText(en.dialogs.logDrawerDefaultSubtitle)).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', { name: en.dialogs.closeDrawerAriaLabel })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByText((_, node) =>
+        Boolean(
+          node?.tagName === 'DIV' &&
+            node.children.length === 1 &&
+            node.firstElementChild?.tagName === 'CODE' &&
+            node.textContent?.includes(en.dialogs.logViewer.emptyHintBeforeBlobId.trim()) &&
+            node.textContent?.includes('blob_id') &&
+            node.textContent?.includes(en.dialogs.logViewer.emptyHintAfterBlobId.trim())
+        )
+      )
+    ).toBeInTheDocument();
+
+    // Fetch slice and verify live switch en -> zh-CN on loaded ArchivedLogViewer
+    await fireEvent.input(within(logDrawer).getByLabelText(en.dialogs.blobIdLabel), {
+      target: { value: 'blob_99887766' }
+    });
+    await fireEvent.click(within(logDrawer).getByRole('button', { name: en.dialogs.fetchBlob }));
+    await waitFor(() => {
+      expect(within(logDrawer).getByText('[2] error: assertion failed')).toBeInTheDocument();
+    });
+
+    expect(
+      within(logDrawer).getByText(
+        formatMessage(en.dialogs.logViewer.rangeTemplate, { start: 1, end: 200, total: 250 })
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByText(
+        formatMessage(en.dialogs.logViewer.bytesTemplate, {
+          bytes: (18432).toLocaleString('en')
+        })
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', {
+        name: formatMessage(en.dialogs.logViewer.prevTemplate, { count: 200 })
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', {
+        name: formatMessage(en.dialogs.logViewer.nextTemplate, { count: 200 })
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', { name: en.dialogs.logViewer.loadRangeButton })
+    ).toBeInTheDocument();
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+
+    expect(
+      within(logDrawer).getByText(
+        formatMessage(zhCN.dialogs.logViewer.rangeTemplate, { start: 1, end: 200, total: 250 })
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByText(
+        formatMessage(zhCN.dialogs.logViewer.bytesTemplate, {
+          bytes: (18432).toLocaleString('zh-CN')
+        })
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', {
+        name: formatMessage(zhCN.dialogs.logViewer.prevTemplate, { count: 200 })
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', {
+        name: formatMessage(zhCN.dialogs.logViewer.nextTemplate, { count: 200 })
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByLabelText(zhCN.dialogs.logViewer.startLineLabel)
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByLabelText(zhCN.dialogs.logViewer.endLineLabel)
+    ).toBeInTheDocument();
+    expect(
+      within(logDrawer).getByRole('button', { name: zhCN.dialogs.logViewer.loadRangeButton })
+    ).toBeInTheDocument();
+    expect(within(logDrawer).getByText('[2] error: assertion failed')).toBeInTheDocument();
+  });
+
+  it('switches TracksTab headers, yes/no, TrackStatusBadge states, and /healthz heading live between en and zh-CN', async () => {
+    const baseFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/healthz') {
+        return jsonResponse({
+          status: 'ok',
+          bind: '127.0.0.1:8787',
+          active_tier: 'flash_guided',
+          tracks: [
+            {
+              track_id: 'nvidia_nim',
+              state: 'healthy',
+              configured: true,
+              consecutive_failures: 0,
+              total_requests: 14,
+              failed_requests: 0,
+              last_error_code: null
+            },
+            {
+              track_id: 'anthropic_direct',
+              state: 'degraded',
+              configured: true,
+              consecutive_failures: 2,
+              total_requests: 10,
+              failed_requests: 2,
+              last_error_code: 429
+            },
+            {
+              track_id: 'openai_relay',
+              state: 'open',
+              configured: false,
+              consecutive_failures: 5,
+              total_requests: 8,
+              failed_requests: 5,
+              last_error_code: 503
+            },
+            {
+              track_id: 'local_ollama',
+              state: 'unconfigured',
+              configured: false,
+              consecutive_failures: 0,
+              total_requests: 0,
+              failed_requests: 0,
+              last_error_code: null
+            }
+          ],
+          telemetry: {
+            total_requests: 32,
+            dropped_telemetry_events: 0,
+            prompt_tokens: 4200,
+            completion_tokens: 850,
+            cached_tokens: 3100,
+            estimated_cost_usd: 0.00125,
+            estimated_savings_usd: 0.0045,
+            redactions_count: 2
+          }
+        });
+      }
+      return baseFetch(input, init);
+    });
+
+    render(App);
+    await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('button', { name: en.nav.tracks }));
+
+    const assertTracksLocale = (catalog: typeof en | typeof zhCN) => {
+      expect(screen.getByText(catalog.tracks.heading)).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.tracks.colTrackId })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.tracks.colCircuit })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.tracks.colConfigured })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.tracks.colRequests })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.tracks.colLastError })
+      ).toBeInTheDocument();
+
+      expect(screen.getAllByText(catalog.tracks.yes)).toHaveLength(2);
+      expect(screen.getAllByText(catalog.tracks.no)).toHaveLength(2);
+
+      expect(screen.getByText(catalog.enums.trackCircuitState.healthy)).toBeInTheDocument();
+      expect(screen.getByText(catalog.enums.trackCircuitState.degraded)).toBeInTheDocument();
+      expect(screen.getByText(catalog.enums.trackCircuitState.open)).toBeInTheDocument();
+      expect(screen.getByText(catalog.enums.trackCircuitState.unconfigured)).toBeInTheDocument();
+
+      expect(
+        screen.getByText(formatMessage(catalog.tracks.failsTemplate, { count: 2 }))
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(formatMessage(catalog.tracks.failsTemplate, { count: 5 }))
+      ).toBeInTheDocument();
+
+      expect(screen.getByText(catalog.tracks.healthzHeading)).toBeInTheDocument();
+      expect(screen.getByText('nvidia_nim')).toBeInTheDocument();
+      expect(screen.getByText('anthropic_direct')).toBeInTheDocument();
+      expect(screen.getByText('openai_relay')).toBeInTheDocument();
+      expect(screen.getByText('local_ollama')).toBeInTheDocument();
+    };
+
+    assertTracksLocale(en);
+
+    const localeSelect = screen.getByRole('combobox', {
+      name: en.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+    assertTracksLocale(zhCN);
+    expect(screen.getByText('健康')).toBeInTheDocument();
+    expect(screen.getByText('降级')).toBeInTheDocument();
+    expect(screen.getByText('熔断')).toBeInTheDocument();
+    expect(screen.getByText('未配置')).toBeInTheDocument();
+    expect(screen.getAllByText('是')).toHaveLength(2);
+    expect(screen.getAllByText('否')).toHaveLength(2);
+
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    assertTracksLocale(en);
+  });
+
+  it('switches ModelsMcpTab catalog headers, capability badges, MCP buttons, and initial idle output live between en and zh-CN', async () => {
+    render(App);
+    await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('button', { name: en.nav.models }));
+    expect(screen.getByText('flash-default')).toBeInTheDocument();
+
+    const assertModelsLocale = (catalog: typeof en | typeof zhCN, expectIdleOutput: boolean) => {
+      expect(screen.getByText(catalog.models.catalogHeading)).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: catalog.models.reloadModels })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.models.colModelId })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.models.colTrackOwner })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.models.colContextMaxOut })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.models.colPricing })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('columnheader', { name: catalog.models.colCapabilities })
+      ).toBeInTheDocument();
+
+      const expectedCaps = `${catalog.models.capReasoning}, ${catalog.models.capTools}, ${catalog.models.capCache}`;
+      expect(screen.getByText(expectedCaps)).toBeInTheDocument();
+
+      expect(screen.getByText(catalog.models.mcpHeading)).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: catalog.models.probeInitialize })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: catalog.models.probeToolsList })
+      ).toBeInTheDocument();
+
+      if (expectIdleOutput) {
+        expect(screen.getByText(catalog.models.mcpInitialOutput)).toBeInTheDocument();
+      }
+    };
+
+    assertModelsLocale(en, true);
+
+    const localeSelect = screen.getByRole('combobox', {
+      name: en.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+    assertModelsLocale(zhCN, true);
+
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.models.probeToolsList }));
+    await waitFor(() => {
+      expect(screen.getByText(/POST \/mcp \(tools\/list\) -> HTTP 200/)).toBeInTheDocument();
+      expect(screen.getByText(/board_claim/)).toBeInTheDocument();
+    });
+
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    assertModelsLocale(en, false);
   });
 });

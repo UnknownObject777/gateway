@@ -10,6 +10,13 @@
   import { Drawer, Modal } from '@gateway/ui/layout';
   import { ArchivedLogViewer } from '@gateway/ui/agentic';
   import type { CreateKanbanCardPayload, ResolveBlockPayload } from '../lib/api.js';
+  import {
+    buildLogViewerLabels,
+    formatKanbanColumn,
+    formatMessage,
+    getCatalog,
+    type ConsoleLocale
+  } from '../lib/i18n/index.js';
 
   interface Props {
     createModalOpen: boolean;
@@ -20,6 +27,7 @@
     logSlice: ArchivedLogSlice | null;
     logLoading: boolean;
     logError: string | null;
+    locale?: ConsoleLocale;
     oncreatecard: (payload: CreateKanbanCardPayload) => Promise<boolean>;
     onresolveask: (cardId: string, payload: ResolveBlockPayload) => Promise<boolean>;
     onopenblob: (blobId: string, startLine?: number, endLine?: number) => Promise<void>;
@@ -35,11 +43,15 @@
     logSlice,
     logLoading,
     logError,
+    locale = 'en',
     oncreatecard,
     onresolveask,
     onopenblob,
     onfetchblobslice
   }: Props = $props();
+
+  const catalog = $derived(getCatalog(locale));
+  const logViewerLabels = $derived(buildLogViewerLabels(locale));
 
   // Create Card Modal form state
   let createTitle = $state('');
@@ -122,43 +134,48 @@
   }
 </script>
 
-<Modal bind:open={createModalOpen} title="Create Thin Kanban Card" size="md">
+<Modal
+  bind:open={createModalOpen}
+  title={catalog.dialogs.createModalTitle}
+  labels={{ closeAriaLabel: catalog.dialogs.closeModalAriaLabel }}
+  size="md"
+>
   <form id="create-card-form" class="space-y-3" onsubmit={handleCreateSubmit}>
     <label class="block space-y-1 text-[0.8125rem]">
-      <span class="font-medium text-base-800 dark:text-base-200">Title</span>
-      <Input bind:value={createTitle} placeholder="Implement cross-platform tool lowering" required />
+      <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.titleLabel}</span>
+      <Input bind:value={createTitle} placeholder={catalog.dialogs.titlePlaceholder} required />
     </label>
 
     <label class="block space-y-1 text-[0.8125rem]">
-      <span class="font-medium text-base-800 dark:text-base-200">Description</span>
-      <Textarea bind:value={createDescription} placeholder="Scope, invariants, and acceptance notes" />
+      <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.descriptionLabel}</span>
+      <Textarea bind:value={createDescription} placeholder={catalog.dialogs.descriptionPlaceholder} />
     </label>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <label class="block space-y-1 text-[0.8125rem]">
-        <span class="font-medium text-base-800 dark:text-base-200">Workflow Scene</span>
+        <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.sceneLabel}</span>
         <Select
           bind:value={createScene}
           class="w-full"
           options={[
-            { value: 'ask', label: 'ask (read-only)' },
-            { value: 'tutor', label: 'tutor (Socratic)' },
-            { value: 'refactor', label: 'refactor (scoped write)' },
-            { value: 'review', label: 'review (heterogeneous)' },
-            { value: 'migration', label: 'migration (scoped write)' }
+            { value: 'ask', label: catalog.enums.workflowSceneOption.ask },
+            { value: 'tutor', label: catalog.enums.workflowSceneOption.tutor },
+            { value: 'refactor', label: catalog.enums.workflowSceneOption.refactor },
+            { value: 'review', label: catalog.enums.workflowSceneOption.review },
+            { value: 'migration', label: catalog.enums.workflowSceneOption.migration }
           ]}
         />
       </label>
 
       <label class="block space-y-1 text-[0.8125rem]">
-        <span class="font-medium text-base-800 dark:text-base-200">Classification</span>
+        <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.classificationLabel}</span>
         <Select
           bind:value={createClassification}
           class="w-full"
           options={[
-            { value: 'public_L1', label: 'public_L1' },
-            { value: 'internal_L2', label: 'internal_L2' },
-            { value: 'secret_L3', label: 'secret_L3' }
+            { value: 'public_L1', label: catalog.enums.projectClassification.public_L1 },
+            { value: 'internal_L2', label: catalog.enums.projectClassification.internal_L2 },
+            { value: 'secret_L3', label: catalog.enums.projectClassification.secret_L3 }
           ]}
         />
       </label>
@@ -166,19 +183,21 @@
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <label class="block space-y-1 text-[0.8125rem]">
-        <span class="font-medium text-base-800 dark:text-base-200">Depends On (comma IDs)</span>
-        <Input bind:value={createDependsOn} placeholder="card-1, card-2" />
+        <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.dependsOnLabel}</span>
+        <Input bind:value={createDependsOn} placeholder={catalog.dialogs.dependsOnPlaceholder} />
       </label>
 
       <label class="block space-y-1 text-[0.8125rem]">
-        <span class="font-medium text-base-800 dark:text-base-200">Origin Model Family</span>
-        <Input bind:value={createOriginFamily} placeholder="deepseek / qwen" />
+        <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.originFamilyLabel}</span>
+        <Input bind:value={createOriginFamily} placeholder={catalog.dialogs.originFamilyPlaceholder} />
       </label>
     </div>
   </form>
 
   {#snippet footer()}
-    <Button variant="secondary" size="sm" onclick={() => (createModalOpen = false)}>Cancel</Button>
+    <Button variant="secondary" size="sm" onclick={() => (createModalOpen = false)}>
+      {catalog.dialogs.cancel}
+    </Button>
     <Button
       type="submit"
       form="create-card-form"
@@ -186,14 +205,17 @@
       size="sm"
       loading={createSubmitting}
     >
-      Create Card
+      {catalog.dialogs.createSubmit}
     </Button>
   {/snippet}
 </Modal>
 
 <Modal
   bind:open={askModalOpen}
-  title={askTargetCard ? `Resolve Ask: ${askTargetCard.title}` : 'Resolve Ask Blocker'}
+  title={askTargetCard
+    ? formatMessage(catalog.dialogs.resolveAskTitleTemplate, { title: askTargetCard.title })
+    : catalog.dialogs.resolveAskFallbackTitle}
+  labels={{ closeAriaLabel: catalog.dialogs.closeModalAriaLabel }}
   size="md"
 >
   {#if askTargetCard?.ask_blocker}
@@ -212,7 +234,7 @@
       {#if askTargetCard.ask_blocker.choices.length > 0}
         <fieldset class="space-y-2 border-0 p-0 m-0">
           <legend class="text-[0.8125rem] font-medium text-base-800 dark:text-base-200 mb-1">
-            Select Decision
+            {catalog.dialogs.selectDecision}
           </legend>
           {#each askTargetCard.ask_blocker.choices as choice (choice.id)}
             <label
@@ -243,23 +265,23 @@
 
       {#if askTargetCard.ask_blocker.allow_freeform !== false}
         <label class="block space-y-1 text-[0.8125rem]">
-          <span class="font-medium text-base-800 dark:text-base-200">Freeform Guidance</span>
+          <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.freeformLabel}</span>
           <Textarea
             bind:value={askFreeform}
-            placeholder="Optional operator guidance or override notes"
+            placeholder={catalog.dialogs.freeformPlaceholder}
           />
         </label>
       {/if}
 
       <label class="block space-y-1 text-[0.8125rem]">
-        <span class="font-medium text-base-800 dark:text-base-200">Target Column</span>
+        <span class="font-medium text-base-800 dark:text-base-200">{catalog.dialogs.targetColumnLabel}</span>
         <Select
           bind:value={askTargetColumn}
           class="w-full"
           options={[
-            { value: 'ready', label: 'ready' },
-            { value: 'human_gate', label: 'human_gate' },
-            { value: 'done', label: 'done' }
+            { value: 'ready', label: formatKanbanColumn(locale, 'ready') },
+            { value: 'human_gate', label: formatKanbanColumn(locale, 'human_gate') },
+            { value: 'done', label: formatKanbanColumn(locale, 'done') }
           ]}
         />
       </label>
@@ -267,7 +289,9 @@
   {/if}
 
   {#snippet footer()}
-    <Button variant="secondary" size="sm" onclick={() => (askModalOpen = false)}>Cancel</Button>
+    <Button variant="secondary" size="sm" onclick={() => (askModalOpen = false)}>
+      {catalog.dialogs.cancel}
+    </Button>
     <Button
       type="submit"
       form="resolve-ask-form"
@@ -275,15 +299,16 @@
       size="sm"
       loading={askSubmitting}
     >
-      Submit Resolution
+      {catalog.dialogs.submitResolution}
     </Button>
   {/snippet}
 </Modal>
 
 <Drawer
   bind:open={logDrawerOpen}
-  title="Archived Log Viewer"
-  subtitle={activeBlobId || 'Tool Output Folding inspection'}
+  title={catalog.dialogs.logDrawerTitle}
+  subtitle={activeBlobId || catalog.dialogs.logDrawerDefaultSubtitle}
+  labels={{ closeAriaLabel: catalog.dialogs.closeDrawerAriaLabel }}
   widthClass="max-w-3xl"
 >
   <div class="space-y-4">
@@ -295,22 +320,23 @@
       }}
     >
       <label class="flex-1 min-w-[14rem] space-y-1 text-[0.75rem] text-base-500">
-        <span>Blob ID</span>
+        <span>{catalog.dialogs.blobIdLabel}</span>
         <Input
           compact
           bind:value={blobInput}
-          placeholder="blob_12345678"
+          placeholder={catalog.dialogs.blobIdPlaceholder}
           class="font-mono"
-          aria-label="Blob ID"
+          aria-label={catalog.dialogs.blobIdLabel}
         />
       </label>
-      <Button size="sm" type="submit" variant="primary">Fetch Blob</Button>
+      <Button size="sm" type="submit" variant="primary">{catalog.dialogs.fetchBlob}</Button>
     </form>
 
     <ArchivedLogViewer
       slice={logSlice}
       loading={logLoading}
       error={logError}
+      labels={logViewerLabels}
       onpage={(start, end) => void onfetchblobslice(activeBlobId, start, end)}
     />
   </div>

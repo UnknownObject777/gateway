@@ -67,8 +67,24 @@
   let healthz = $state<HealthzResponse | null>(null);
   let healthError = $state<string | null>(null);
   let models = $state<ModelCatalogEntry[]>([]);
-  let mcpRawOutput = $state<string | null>(null);
-  const mcpOutput = $derived(mcpRawOutput ?? catalog.models.mcpInitialOutput);
+  type McpProbeResult =
+    | { kind: 'ok'; method: 'initialize' | 'tools/list'; status: number; body: string }
+    | { kind: 'error'; error: string };
+
+  let mcpProbeResult = $state<McpProbeResult | null>(null);
+  const mcpOutput = $derived.by(() => {
+    if (!mcpProbeResult) return catalog.models.mcpInitialOutput;
+    if (mcpProbeResult.kind === 'error') {
+      return formatMessage(catalog.models.mcpErrorTemplate, {
+        error: mcpProbeResult.error
+      });
+    }
+    const header = formatMessage(catalog.models.mcpResponseHeaderTemplate, {
+      method: mcpProbeResult.method,
+      status: mcpProbeResult.status
+    });
+    return `${header}\n${mcpProbeResult.body}`;
+  });
   let cards = $state<KanbanCardData[]>([]);
   let counts = $state<Partial<Record<KanbanColumnId, number>>>({});
   let kanbanError = $state<string | null>(null);
@@ -261,15 +277,12 @@
   async function runMcpProbe(method: 'initialize' | 'tools/list'): Promise<void> {
     try {
       const res = await probeMcp(method);
-      const header = formatMessage(catalog.models.mcpResponseHeaderTemplate, {
-        method,
-        status: res.status
-      });
-      mcpRawOutput = `${header}\n${res.body}`;
+      mcpProbeResult = { kind: 'ok', method, status: res.status, body: res.body };
     } catch (err) {
-      mcpRawOutput = formatMessage(catalog.models.mcpErrorTemplate, {
+      mcpProbeResult = {
+        kind: 'error',
         error: err instanceof Error ? err.message : String(err)
-      });
+      };
     }
   }
 
@@ -414,6 +427,7 @@
         {counts}
         bind:showDone
         {kanbanError}
+        {locale}
         oncreatecard={() => (createModalOpen = true)}
         onmove={handleMoveCard}
         onresolveask={openResolveAsk}
@@ -422,11 +436,12 @@
         oninspectblob={(blobId) => void openBlobDrawer(blobId)}
       />
     {:else if activeTab === 'tracks'}
-      <TracksTab {tracks} {healthz} {healthError} />
+      <TracksTab {tracks} {healthz} {healthError} {locale} />
     {:else if activeTab === 'models'}
       <ModelsMcpTab
         {models}
         {mcpOutput}
+        {locale}
         onreloadmodels={loadModels}
         onprobemcp={runMcpProbe}
       />
@@ -443,6 +458,7 @@
   {logSlice}
   {logLoading}
   {logError}
+  {locale}
   oncreatecard={handleCreateCard}
   onresolveask={handleResolveAskSubmit}
   onopenblob={openBlobDrawer}
