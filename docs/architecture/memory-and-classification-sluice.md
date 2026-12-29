@@ -4,7 +4,7 @@
 
 - **决策依据**：[ADR-0001](../adr/0001-dual-plane-gateway-and-thin-harness.md)、[ADR-0002](../adr/0002-single-core-open-core-storage-split.md)、[ADR-0006](../adr/0006-pure-rust-hybrid-memory-and-enterprise-governance-seams.md)
 - **前置调研溯源**：[`docs/research/m3-memory-bots-enterprise-and-bench-seams.md`](../research/m3-memory-bots-enterprise-and-bench-seams.md)
-- **当前代码锚点**：[`crates/gw-core/src/lib.rs`](../../crates/gw-core/src/lib.rs)、[`deploy/docker-compose.dev.yml`](../../deploy/docker-compose.dev.yml)、[`deploy/init-pgvector.sql`](../../deploy/init-pgvector.sql)
+- **当前代码锚点**：[`crates/gw-memory/src/lib.rs`](../../crates/gw-memory/src/lib.rs)、[`crates/gw-core/src/lib.rs`](../../crates/gw-core/src/lib.rs)、[`deploy/docker-compose.dev.yml`](../../deploy/docker-compose.dev.yml)、[`deploy/init-pgvector.sql`](../../deploy/init-pgvector.sql)
 
 ---
 
@@ -29,12 +29,12 @@
 
 | 公开符号 | 核心职责与不变式 |
 | :--- | :--- |
-| `MemoryBackend` | 异步统一存储特质：`record_memory`、`search_memories`、`mark_stale_memories`、`post_blackboard`、`list_blackboard`、`prune_blackboard`、`stats`。 |
+| `MemoryBackend` / `MemoryFuture` / `MemoryError` | 异步 dyn-compatible 统一存储特质（`record_memory`、`search_memories`、`mark_stale_memories`、`list_anchor_candidates`、`post_blackboard`、`list_blackboard`、`prune_blackboard`、`stats`）、装箱 `Send` Future 别名与统一错误类型。 |
 | `SqliteMemoryStore` | 个人版默认实现：共享 WAL `./data/gateway.db`（`PRAGMA busy_timeout = 5000;` 先于 `WAL`，写事务 `TransactionBehavior::Immediate`，异步端经 `spawn_blocking` 调用），内置 `FTS5` BM25 + L2 归一化 `f32` 小端向量余弦混合重排。 |
 | `PostgresRedisMemoryStore` | 企业版实现：基于 `tokio-postgres`（`pgvector` `<=>` 余弦距离 + 全文检索）持久化，并可选挂载 `redis`（`tokio-comp`）加速 `Blackboard` 跨节点读取与 TTL 失效。 |
 | `MemoryKind` | `Pitfall`（历史踩坑避坑规则）\| `DiclExemplar`（同库动态正负样本对）\| `TutorProfile`（教学盲区画像）。 |
-| `SluiceWatermark` | 值类型 `SluiceWatermark { pub project_classification: ProjectClassification, pub route_trust_level: RouteTrustLevel }`（提供 `allows(&self, entry_classification: ProjectClassification) -> bool`），统一封装双水位防泄密上下文，消除跨查询参数的 `Data Clumps`。 |
-| `MemoryRecord` / `MemorySearchQuery` / `ScoredMemory` | 记忆读写契约；`MemorySearchQuery` 强制携带 `watermark: SluiceWatermark`（从类型签名上杜绝绕过 **Classification Sluice** 的裸查）；当 `query.trim().is_empty()` 时跳过 `FTS5 MATCH` 与向量相似度计算，直接按 `updated_at_ms DESC` 返回满足 `watermark` 且 `stale == false` 的最近记录列表（最多 `limit` 条，安全支撑控制台空关键字浏览）。 |
+| `SluiceWatermark` | 值类型 `SluiceWatermark { pub project_classification: ProjectClassification, pub route_trust_level: RouteTrustLevel }`（提供 `new`、`allows(&self, entry_classification: ProjectClassification) -> bool` 与 `allowed_classifications`），统一封装双水位防泄密上下文，消除跨查询参数的 `Data Clumps`。 |
+| `MemoryRecord` / `RecordMemoryInput` / `MemorySearchQuery` / `ScoredMemory` / `MemoryAnchorCandidate` / `MemoryStats` | 记忆读写、源码路径存活锚点扫描与统计契约；`MemorySearchQuery` 强制携带 `watermark: SluiceWatermark`（从类型签名上杜绝绕过 **Classification Sluice** 的裸查）；当 `query.trim().is_empty()` 时跳过 `FTS5 MATCH` 与向量相似度计算，直接按 `updated_at_ms DESC` 返回满足 `watermark` 且 `stale == false` 的最近记录列表（最多 `limit` 条，安全支撑控制台空关键字浏览）。 |
 | `BlackboardEntry` / `PostBlackboardInput` / `BlackboardQuery` | 跨 `git worktree` 并行批次高层接口变更广播契约，同样在 `BlackboardQuery` 中强制携带 `watermark: SluiceWatermark`。 |
 | `EmbeddingProvider` / `DeterministicHashEmbedder` / `HttpOpenAiEmbedder` | 向量生成接缝；默认 `DeterministicHashEmbedder`（默认 `64` 维 L2 归一化字符/标识符特征哈希）零外部调用、零隐私外发且完全确定可复现；可选 `HttpOpenAiEmbedder` 支持外部 `/v1/embeddings`（如 `384`/`768`/`1536` 维）。 |
 | `SleepCycleWorker` / `DistillationEvent` | 旁路异步睡眠蒸馏器：消费看板阶段完结（`CardCompleted`）、审查驳回（`ReviewRejected`）与教学会话总结（`TutorSessionCompleted`）事件，自动提炼继承源密级的 `Pitfall` 与 `TutorProfile` 写入 `MemoryBackend`（注：Stage 2 `Spot Escalation` 破局生成的 `DiclExemplar` 统一归口至 `FlywheelEvalBot` 的 `dicl_promotion` 人工审批门禁，不在此处绕过 `Proposal Ack` 直接落库）。 |
@@ -197,6 +197,7 @@ CREATE INDEX IF NOT EXISTS idx_pg_blackboard_active
    - 由于 `/api/*` 属于本地操作员控制台专用的环回管理面（`127.0.0.1`），`GET` 读取构造 `SluiceWatermark { project_classification: query_classification.unwrap_or(ProjectClassification::SecretL3), route_trust_level: RouteTrustLevel::IntranetPrivate }`，允许本地操作员在所请求 `classification` 过滤上限内检视本地记忆与黑板条目，且所有输出字段均经 `SecretRedactor` 脱敏擦除；
    - `POST` 写入要求 JSON 载荷提供合法的 `classification`（未显式传入时默认取 `InternalL2`；非法枚举字符串直接 **Fail-Closed** 返回 `400 Bad Request`），并在落盘前对全部文本字段执行 `SecretRedactor` 脱敏擦除。
 
+<!-- code-anchor: crates/gw-memory/src/lib.rs -->
 <!-- code-anchor: crates/gw-core/src/lib.rs -->
 <!-- code-anchor: deploy/docker-compose.dev.yml -->
 <!-- code-anchor: deploy/init-pgvector.sql -->
