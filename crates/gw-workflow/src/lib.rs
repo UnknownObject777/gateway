@@ -1,18 +1,21 @@
 //! `Thin Kanban` SQLite state machine, SHA-256 `Card Lease` lifecycle, and heterogeneous
-//! `review` model family routing (Milestone 2 Wave 0 stub).
+//! `review` model family routing.
 
-/// Returns the crate identifier for smoke verification.
-#[must_use]
-pub const fn crate_name() -> &'static str {
-    "gw-workflow"
-}
+mod db;
+mod error;
+mod lease;
+mod model;
+mod routing;
 
-#[cfg(test)]
-mod tests {
-    use super::crate_name;
-
-    #[test]
-    fn stub_identifies_crate() {
-        assert_eq!(crate_name(), "gw-workflow");
-    }
-}
+pub use db::KanbanStore;
+pub use error::{KanbanError, LeaseError};
+pub use model::{
+    AskBlocker, AskChoice, AskResolution, BlockCardInput, BoardSnapshot, CardLeaseContext,
+    CardPublicView, ClaimCardInput, CompleteCardInput, CreateCardInput, KanbanCard, KanbanColumn,
+    MoveCardInput, ReadyCardsList, ResolveBlockInput, DEFAULT_LEASE_TTL_MS,
+    DEFAULT_MAX_REVIEW_REJECTIONS, MAX_LEASE_TTL_MS,
+};
+pub use routing::{
+    extract_model_family, select_heterogeneous_candidate, select_heterogeneous_model,
+    HeterogeneousCandidate,
+};
