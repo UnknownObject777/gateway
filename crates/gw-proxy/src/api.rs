@@ -146,6 +146,10 @@ async fn handle_transition_kanban_card(
             .map_err(|err| ApiError::internal(format!("kanban transition task failed: {err}")))?
             .map_err(map_kanban_error)?;
 
+    if matches!(card.column_state, KanbanColumn::Ready | KanbanColumn::Done) {
+        state.thrashing_tracker.reset_run(Some(&card.id));
+    }
+
     let scrubbed = card.scrubbed(&state.redactor);
     scrubbed_json_response(state, StatusCode::OK, &scrubbed)
 }
@@ -179,6 +183,7 @@ async fn handle_resolve_kanban_block(
         )
     })?;
 
+    let reset_and_retry = req.selected_choice_id.as_deref() == Some("reset_and_retry");
     let input = ResolveBlockInput {
         card_id,
         selected_choice_id: req.selected_choice_id,
@@ -192,6 +197,15 @@ async fn handle_resolve_kanban_block(
     .await
     .map_err(|err| ApiError::internal(format!("kanban resolve-block task failed: {err}")))?
     .map_err(map_kanban_error)?;
+
+    if reset_and_retry
+        || matches!(
+            card.column_state,
+            KanbanColumn::Ready | KanbanColumn::InProgress | KanbanColumn::Done
+        )
+    {
+        state.thrashing_tracker.reset_run(Some(&card.id));
+    }
 
     let scrubbed = card.scrubbed(&state.redactor);
     scrubbed_json_response(state, StatusCode::OK, &scrubbed)

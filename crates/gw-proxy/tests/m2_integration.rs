@@ -789,7 +789,7 @@ async fn tool_output_folding_blobs_api_and_three_stage_spot_escalation_with_card
                 }]
             }))
         })
-        .expect(4)
+        .expect(5)
         .mount(&upstream)
         .await;
 
@@ -1069,6 +1069,235 @@ async fn tool_output_folding_blobs_api_and_three_stage_spot_escalation_with_card
     let resolved_card: Value = resolve_resp.json().await.expect("resolved json");
     assert_eq!(resolved_card["column_state"], "ready");
     assert!(resolved_card["ask_blocker"].is_null());
+
+    // Re-claim card after reset_and_retry resolution -> ThrashingTracker streak must be reset!
+    let (_, raw_lease_2) = kanban
+        .claim_card(
+            ClaimCardInput {
+                card_id: card.id.clone(),
+                worktree_id: "wt_thrash_2".to_string(),
+                origin_model_family: None,
+                lease_ttl_ms: None,
+            },
+            KanbanStore::current_time_ms(),
+        )
+        .expect("re-claim card after resolve");
+
+    let r5 = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("X-Card-Lease", &raw_lease_2)
+        .json(&json!({
+            "model": "flash-default",
+            "stream": false,
+            "tools": [{ "type": "function", "function": { "name": "bash", "parameters": {} } }],
+            "messages": [
+                { "role": "user", "content": "Fix compile" },
+                { "role": "tool", "tool_call_id": "t5", "content": make_oversized_err(130) }
+            ]
+        }))
+        .send()
+        .await
+        .expect("turn 5 after reset");
+    assert_eq!(r5.status(), 200);
+    assert_ne!(
+        r5.headers()
+            .get("X-Harness-Policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("suspend_thrashing")
+    );
+    let b5: Value = r5.json().await.expect("b5");
+    assert_eq!(
+        b5["choices"][0]["message"]["content"],
+        "handled-by:deepseek-ai/deepseek-v4.1-flash|folded=true|s1=false|s2=false"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn flash_guided_sse_interleaved_two_slot_and_arg_overflow_fail_closed() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json");
+            let msg_text = body["messages"].to_string();
+
+            if msg_text.contains("OVERFLOW") {
+                let part1 = format!("{{\"pattern\":\"{}\"", "a".repeat(40_000));
+                let part2 = format!("{}\"}}", "a".repeat(30_000));
+                let f1 = json!({
+                    "id": "ovf-1",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_ovf_0",
+                                "type": "function",
+                                "function": {
+                                    "name": "safe_code_search",
+                                    "arguments": part1,
+                                }
+                            }]
+                        },
+                        "finish_reason": Value::Null,
+                    }]
+                });
+                let f2 = json!({
+                    "id": "ovf-1",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [{
+                                "index": 0,
+                                "function": {
+                                    "arguments": part2,
+                                }
+                            }]
+                        },
+                        "finish_reason": "stop",
+                    }]
+                });
+                let sse = format!("data: {f1}\n\ndata: {f2}\n\ndata: [DONE]\n\n");
+                return ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse);
+            }
+
+            // Interleaved 2-slot SSE tool calls: slot 0 = native/MCP tool, slot 1 = virtual tool
+            let sse = concat!(
+                "data: {\"id\":\"mix-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_mcp_0\",\"type\":\"function\",\"function\":{\"name\":\"mcp__docs__search\",\"arguments\":\"{\\\"query\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"mix-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_virt_1\",\"type\":\"function\",\"function\":{\"name\":\"safe_code_search\",\"arguments\":\"{\\\"pattern\\\":\\\"foo\\\"\"}}]},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"mix-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"gateway\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"mix-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\",\\\"path\\\":\\\"crates/gw-proxy\\\"}\"}}]},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse)
+        })
+        .mount(&upstream)
+        .await;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let mut aliases = BTreeMap::new();
+    aliases.insert(
+        "flash-default".to_string(),
+        ModelAliasConfig {
+            track: "nvidia_nim".to_string(),
+            upstream_model: "deepseek-ai/deepseek-v4.1-flash".to_string(),
+            tier: Some(ActiveTier::FlashGuided),
+            model_family: None,
+            context_window: None,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            input_cost_per_token: None,
+            output_cost_per_token: None,
+            cache_read_input_token_cost: None,
+            output_cost_per_reasoning_token: None,
+        },
+    );
+    let (state, _, _, _) = build_m2_state(
+        vec![nim_track(
+            "nvidia_nim",
+            format!("{}/v1", upstream.uri()),
+            1,
+            ActiveTier::FlagshipMinimal,
+        )],
+        aliases,
+        GuardConfig::default(),
+        &tmp.path().join("gateway.db"),
+        vec![("nvidia_nim", "dummy-sse-secret-1")],
+    );
+    let addr = spawn_proxy(state).await;
+    let client = reqwest::Client::new();
+
+    // 1. Interleaved 2-slot SSE stream: native/MCP slot 0 passes through while virtual slot 1 lowers cleanly to bash
+    let mix_resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("X-Workflow-Scene", "ask")
+        .json(&json!({
+            "model": "flash-default",
+            "stream": true,
+            "tools": [
+                { "type": "function", "function": { "name": "bash", "parameters": {} } },
+                { "type": "function", "function": { "name": "mcp__docs__search", "parameters": {} } }
+            ],
+            "messages": [{ "role": "user", "content": "Search docs and code" }]
+        }))
+        .send()
+        .await
+        .expect("interleaved sse");
+    assert_eq!(mix_resp.status(), 200);
+    let mix_raw = mix_resp.text().await.expect("mix text");
+    assert!(!mix_raw.contains("\"name\":\"safe_code_search\""));
+    let frames = parse_sse_frames(&mix_raw);
+    assert_eq!(frames.last().map(String::as_str), Some("[DONE]"));
+
+    let mut slot0_name: Option<String> = None;
+    let mut slot0_args = String::new();
+    let mut slot1_name: Option<String> = None;
+    let mut slot1_args = String::new();
+    let mut finish_reason: Option<String> = None;
+
+    for f in &frames {
+        if f == "[DONE]" {
+            continue;
+        }
+        let v: Value = serde_json::from_str(f).expect("json frame");
+        if let Some(tcs) = v["choices"][0]["delta"]["tool_calls"].as_array() {
+            for tc in tcs {
+                let idx = tc["index"].as_u64().expect("tool index");
+                let name = tc["function"]["name"].as_str();
+                let args = tc["function"]["arguments"].as_str().unwrap_or("");
+                if idx == 0 {
+                    if let Some(n) = name {
+                        slot0_name = Some(n.to_string());
+                    }
+                    slot0_args.push_str(args);
+                } else if idx == 1 {
+                    if let Some(n) = name {
+                        slot1_name = Some(n.to_string());
+                    }
+                    slot1_args.push_str(args);
+                }
+            }
+        }
+        if let Some(fr) = v["choices"][0]["finish_reason"].as_str() {
+            finish_reason = Some(fr.to_string());
+        }
+    }
+
+    assert_eq!(slot0_name.as_deref(), Some("mcp__docs__search"));
+    let parsed_slot0: Value = serde_json::from_str(&slot0_args).expect("slot0 args json");
+    assert_eq!(parsed_slot0["query"], "gateway");
+
+    assert_eq!(slot1_name.as_deref(), Some("bash"));
+    let parsed_slot1: Value = serde_json::from_str(&slot1_args).expect("slot1 args json");
+    let cmd1 = parsed_slot1["command"].as_str().expect("slot1 cmd");
+    assert!(cmd1.contains("foo"));
+    assert!(cmd1.contains("crates/gw-proxy"));
+    assert_eq!(finish_reason.as_deref(), Some("tool_calls"));
+
+    // 2. Virtual tool argument delta overflow (> 65_536 bytes) fails closed with tool_lowering_validation_failed
+    let ovf_resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("X-Workflow-Scene", "ask")
+        .json(&json!({
+            "model": "flash-default",
+            "stream": true,
+            "tools": [{ "type": "function", "function": { "name": "bash", "parameters": {} } }],
+            "messages": [{ "role": "user", "content": "OVERFLOW" }]
+        }))
+        .send()
+        .await
+        .expect("overflow sse");
+    assert_eq!(ovf_resp.status(), 200);
+    let ovf_raw = ovf_resp.text().await.expect("ovf text");
+    assert!(ovf_raw.contains("tool_lowering_validation_failed"));
+    assert!(!ovf_raw.contains("\"name\":\"safe_code_search\""));
+    assert!(!ovf_raw.contains("\"name\":\"bash\""));
+    assert!(ovf_raw.trim_end().ends_with("data: [DONE]"));
 }
 
 #[tokio::test]
