@@ -6,9 +6,10 @@ members = [
     "crates/gw-compiler",
     "crates/gw-guards",
     "crates/gw-memory",
+    "crates/gw-bots",
+    "crates/gw-enterprise",
     "crates/gw-proxy",
     "crates/gw-mcp",
-    "crates/gw-bots",
     "crates/gw-cli",
 ]
 resolver = "2"
@@ -25,9 +26,10 @@ gw-workflow = { path = "crates/gw-workflow" }
 gw-compiler = { path = "crates/gw-compiler" }
 gw-guards = { path = "crates/gw-guards" }
 gw-memory = { path = "crates/gw-memory" }
+gw-bots = { path = "crates/gw-bots" }
+gw-enterprise = { path = "crates/gw-enterprise" }
 gw-proxy = { path = "crates/gw-proxy" }
 gw-mcp = { path = "crates/gw-mcp" }
-gw-bots = { path = "crates/gw-bots" }
 
 axum = "0.8.9"
 tower = { version = "0.5.3", features = ["util"] }
@@ -44,6 +46,9 @@ redis = { version = "1.8.6", default-features = false, features = ["tokio-comp"]
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 aho-corasick = "1.1.3"
 arc-swap = "1"
+casbin = "3.0.0"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
