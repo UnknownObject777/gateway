@@ -1,6 +1,7 @@
 //! Single-binary CLI entry point (`gw`) for Agentic AI Gateway.
 
 mod attach;
+mod bench;
 mod bot;
 mod cli;
 mod error;
@@ -76,6 +77,15 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
             bot::run_bot(&args, &mut buf).await?;
             std::io::Write::write_all(&mut std::io::stdout().lock(), &buf)?;
             Ok(())
+        }
+        Command::Bench(args) => {
+            let redactor = Arc::new(SecretRedactor::new());
+            let mut buf = Vec::new();
+            let res = bench::run_bench_command(&args, &redactor, &mut buf).await;
+            if !buf.is_empty() {
+                std::io::Write::write_all(&mut std::io::stdout().lock(), &buf)?;
+            }
+            res
         }
     }
 }
@@ -247,13 +257,101 @@ mod tests {
         ])
         .expect("parse run");
         assert!(matches!(
-            run.command,
-            Command::Bot(ref a)
-                if a.config == Some(PathBuf::from("configs/gateway.example.yaml"))
+           run.command,
+           Command::Bot(ref a)
+               if a.config == Some(PathBuf::from("configs/gateway.example.yaml"))
                     && matches!(
                         a.action,
                         BotAction::Run { bot: Some(ref b), force: true } if b == "memory_gardener"
                     )
         ));
+    }
+
+    #[tokio::test]
+    async fn cli_parses_and_executes_gw_bench_all_json_and_enforces_hard_thresholds() {
+        use gw_bench::synthetic_golden_dataset;
+        use tempfile::TempDir;
+
+        let parsed = Cli::try_parse_from([
+            "gw",
+            "bench",
+            "--suite",
+            "all",
+            "--concurrency",
+            "16",
+            "--triage-timeout-ms",
+            "50",
+            "--json",
+        ])
+        .expect("parse gw bench");
+        assert!(matches!(
+            parsed.command,
+            Command::Bench(ref a)
+                if a.suite == "all" && a.concurrency == 16 && a.triage_timeout_ms == 50 && a.json
+        ));
+
+        let temp = TempDir::new().expect("tempdir");
+        let dataset_path = temp.path().join("golden.jsonl");
+        let report_path = temp.path().join("out").join("bench-report.json");
+
+        let lines: Vec<String> = synthetic_golden_dataset()
+            .iter()
+            .map(|(obs, gt)| {
+                serde_json::json!({
+                    "id": obs.id,
+                    "text_excerpt": obs.text_excerpt,
+                    "title": obs.title,
+                    "workspace": obs.workspace,
+                    "raw_char_len": obs.raw_char_len,
+                    "secret_hits": obs.secret_hits,
+                    "signal_type": gt.signal_type,
+                    "classification": gt.classification,
+                    "workflow_scene": gt.workflow_scene,
+                    "harness_lock": gt.harness_lock,
+                    "recommended_tier": gt.recommended_tier,
+                    "guard_signals": gt.guard_signals,
+                })
+                .to_string()
+            })
+            .collect();
+        std::fs::write(&dataset_path, lines.join("\n")).expect("write golden jsonl");
+
+        let args = crate::cli::BenchArgs {
+            suite: "all".to_string(),
+            concurrency: 16,
+            triage_timeout_ms: 50,
+            dataset: Some(dataset_path.clone()),
+            output: Some(report_path.clone()),
+            json: true,
+        };
+        let redactor = Arc::new(SecretRedactor::new());
+        let mut stdout_buf = Vec::new();
+        bench::run_bench_command(&args, &redactor, &mut stdout_buf)
+            .await
+            .expect("gw bench --suite all --json should pass");
+
+        let json_out: serde_json::Value =
+            serde_json::from_slice(&stdout_buf).expect("valid stdout JSON");
+        assert_eq!(json_out["passed"], serde_json::json!(true));
+        assert!(json_out["triage_replay"].is_object());
+        assert!(json_out["experiment_a"].is_object());
+        assert!(json_out["experiment_b"].is_object());
+        assert!(json_out["experiment_c"].is_object());
+        assert!(report_path.is_file());
+
+        // Breaching L3 agreement via 0ms timeout Fail-Open must return non-zero BenchGateFailed!
+        let fail_args = crate::cli::BenchArgs {
+            suite: "triage".to_string(),
+            concurrency: 16,
+            triage_timeout_ms: 0,
+            dataset: Some(dataset_path),
+            output: None,
+            json: false,
+        };
+        let mut fail_buf = Vec::new();
+        let err = bench::run_bench_command(&fail_args, &redactor, &mut fail_buf)
+            .await
+            .expect_err("must fail closed with non-zero exit when L3 < 90%");
+        assert!(matches!(err, CliError::BenchGateFailed(_)));
     }
 }

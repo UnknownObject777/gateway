@@ -1064,6 +1064,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gw-bench"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "gw-compiler",
+ "gw-core",
+ "gw-enterprise",
+ "gw-guards",
+ "gw-memory",
+ "gw-proxy",
+ "gw-vault",
+ "http",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "gw-bots"
 version = "0.1.0"
 dependencies = [
@@ -1089,6 +1115,7 @@ dependencies = [
  "axum",
  "clap",
  "dirs",
+ "gw-bench",
  "gw-bots",
  "gw-compiler",
  "gw-core",

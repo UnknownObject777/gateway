@@ -2,7 +2,8 @@ import type { ProjectClassification } from '@gateway/ui';
 import {
   isPlainRecord,
   type BenchReportSummary,
-  type GatewaySpanDto
+  type GatewaySpanDto,
+  type TriageSampleRecord
 } from './m3-governance-api.js';
 
 export const CLASSIFICATION_OPTIONS: Array<{ value: ProjectClassification; label: string }> = [
@@ -57,6 +58,36 @@ export function extractBenchMetricGroups(
     groups.unshift({ group: 'summary', entries: scalarEntries });
   }
   return groups;
+}
+
+export function extractTriageSamples(
+  report: BenchReportSummary | null
+): TriageSampleRecord[] {
+  if (!report) return [];
+  const tr = isPlainRecord(report.triage_replay) ? report.triage_replay : null;
+  const rawSamples = Array.isArray(tr?.samples)
+    ? tr.samples
+    : Array.isArray(report.samples)
+      ? report.samples
+      : [];
+
+  const out: TriageSampleRecord[] = [];
+  for (const item of rawSamples) {
+    if (!isPlainRecord(item)) continue;
+    const guards = Array.isArray(item.guard_signals)
+      ? item.guard_signals.map((g) => String(g))
+      : [];
+    out.push({
+      id: typeof item.id === 'string' ? item.id : undefined,
+      signal_type: String(item.signal_type ?? ''),
+      classification: String(item.classification ?? ''),
+      workflow_scene: String(item.workflow_scene ?? ''),
+      harness_lock: String(item.harness_lock ?? ''),
+      recommended_tier: String(item.recommended_tier ?? ''),
+      guard_signals: guards
+    });
+  }
+  return out;
 }
 
 export function isSpanOk(span: GatewaySpanDto): boolean {

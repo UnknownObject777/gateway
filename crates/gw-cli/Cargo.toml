@@ -12,6 +12,7 @@ path = "src/main.rs"
 axum.workspace = true
 clap.workspace = true
 dirs.workspace = true
+gw-bench.workspace = true
 gw-bots.workspace = true
 gw-compiler.workspace = true
 gw-core.workspace = true

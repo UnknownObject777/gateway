@@ -186,6 +186,20 @@ describe('@gateway/console M3 Governance Tabs', () => {
     expect(screen.getByText(/pseudonymized_allow/)).toBeInTheDocument();
     expect(screen.getByText('gw.enterprise.sluice_gate')).toBeInTheDocument();
 
+    // 6-field TriageRecordOutput sample table renders when triage_replay.samples is non-empty
+    const sampleTable = screen.getByRole('table', { name: 'L3 TriageRecordOutput samples' });
+    expect(sampleTable).toBeInTheDocument();
+    expect(sampleTable).toHaveTextContent('signal_type');
+    expect(sampleTable).toHaveTextContent('classification');
+    expect(sampleTable).toHaveTextContent('workflow_scene');
+    expect(sampleTable).toHaveTextContent('harness_lock');
+    expect(sampleTable).toHaveTextContent('recommended_tier');
+    expect(sampleTable).toHaveTextContent('guard_signals');
+    expect(sampleTable).toHaveTextContent('subagent_turn');
+    expect(sampleTable).toHaveTextContent('lock_file_edit');
+    expect(sampleTable).toHaveTextContent('private_elastic');
+    expect(sampleTable).toHaveTextContent('foldable_log');
+
     await fireEvent.change(screen.getByLabelText('Select benchmark suite'), {
       target: { value: 'exp-c' }
     });

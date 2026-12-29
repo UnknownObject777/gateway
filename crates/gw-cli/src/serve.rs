@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use gw_bench::InProcessBenchRunner;
 use gw_bots::{BotEventBus, ForegroundActivityTracker};
 use gw_compiler::AdaptiveCompiler;
 use gw_core::{GatewayConfig, ModelPricingCatalog, TelemetrySink, TrackHealthRegistry};
@@ -210,7 +211,8 @@ where
     .with_memory(Arc::clone(&memory))
     .with_sleep_worker(sleep_worker.clone())
     .with_enterprise(enterprise_handle)
-    .with_bots(bots_handle.clone());
+    .with_bots(bots_handle.clone())
+    .with_bench_runner(Arc::new(InProcessBenchRunner::new(Arc::clone(&redactor))));
     let proxy_state = ProxyState::from_runtime(proxy_runtime);
 
     let mut control_plane = ControlPlane::from_runtime(

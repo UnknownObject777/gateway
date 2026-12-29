@@ -293,7 +293,30 @@ export function createM3FetchMock(): M3MockController {
           suite: 'all',
           passed: true,
           generated_at_ms: 5000,
-          triage_replay: { total_samples: 100, scene_agreement_rate: 0.94 },
+          triage_replay: {
+            total_samples: 100,
+            scene_agreement_rate: 0.94,
+            samples: [
+              {
+                id: 'syn_golden_001',
+                signal_type: 'human_turn',
+                classification: 'public_L1',
+                workflow_scene: 'tutor',
+                harness_lock: 'lock_file_edit',
+                recommended_tier: 'flash_guided',
+                guard_signals: ['skill_candidate']
+              },
+              {
+                id: 'syn_golden_002',
+                signal_type: 'subagent_turn',
+                classification: 'secret_L3',
+                workflow_scene: 'migration',
+                harness_lock: 'allow_scoped_write',
+                recommended_tier: 'private_elastic',
+                guard_signals: ['foldable_log', 'secret_hit']
+              }
+            ]
+          },
           experiment_c: { untrusted_relay_block_rate: 1.0, p95_overhead_ms: 1.8 }
         }
       });
