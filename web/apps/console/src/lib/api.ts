@@ -6,6 +6,9 @@ import type {
   TrackStatusItem,
   WorkflowScene
 } from '@gateway/ui';
+import { readJsonOrThrow } from './m3-api.js';
+
+export * from './m3-api.js';
 
 export interface TelemetrySnapshot {
   total_requests?: number;
@@ -78,20 +81,6 @@ export interface ResolveBlockPayload {
   selected_choice_id?: string | null;
   freeform_answer?: string | null;
   target_column?: KanbanColumnId;
-}
-
-async function readJsonOrThrow<T>(res: Response, label: string): Promise<T> {
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const text = await res.text();
-      if (text) detail = text;
-    } catch {
-      // ignore body read error
-    }
-    throw new Error(`${label} failed: ${detail}`);
-  }
-  return (await res.json()) as T;
 }
 
 export async function fetchHealthz(): Promise<HealthzResponse> {

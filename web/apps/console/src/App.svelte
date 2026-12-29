@@ -29,21 +29,28 @@
     toggleHighContrast
   } from './lib/theme-state.js';
   import CardDialogs from './components/CardDialogs.svelte';
+  import GovernanceBenchTab from './components/GovernanceBenchTab.svelte';
   import KanbanTab from './components/KanbanTab.svelte';
+  import MemoryBlackboardTab from './components/MemoryBlackboardTab.svelte';
   import ModelsMcpTab from './components/ModelsMcpTab.svelte';
+  import ScavengerBotsTab from './components/ScavengerBotsTab.svelte';
   import TelemetryGrid from './components/TelemetryGrid.svelte';
   import TracksTab from './components/TracksTab.svelte';
 
-  type ConsoleTab = 'kanban' | 'tracks' | 'models';
+  type ConsoleTab = 'kanban' | 'tracks' | 'models' | 'memory' | 'bots' | 'governance';
+
+  const navItems: ReadonlyArray<{ id: ConsoleTab; label: string; icon: string }> = [
+    { id: 'kanban', label: 'Thin Kanban', icon: '▤' },
+    { id: 'tracks', label: 'Compute Tracks', icon: '◎' },
+    { id: 'models', label: 'Models & MCP', icon: '⌘' },
+    { id: 'memory', label: 'Memory & Blackboard', icon: '◈' },
+    { id: 'bots', label: 'Scavenger Bots', icon: '⚙' },
+    { id: 'governance', label: 'Governance & Bench', icon: '⛨' }
+  ];
 
   const toastController = createToastController();
   let toasts = $state<ToastMessage[]>([]);
-  $effect(() => {
-    const unsub = toastController.subscribe((items) => {
-      toasts = items;
-    });
-    return unsub;
-  });
+  $effect(() => toastController.subscribe((items) => (toasts = items)));
 
   let activeTab = $state<ConsoleTab>('kanban');
   let themePreference = $state<ThemePreference>('light');
@@ -58,8 +65,8 @@
   let counts = $state<Partial<Record<KanbanColumnId, number>>>({});
   let kanbanError = $state<string | null>(null);
   let refreshing = $state(false);
+  let refreshTick = $state(0);
 
-  // Dialog & Drawer coordination state
   let createModalOpen = $state(false);
   let askModalOpen = $state(false);
   let askTargetCard = $state<KanbanCardData | null>(null);
@@ -71,9 +78,7 @@
 
   const telemetry = $derived(healthz?.telemetry ?? {});
   const tracks = $derived(
-    healthz?.tracks && healthz.tracks.length > 0
-      ? healthz.tracks
-      : (telemetry.tracks ?? [])
+    healthz?.tracks && healthz.tracks.length > 0 ? healthz.tracks : (telemetry.tracks ?? [])
   );
 
   function handleThemeChange(next: string): void {
@@ -119,19 +124,25 @@
 
   async function refreshAll(): Promise<void> {
     refreshing = true;
+    refreshTick += 1;
     await Promise.all([loadHealthz(), loadKanban(), loadModels()]);
     refreshing = false;
   }
 
-  async function handleCreateCard(payload: CreateKanbanCardPayload): Promise<boolean> {
+  async function runKanbanMutation(
+    action: () => Promise<unknown>,
+    successTitle: string,
+    errorTitle: string,
+    variant: ToastMessage['variant'] = 'success'
+  ): Promise<boolean> {
     try {
-      await createKanbanCard(payload);
-      toastController.push({ title: 'Card created', variant: 'success' });
+      await action();
+      toastController.push({ title: successTitle, variant });
       await loadKanban();
       return true;
     } catch (err) {
       toastController.push({
-        title: 'Failed to create card',
+        title: errorTitle,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -139,55 +150,34 @@
     }
   }
 
+  function handleCreateCard(payload: CreateKanbanCardPayload): Promise<boolean> {
+    return runKanbanMutation(() => createKanbanCard(payload), 'Card created', 'Failed to create card');
+  }
+
   async function handleMoveCard(cardId: string, target: KanbanColumnId): Promise<void> {
-    try {
-      await transitionKanbanCard(cardId, { target_column: target });
-      toastController.push({ title: `Moved card to ${target}`, variant: 'info' });
-      await loadKanban();
-    } catch (err) {
-      toastController.push({
-        title: 'Transition failed',
-        description: err instanceof Error ? err.message : String(err),
-        variant: 'error'
-      });
-    }
+    await runKanbanMutation(
+      () => transitionKanbanCard(cardId, { target_column: target }),
+      `Moved card to ${target}`,
+      'Transition failed',
+      'info'
+    );
   }
 
   async function handleApproveGate(cardId: string): Promise<void> {
-    try {
-      await transitionKanbanCard(cardId, {
-        target_column: 'done',
-        reason: 'Approved at Human Gate'
-      });
-      toastController.push({
-        title: 'Card approved -> Done (lease revoked)',
-        variant: 'success'
-      });
-      await loadKanban();
-    } catch (err) {
-      toastController.push({
-        title: 'Approval failed',
-        description: err instanceof Error ? err.message : String(err),
-        variant: 'error'
-      });
-    }
+    await runKanbanMutation(
+      () => transitionKanbanCard(cardId, { target_column: 'done', reason: 'Approved at Human Gate' }),
+      'Card approved -> Done (lease revoked)',
+      'Approval failed'
+    );
   }
 
   async function handleRejectGate(cardId: string): Promise<void> {
-    try {
-      await transitionKanbanCard(cardId, {
-        target_column: 'in_progress',
-        reason: 'Returned from Human Gate'
-      });
-      toastController.push({ title: 'Card returned to In Progress', variant: 'warning' });
-      await loadKanban();
-    } catch (err) {
-      toastController.push({
-        title: 'Return failed',
-        description: err instanceof Error ? err.message : String(err),
-        variant: 'error'
-      });
-    }
+    await runKanbanMutation(
+      () => transitionKanbanCard(cardId, { target_column: 'in_progress', reason: 'Returned from Human Gate' }),
+      'Card returned to In Progress',
+      'Return failed',
+      'warning'
+    );
   }
 
   function openResolveAsk(card: KanbanCardData): void {
@@ -195,23 +185,12 @@
     askModalOpen = true;
   }
 
-  async function handleResolveAskSubmit(
-    cardId: string,
-    payload: ResolveBlockPayload
-  ): Promise<boolean> {
-    try {
-      await resolveKanbanBlock(cardId, payload);
-      toastController.push({ title: 'Ask blocker resolved', variant: 'success' });
-      await loadKanban();
-      return true;
-    } catch (err) {
-      toastController.push({
-        title: 'Failed to resolve Ask blocker',
-        description: err instanceof Error ? err.message : String(err),
-        variant: 'error'
-      });
-      return false;
-    }
+  function handleResolveAskSubmit(cardId: string, payload: ResolveBlockPayload): Promise<boolean> {
+    return runKanbanMutation(
+      () => resolveKanbanBlock(cardId, payload),
+      'Ask blocker resolved',
+      'Failed to resolve Ask blocker'
+    );
   }
 
   async function openBlobDrawer(blobId: string, startLine = 1, endLine = 200): Promise<void> {
@@ -254,53 +233,23 @@
 <AppSidebarShell title="Agentic AI Gateway">
   {#snippet sidebar({ collapsed })}
     <nav class="space-y-1" aria-label="Console sections">
-      <button
-        type="button"
-        aria-label="Thin Kanban"
-        title={collapsed ? 'Thin Kanban' : undefined}
-        aria-current={activeTab === 'kanban' ? 'page' : undefined}
-        onclick={() => (activeTab = 'kanban')}
-        class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
-          activeTab === 'kanban'
-            ? 'bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-1000'
-            : 'text-base-700 hover:bg-base-100 dark:text-base-300 dark:hover:bg-base-850'
-        }`}
-      >
-        <span aria-hidden="true">▤</span>
-        {#if !collapsed}<span>Thin Kanban</span>{/if}
-      </button>
-
-      <button
-        type="button"
-        aria-label="Compute Tracks"
-        title={collapsed ? 'Compute Tracks' : undefined}
-        aria-current={activeTab === 'tracks' ? 'page' : undefined}
-        onclick={() => (activeTab = 'tracks')}
-        class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
-          activeTab === 'tracks'
-            ? 'bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-1000'
-            : 'text-base-700 hover:bg-base-100 dark:text-base-300 dark:hover:bg-base-850'
-        }`}
-      >
-        <span aria-hidden="true">◎</span>
-        {#if !collapsed}<span>Compute Tracks</span>{/if}
-      </button>
-
-      <button
-        type="button"
-        aria-label="Models & MCP"
-        title={collapsed ? 'Models & MCP' : undefined}
-        aria-current={activeTab === 'models' ? 'page' : undefined}
-        onclick={() => (activeTab = 'models')}
-        class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
-          activeTab === 'models'
-            ? 'bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-1000'
-            : 'text-base-700 hover:bg-base-100 dark:text-base-300 dark:hover:bg-base-850'
-        }`}
-      >
-        <span aria-hidden="true">⌘</span>
-        {#if !collapsed}<span>Models &amp; MCP</span>{/if}
-      </button>
+      {#each navItems as item (item.id)}
+        <button
+          type="button"
+          aria-label={item.label}
+          title={collapsed ? item.label : undefined}
+          aria-current={activeTab === item.id ? 'page' : undefined}
+          onclick={() => (activeTab = item.id)}
+          class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
+            activeTab === item.id
+              ? 'bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-1000'
+              : 'text-base-700 hover:bg-base-100 dark:text-base-300 dark:hover:bg-base-850'
+          }`}
+        >
+          <span aria-hidden="true">{item.icon}</span>
+          {#if !collapsed}<span>{item.label}</span>{/if}
+        </button>
+      {/each}
     </nav>
   {/snippet}
 
@@ -322,13 +271,7 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
-      <Button
-        size="sm"
-        variant="secondary"
-        onclick={() => {
-          logDrawerOpen = true;
-        }}
-      >
+      <Button size="sm" variant="secondary" onclick={() => (logDrawerOpen = true)}>
         Archived Logs
       </Button>
 
@@ -347,16 +290,10 @@
 
       <div class="flex items-center gap-1.5 text-[0.75rem] text-base-600 dark:text-base-300">
         <span>HC</span>
-        <Switch
-          label="High Contrast Mode"
-          checked={highContrast}
-          onchange={handleHighContrastChange}
-        />
+        <Switch label="High Contrast Mode" checked={highContrast} onchange={handleHighContrastChange} />
       </div>
 
-      <Button size="sm" variant="secondary" loading={refreshing} onclick={refreshAll}>
-        Refresh
-      </Button>
+      <Button size="sm" variant="secondary" loading={refreshing} onclick={refreshAll}>Refresh</Button>
     </div>
   {/snippet}
 
@@ -379,12 +316,13 @@
     {:else if activeTab === 'tracks'}
       <TracksTab {tracks} {healthz} {healthError} />
     {:else if activeTab === 'models'}
-      <ModelsMcpTab
-        {models}
-        {mcpOutput}
-        onreloadmodels={loadModels}
-        onprobemcp={runMcpProbe}
-      />
+      <ModelsMcpTab {models} {mcpOutput} onreloadmodels={loadModels} onprobemcp={runMcpProbe} />
+    {:else if activeTab === 'memory'}
+      <MemoryBlackboardTab {refreshTick} ontoast={(msg) => toastController.push(msg)} />
+    {:else if activeTab === 'bots'}
+      <ScavengerBotsTab {refreshTick} ontoast={(msg) => toastController.push(msg)} />
+    {:else if activeTab === 'governance'}
+      <GovernanceBenchTab {refreshTick} ontoast={(msg) => toastController.push(msg)} />
     {/if}
   </div>
 </AppSidebarShell>

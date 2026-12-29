@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "lint:boundaries": "node scripts/lint-workspace.mjs",
+    "typecheck": "pnpm --filter @gateway/ui run typecheck && pnpm --filter @gateway/console run typecheck",
+    "lint": "pnpm --filter @gateway/ui run lint && pnpm --filter @gateway/console run lint",
+    "test": "pnpm --filter @gateway/ui run test && pnpm --filter @gateway/console run test",
     "build": "pnpm --filter @gateway/ui run build && pnpm --filter @gateway/console run build"
   }
 }
