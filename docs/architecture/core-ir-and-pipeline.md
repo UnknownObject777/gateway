@@ -36,10 +36,11 @@
 
 ### 2.2 M1 配置、轨道注册表与 IR 公开结构
 
-1. **配置契约（`GatewayConfig`、`TrackConfig`、`ModelAliasConfig`、`ModelOverrideConfig`、`StreamOptionsMode`）**：
-   - `GatewayConfig`：包含 `server`（`bind_addr`）、`storage`（`sqlite_path`）、`vault`（`allow_env_fallback`、`env_mappings`）、`tracks`（`Vec<TrackConfig>`）、`model_aliases`（`BTreeMap<String, ModelAliasConfig>`）、`models`（`BTreeMap<String, ModelOverrideConfig>`）、`pricing_catalog_path`、`skills_dirs`、`middleware`（`reserved_hooks`）。
+1. **配置契约（`GatewayConfig`、`TrackConfig`、`ModelAliasConfig`、`GuardConfig`、`ModelOverrideConfig`、`StreamOptionsMode`）**：
+   - `GatewayConfig`：包含 `server`（`bind_addr`）、`storage`（`sqlite_path`）、`vault`（`allow_env_fallback`、`env_mappings`）、`tracks`（`Vec<TrackConfig>`）、`model_aliases`（`BTreeMap<String, ModelAliasConfig>`）、`models`（`BTreeMap<String, ModelOverrideConfig>`）、`pricing_catalog_path`、`skills_dirs`、`middleware`（`reserved_hooks`）以及 `#[serde(default)] guards: GuardConfig`。
    - `TrackConfig`：`id`、`provider`（如 `nvidia_nim`、`openrouter`）、`base_url`、`api_key_ref`（必须为合法 `vault://<key_name>`）、`trust_level: RouteTrustLevel`、`tier: ActiveTier`、`stream_options_mode: StreamOptionsMode`（`Auto | Always | Never`）、`priority: u32`、`baseline_track: Option<String>`（可选成本对比基线轨道）。
-   - `ModelAliasConfig`：定义模型别名到 `track` / `upstream_model` 的映射及显式覆盖字段（`context_window` / `max_input_tokens`、`max_output_tokens`、`input_cost_per_token`、`output_cost_per_token`、`cache_read_input_token_cost`、`output_cost_per_reasoning_token`）。
+   - `ModelAliasConfig`：定义模型别名到 `track` / `upstream_model` 的映射、M2 可选覆盖字段（`#[serde(default)] tier: Option<ActiveTier>`、`#[serde(default)] model_family: Option<String>`）及上下文/定价覆盖字段（`context_window` / `max_input_tokens`、`max_output_tokens`、`input_cost_per_token`、`output_cost_per_token`、`cache_read_input_token_cost`、`output_cost_per_reasoning_token`）。
+   - `GuardConfig`：`fold_max_lines`（默认 `200`）、`fold_max_bytes`（默认 `16_384`）、`max_archived_blobs`（默认 `500`）、`max_archived_bytes`（默认 `67_108_864` / `64 MiB`）、`thrashing_lru_capacity`（默认 `512`），均校验为非零值。
 
 2. **算力轨道健康注册表（`TrackHealthRegistry`）**：
    - 线程安全状态表（`RwLock` / `ArcSwap`），供 `gw-proxy`、`gw-mcp` 与 `gw-cli` 共享读取：
@@ -146,11 +147,28 @@ model_aliases:
   flagship-default:
     track: "nvidia_nim"
     upstream_model: "qwen/qwen4-35b-a3b"
+    tier: "flagship_minimal"
   flash-default:
+    track: "nvidia_nim"
+    upstream_model: "thinkingmachines/inkling-2-mini"
+    tier: "flash_guided"
+  review-default:
+    track: "nvidia_nim"
+    upstream_model: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    tier: "flagship_minimal"
+  openrouter-flash:
     track: "openrouter"
     upstream_model: "deepseek/deepseek-v4-flash"
+    tier: "flash_guided"
 
 models: {}
+
+guards:
+  fold_max_lines: 200
+  fold_max_bytes: 16384
+  max_archived_blobs: 500
+  max_archived_bytes: 67108864
+  thrashing_lru_capacity: 512
 
 middleware:
   reserved_hooks: []
@@ -160,7 +178,7 @@ middleware:
 
 ## 5. SQLite 持久化 DDL（`telemetry_events`）
 
-内嵌 `rusqlite`（`bundled`）初始化时启用 `PRAGMA journal_mode = WAL;` 与 `PRAGMA busy_timeout = 5000;`，并执行如下幂等建表语句：
+内嵌 `rusqlite`（`bundled`）初始化时**先执行 `PRAGMA busy_timeout = 5000;` 再设置 `PRAGMA journal_mode = WAL;`**，以避免并发启动建库瞬间的锁竞争，并执行如下幂等建表语句：
 
 ```sql
 CREATE TABLE IF NOT EXISTS telemetry_events (

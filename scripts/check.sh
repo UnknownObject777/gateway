@@ -69,16 +69,40 @@ find_python3() {
   return 1
 }
 
+resolve_pnpm_pm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    echo "pnpm"
+  elif command -v corepack >/dev/null 2>&1; then
+    echo "corepack-pnpm"
+  else
+    fail "pnpm lockfile/workspace present, but neither pnpm nor corepack is installed."
+  fi
+}
+
+run_pm_cmd() {
+  local pm="$1"
+  shift
+  if [ "$pm" = "corepack-pnpm" ]; then
+    corepack pnpm "$@"
+  else
+    "$pm" "$@"
+  fi
+}
+
 install_node_dependencies() {
   local dir="$1"
   (
     cd "$dir" >/dev/null
     if [ -f "pnpm-lock.yaml" ]; then
-      pnpm install --frozen-lockfile >&2
-      echo "pnpm"
+      local pm
+      pm="$(resolve_pnpm_pm)"
+      run_pm_cmd "$pm" install --frozen-lockfile >&2
+      echo "$pm"
     elif [ -f "pnpm-workspace.yaml" ]; then
-      pnpm install >&2
-      echo "pnpm"
+      local pm
+      pm="$(resolve_pnpm_pm)"
+      run_pm_cmd "$pm" install >&2
+      echo "$pm"
     elif [ -f "package-lock.json" ]; then
       npm ci >&2
       echo "npm"
@@ -92,12 +116,17 @@ install_node_dependencies() {
 run_node_package_scripts() {
   local dir="$1"
   local pm="$2"
+  local include_build="${3:-false}"
   (
     cd "$dir"
-    for script_name in "lint:boundaries" "typecheck" "lint" "test"; do
+    local scripts=("lint:boundaries" "typecheck" "lint" "test")
+    if [ "$include_build" = "true" ]; then
+      scripts+=("build")
+    fi
+    for script_name in "${scripts[@]}"; do
       if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['$script_name'] ? 0 : 1)"; then
         echo "Running $pm run $script_name in $dir..."
-        "$pm" run "$script_name"
+        run_pm_cmd "$pm" run "$script_name"
       fi
     done
   )
@@ -196,7 +225,7 @@ run_all_node_checks() {
       log_step "Checking Web UI workspace: web"
       local web_pm
       web_pm="$(install_node_dependencies "web")"
-      run_node_package_scripts "web" "$web_pm"
+      run_node_package_scripts "web" "$web_pm" "true"
       for child_pkg in "${web_children[@]}"; do
         if [ -f "$child_pkg" ]; then
           local child_dir
@@ -785,8 +814,8 @@ sys.exit(1 if errors else 0)
 }
 
 run_stack_checks() {
-  run_rust_checks
   run_all_node_checks
+  run_rust_checks
 }
 
 case "$MODE" in

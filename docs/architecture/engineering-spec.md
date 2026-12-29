@@ -92,12 +92,16 @@ X-Workflow-Run-Id: wf_20261228_001
 X-Workflow-Scene: ask | tutor | refactor | review | migration
 X-Project-Classification: public_L1 | internal_L2 | secret_L3
 X-Worktree-Id: wt_feature_auth_02
+X-Card-Lease: <one-time-lease-token>
+X-Origin-Model: <origin-model-or-family>
+X-Target-Shell: bash | pwsh
 X-Local-Diagnostics: lsp_errors=0;git_dirty=true
 ```
 
 ### 4.2 Gateway → Harness 响应控制头
 ```http
 X-Harness-Policy: lock_file_edit | allow_scoped_write | suspend_thrashing
+X-Workflow-Scene: ask | tutor | refactor | review | migration
 X-Active-Tier: flagship_minimal | flash_guided
 X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 ```
@@ -113,28 +117,34 @@ X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 gateway/
 ├── Cargo.toml                            # Rust workspace 根清单（unsafe_code = "forbid"）
 ├── crates/
-│   ├── gw-core/src/lib.rs                # 领域枚举、IR、Config、定价目录、健康注册表与遥测管道
+│   ├── gw-core/src/lib.rs                # 领域枚举、IR、Config（含 GuardConfig）、定价目录、健康注册表与遥测管道
 │   ├── gw-vault/src/lib.rs               # VaultUri、SecretProvider seam、CredentialBroker 与 StreamingRedactor
-│   ├── gw-proxy/src/lib.rs               # Compute Plane（/v1/chat/completions、/v1/models、/healthz、/console）
-│   ├── gw-mcp/src/lib.rs                 # Control Plane（Streamable HTTP /mcp 与 stdio 桥接核心）
+│   ├── gw-workflow/src/lib.rs            # M2 Thin Kanban 状态机、Card Lease 校验与跨模型家族异构审查选择
+│   ├── gw-compiler/src/lib.rs            # M2 Capability-Adaptive Compiler、Prefix Cache 与 Tool Lowering
+│   ├── gw-guards/src/lib.rs              # M2 Tool Output Folding、LogArchiveStore 与 ThrashingTracker
+│   ├── gw-proxy/src/lib.rs               # Compute Plane（/v1/chat/completions、/v1/models、/healthz、/api/kanban/*、/api/blobs/*、SPA）
+│   ├── gw-mcp/src/lib.rs                 # Control Plane（Streamable HTTP /mcp 含 M1+M2 工具集与 stdio 桥接核心）
 │   └── gw-cli/src/main.rs                # 单二进制 gw CLI（serve / attach / secret / report / mcp-stdio）
 ├── configs/                              # gateway.example.yaml、model_prices_trimmed.json 与 [M3] casbin_policy.csv
 ├── deploy/
 │   └── docker-compose.dev.yml            # M1 本地可复现一键开发栈（gateway + mock/sandbox profile）
 ├── companion/
 │   └── dsh-plugin-gateway-bridge/        # TypeScript Cordis 伴侣插件（Header 注入、Fetch 策略捕获与跨平台物理锁）
-└── web/                                  # [M2+] @gateway/ui 组件库与独立控制台（M1 观测面由 gw-proxy 内嵌 /console 承接）
+└── web/                                  # M2 @gateway/ui 组件库与 @gateway/console SPA（编译嵌入 gw-proxy）
 ```
 
-### 5.1 M1 已落地集成契约面（`HEAD`）
+### 5.1 M1–M2 已落地集成契约面（`HEAD`）
 
-Milestone 1 双平面最小闭环与零明文保险箱已全量集成并同步至以下五大子系统专题契约：
+Milestone 1 双平面最小闭环与 Milestone 2 能力自适应编译/极薄看板闭环已全量集成并同步至以下子系统专题契约：
 
-* **`gw-core`（[`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)）**：定义 `WorkflowScene`（`ask | tutor | refactor | review | migration` -> `HarnessPolicy`）、严格 Fail-Closed `ProjectClassification`（`public_L1 < internal_L2 < secret_L3`）、`RouteTrustLevel`（`untrusted_relay | verified_3rd | intranet_private`）、`ActiveTier`、`GatewayConfig` / `TrackConfig`、`ChatRequestIr` / `StreamChunkIr`、4 级回退 `ModelPricingCatalog`、`TrackHealthRegistry`、`TelemetrySink`（有界 `try_send` + SQLite WAL `telemetry_events`）与预留 Tower 洋葱圈钩子。
-* **`gw-vault`（[`credential-broker.md`](./credential-broker.md)）**：定义 `VaultUri::parse`、`SecretProvider`（`KeyringSecretProvider` / `InMemorySecretProvider`）、`CredentialBroker`（keyring -> 进程环境变量 -> `.env` 受控回退与启动预注册）以及无锁读 `SecretRedactor` / 原始待扫描 `pending` 缓冲 `StreamingRedactor`（`LeftmostLongest` Aho-Corasick 匹配，原子输出 `[GATEWAY_REDACTED_SECRET]`，无前缀后缀泄露与二次擦除）。
-* **`gw-proxy`（[`compute-plane-proxy.md`](./compute-plane-proxy.md)）**：暴露 `ProxyRuntime`、`ProxyState`、`router(ProxyState)`、`serve` / `serve_with_state`；实现 `POST /v1/chat/completions`（Fail-Closed 请求头校验、**Classification Sluice**、NVIDIA NIM 参数归一化、1 MiB 有界 WHATWG SSE Stream IR、单次 `stream_options` 400/422 剥离重试、熔断故障切换与全链路密钥擦除）、`GET /v1/models`、`GET /healthz` 及内嵌 `/console`（`/`）。
-* **`gw-mcp` & `gw-cli`（[`control-plane-mcp.md`](./control-plane-mcp.md)）**：通过 `ControlPlane` 与 `mcp_router` 暴露 Streamable HTTP `ANY /mcp`（`gateway_health`、`skills_list`、`skills_read` 含路径穿越与 256 KiB 护栏）及 `gw mcp-stdio` 桥接协议；`gw-cli` 提供 `gw serve`、`gw attach`、`gw secret`、`gw report` 与 `gw mcp-stdio`。
-* **`dsh-plugin-gateway-bridge`（[`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)）**：暴露 `name`、`inject`、`Config`（Standard Schema V1）、`apply(ctx, config?)` 与 `createGatewayBridge(config)`；同步 `'llm-pi-ai/request-headers'` 注入、URL 作用域 `globalThis.fetch` 策略头无损捕获、`mcpManager` 非覆盖注册，以及 `'tools/pre-execute'` 跨平台（`bash` / `pwsh`）Fail-Closed 物理读写锁。
+* **`gw-core`（[`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)）**：定义 `WorkflowScene`、`HarnessPolicy`、Fail-Closed `ProjectClassification`、`RouteTrustLevel`、`ActiveTier`、`GatewayConfig` / `TrackConfig` / `ModelAliasConfig`（含 `tier`/`model_family`）/ `GuardConfig`、`ChatRequestIr` / `StreamChunkIr`、4 级回退 `ModelPricingCatalog`、`TrackHealthRegistry`、`TelemetrySink`（`PRAGMA busy_timeout = 5000;` 先于 WAL）与预留 Tower 洋葱圈钩子。
+* **`gw-vault`（[`credential-broker.md`](./credential-broker.md)）**：定义 `VaultUri::parse`、`SecretProvider`、`CredentialBroker` 以及无锁读 `SecretRedactor` / 原始待扫描 `pending` 缓冲 `StreamingRedactor`。
+* **`gw-workflow`（[`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）**：定义 SQLite `cards` 极薄看板状态机、单次 SHA-256 哈希租约校验、场景/密级绑定及 `review` 跨模型家族异构候选选择。
+* **`gw-compiler`（[`capability-compiler.md`](./capability-compiler.md)）**：定义 `AdaptiveCompiler`（`FlagshipMinimal` vs `FlashGuided`）、Prefix Cache 静态前缀锁定、`VirtualToolAccumulator` 与流式/非流式 `bash`/`pwsh` 宏降级转义。
+* **`gw-guards`（[`runtime-guards.md`](./runtime-guards.md)）**：定义 `LogArchiveStore`（`blob://` 行区间查询）与 `Tool Output Folding`、`ThrashingTracker` 三阶评估（Stage 2 `Spot Escalation` / Stage 3 `suspend_thrashing`）。
+* **`gw-proxy`（[`compute-plane-proxy.md`](./compute-plane-proxy.md)）**：暴露 `ProxyRuntime`、`ProxyState`、`router(ProxyState)`、`serve` / `serve_with_state`；实现 6 步 M2 `POST /v1/chat/completions` 流水线、`ToolLoweringStream`、`/api/kanban/cards*` 与 `/api/blobs/{blob_id}` 环回 REST、`/v1/models`、`/healthz` 以及 `build.rs` `HAS_EMBEDDED_SPA` 静态嵌入（`CONSOLE_HTML` 回退）。
+* **`gw-mcp` & `gw-cli`（[`control-plane-mcp.md`](./control-plane-mcp.md)）**：通过 `ControlPlane` 与 `mcp_router` 暴露 Streamable HTTP `ANY /mcp`（默认 M1 3 工具 + 按需挂载 M2 `board_*` 5 工具及 `inspect_archived_log`）与 `gw mcp-stdio`；`gw serve` 共享 `KanbanStore`、`LogArchiveStore`、`ThrashingTracker` 与 `AdaptiveCompiler`。
+* **`dsh-plugin-gateway-bridge` & `web/`（[`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)、[`ui-design-system.md`](./ui-design-system.md)）**：支持 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell` 与 `suspend_thrashing` 物理锁定恢复；`@gateway/ui` 与 `@gateway/console` 编译后随 `gw` 单二进制嵌入交付。
 
 ---
 
@@ -147,11 +157,16 @@ Milestone 1 双平面最小闭环与零明文保险箱已全量集成并同步�
 <!-- code-anchor: Cargo.toml -->
 <!-- code-anchor: crates/gw-core/src/lib.rs -->
 <!-- code-anchor: crates/gw-vault/src/lib.rs -->
+<!-- code-anchor: crates/gw-workflow/src/lib.rs -->
+<!-- code-anchor: crates/gw-compiler/src/lib.rs -->
+<!-- code-anchor: crates/gw-guards/src/lib.rs -->
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
+<!-- code-anchor: crates/gw-cli/src/serve.rs -->
 <!-- code-anchor: configs/gateway.example.yaml -->
 <!-- code-anchor: configs/model_prices_trimmed.json -->
 <!-- code-anchor: deploy/docker-compose.dev.yml -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/src/index.ts -->
+<!-- code-anchor: web/package.json -->

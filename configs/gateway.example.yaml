@@ -1,4 +1,4 @@
-# Agentic AI Gateway — Zero-Plaintext M1 Configuration Template
+# Agentic AI Gateway — Zero-Plaintext M2 Configuration Template
 # Secrets MUST reference OS keychain entries or env fallback via vault://<key_name>.
 
 server:
@@ -40,11 +40,28 @@ model_aliases:
   flagship-default:
     track: "nvidia_nim"
     upstream_model: "qwen/qwen4-35b-a3b"
+    tier: "flagship_minimal"
   flash-default:
+    track: "nvidia_nim"
+    upstream_model: "thinkingmachines/inkling-2-mini"
+    tier: "flash_guided"
+  review-default:
+    track: "nvidia_nim"
+    upstream_model: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    tier: "flagship_minimal"
+  openrouter-flash:
     track: "openrouter"
     upstream_model: "deepseek/deepseek-v4-flash"
+    tier: "flash_guided"
 
 models: {}
+
+guards:
+  fold_max_lines: 200
+  fold_max_bytes: 16384
+  max_archived_blobs: 500
+  max_archived_bytes: 67108864
+  thrashing_lru_capacity: 512
 
 middleware:
   reserved_hooks: []

@@ -1,0 +1,3 @@
+@import "tailwindcss";
+@source "../node_modules/@gateway/ui/dist";
+@import "@gateway/ui/tokens.css";

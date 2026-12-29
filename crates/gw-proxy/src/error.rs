@@ -38,11 +38,41 @@ impl ApiError {
         }
     }
 
+    pub fn unauthorized(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code,
+            error_type: "authentication_error",
+            message: message.into(),
+            headers: HeaderMap::new(),
+        }
+    }
+
     pub fn forbidden(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
             code,
             error_type: "permission_error",
+            message: message.into(),
+            headers: HeaderMap::new(),
+        }
+    }
+
+    pub fn not_found(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code,
+            error_type: "not_found_error",
+            message: message.into(),
+            headers: HeaderMap::new(),
+        }
+    }
+
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+            error_type: "conflict_error",
             message: message.into(),
             headers: HeaderMap::new(),
         }

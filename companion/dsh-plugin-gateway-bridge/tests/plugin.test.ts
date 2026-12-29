@@ -1569,3 +1569,88 @@ test('tools/pre-execute blocks pwsh abbreviated web flags, curl pwsh alias, curl
 
   await harness.dispose();
 });
+
+
+test('Stage 3 X-Harness-Policy: suspend_thrashing physically locks tools in refactor and recovers when cleared', async () => {
+  let policyToSend: 'allow_scoped_write' | 'suspend_thrashing' = 'suspend_thrashing';
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'X-Harness-Policy': policyToSend,
+      'X-Active-Tier': 'flagship_minimal',
+      'X-Route-Trust-Level': 'verified_3rd',
+    });
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-stage3',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'halted' }, finish_reason: 'stop' }],
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const gatewayUrl = `http://127.0.0.1:${port}`;
+
+  const harness = createMockCordisContext();
+  try {
+    apply(harness.ctx, {
+      gatewayUrl,
+      scene: 'refactor',
+      classification: 'internal_L2',
+      runId: 'wf_stage3_test',
+    });
+
+    const runPreExecute = (toolName: string, args: unknown) =>
+      harness.waterfallAsync<PreToolDecision>(
+        'tools/pre-execute',
+        makeToolExec(toolName, args),
+        async () => ({ kind: 'allow' }),
+      );
+
+    // Before Stage 3, refactor allows writes
+    assert.equal((await runPreExecute('edit', { path: 'src/lib.rs' })).kind, 'allow');
+
+    // Gateway returns X-Harness-Policy: suspend_thrashing
+    const suspendResp = await globalThis.fetch(`${gatewayUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'X-Workflow-Run-Id': 'wf_stage3_test' },
+    });
+    assert.equal(suspendResp.status, 200);
+    await suspendResp.json();
+
+    const controller = harness.getProvidedService('gatewayBridge') as ReturnType<typeof createGatewayBridge>;
+    assert.equal(controller.getPolicyState('wf_stage3_test').activePolicy, 'suspend_thrashing');
+
+    // Physical lock blocks edit, write, apply_patch, and mutating bash/pwsh even in refactor scene
+    for (const [tool, args] of [
+      ['edit', { path: 'src/lib.rs' }],
+      ['write', { path: 'src/lib.rs', content: 'x' }],
+      ['apply_patch', { patch: '...' }],
+      ['bash', { command: 'rm -rf tmp' }],
+      ['pwsh', { command: 'Set-Content tmp.txt "x"' }],
+    ] as const) {
+      const decision = await runPreExecute(tool, args);
+      assert.equal(decision.kind, 'deny', `expected ${tool} to be denied under suspend_thrashing`);
+      if (decision.kind === 'deny') {
+        assert.equal(decision.info?.code, 'GATEWAY_LOCK_DENIED');
+      }
+    }
+
+    // Recovery after human unblocks and gateway returns allow_scoped_write
+    policyToSend = 'allow_scoped_write';
+    const recoverResp = await globalThis.fetch(`${gatewayUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'X-Workflow-Run-Id': 'wf_stage3_test' },
+    });
+    assert.equal(recoverResp.status, 200);
+    await recoverResp.json();
+
+    assert.equal(controller.getPolicyState('wf_stage3_test').activePolicy, 'allow_scoped_write');
+    assert.equal((await runPreExecute('edit', { path: 'src/lib.rs' })).kind, 'allow');
+    assert.equal((await runPreExecute('bash', { command: 'cargo test' })).kind, 'allow');
+  } finally {
+    await harness.dispose();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

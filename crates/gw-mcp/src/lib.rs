@@ -11,14 +11,16 @@ use std::sync::Arc;
 
 use axum::Router;
 use gw_core::{HealthStatus, TelemetrySink, TelemetrySnapshot, TrackHealthRegistry};
+use gw_guards::LogArchiveStore;
 use gw_vault::SecretRedactor;
+use gw_workflow::KanbanStore;
 use serde_json::Value;
 
 pub use error::McpError;
 pub use skills::{SkillSummary, SkillsListOutput, SkillsReadOutput, MAX_SKILL_BYTES};
 pub use stdio_bridge::run_mcp_stdio;
 
-/// Shared `Control Plane` handle backing `/mcp` Streamable HTTP and M1 governance tools.
+/// Shared `Control Plane` handle backing `/mcp` Streamable HTTP and M1/M2 governance tools.
 #[derive(Debug, Clone)]
 pub struct ControlPlane {
     bind_addr: String,
@@ -26,6 +28,8 @@ pub struct ControlPlane {
     track_health: Arc<TrackHealthRegistry>,
     telemetry: Option<TelemetrySink>,
     redactor: Arc<SecretRedactor>,
+    kanban: Option<Arc<KanbanStore>>,
+    log_archive: Option<Arc<LogArchiveStore>>,
 }
 
 impl ControlPlane {
@@ -57,7 +61,38 @@ impl ControlPlane {
             track_health,
             telemetry,
             redactor,
+            kanban: None,
+            log_archive: None,
         }
+    }
+
+    /// Attaches a shared [`KanbanStore`] to enable the 5 `Thin Kanban` MCP tools (`board_*`).
+    #[must_use]
+    pub fn with_kanban(mut self, kanban: Arc<KanbanStore>) -> Self {
+        self.kanban = Some(kanban);
+        self
+    }
+
+    /// Attaches a shared [`LogArchiveStore`] to enable the `inspect_archived_log` MCP tool.
+    #[must_use]
+    pub fn with_log_archive(mut self, log_archive: Arc<LogArchiveStore>) -> Self {
+        self.log_archive = Some(log_archive);
+        self
+    }
+
+    #[must_use]
+    pub fn kanban(&self) -> Option<&Arc<KanbanStore>> {
+        self.kanban.as_ref()
+    }
+
+    #[must_use]
+    pub fn log_archive(&self) -> Option<&Arc<LogArchiveStore>> {
+        self.log_archive.as_ref()
+    }
+
+    #[must_use]
+    pub fn redactor(&self) -> &Arc<SecretRedactor> {
+        &self.redactor
     }
 
     /// Builds an Axum [`Router`] hosting the stateful Streamable HTTP `/mcp` service.

@@ -2,6 +2,9 @@
 members = [
     "crates/gw-core",
     "crates/gw-vault",
+    "crates/gw-workflow",
+    "crates/gw-compiler",
+    "crates/gw-guards",
     "crates/gw-proxy",
     "crates/gw-mcp",
     "crates/gw-cli",
@@ -16,6 +19,9 @@ license = "Apache-2.0"
 [workspace.dependencies]
 gw-core = { path = "crates/gw-core" }
 gw-vault = { path = "crates/gw-vault" }
+gw-workflow = { path = "crates/gw-workflow" }
+gw-compiler = { path = "crates/gw-compiler" }
+gw-guards = { path = "crates/gw-guards" }
 gw-proxy = { path = "crates/gw-proxy" }
 gw-mcp = { path = "crates/gw-mcp" }
 
@@ -38,6 +44,7 @@ serde_yaml = "0.9"
 toml_edit = "0.22"
 dotenvy = "0.15"
 thiserror = "2"
+sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

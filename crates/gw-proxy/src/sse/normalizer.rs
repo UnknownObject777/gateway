@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
+use gw_compiler::{TargetShell, ToolLoweringError, VirtualToolKind};
 use gw_core::{
     calculate_cost_and_savings, ActiveTier, MiddlewareContext, OutboundStreamHook,
     ProjectClassification, ResolvedModelPricing, RouteTrustLevel, StreamChunkIr, TelemetryEvent,
@@ -30,13 +31,18 @@ struct ChoiceStreamState {
 }
 
 impl ChoiceStreamState {
-    fn new(redactor: &SecretRedactor) -> Self {
+    fn new(
+        redactor: &SecretRedactor,
+        target_shell: TargetShell,
+        bind_addr: &str,
+        exposed_virtual_tools: BTreeSet<VirtualToolKind>,
+    ) -> Self {
         Self {
             think_state: ThinkState::default(),
             saw_explicit_reasoning: false,
             content_scrubber: redactor.new_stream_scrubber(),
             reasoning_scrubber: redactor.new_stream_scrubber(),
-            tool_calls: ToolCallTracker::new(),
+            tool_calls: ToolCallTracker::new(target_shell, bind_addr, exposed_virtual_tools),
             saw_finish: false,
         }
     }
@@ -46,6 +52,9 @@ impl ChoiceStreamState {
 pub(crate) struct SseProxyContext {
     pub track_id: String,
     pub model_label: String,
+    pub bind_addr: String,
+    pub target_shell: TargetShell,
+    pub exposed_virtual_tools: BTreeSet<VirtualToolKind>,
     pub active_tier: ActiveTier,
     pub route_trust_level: RouteTrustLevel,
     pub workflow_run_id: Option<String>,
@@ -266,16 +275,15 @@ impl StreamRunner {
 
         self.capture_frame_template(&frame);
 
-        let (pre_finish_chunks, abort_error) = self.normalize_choices_in_frame(&mut frame);
+        let (pre_finish_chunks, stream_err) = self.normalize_choices_in_frame(&mut frame);
 
-        if let Some(err_msg) = abort_error {
+        if let Some((err_code, err_msg)) = stream_err {
             for pre_chunk in pre_finish_chunks {
                 if !self.send_json_frame(&pre_chunk).await {
                     return false;
                 }
             }
-            self.emit_stream_error(502, "upstream_stream_abort", &err_msg)
-                .await;
+            self.emit_stream_error(502, err_code, &err_msg).await;
             return false;
         }
 
@@ -283,6 +291,10 @@ impl StreamRunner {
             if !self.send_json_frame(&pre_chunk).await {
                 return false;
             }
+        }
+
+        if is_empty_withheld_frame(&frame) {
+            return true;
         }
 
         self.send_json_frame(&frame).await
@@ -303,12 +315,15 @@ impl StreamRunner {
         }
     }
 
-    fn normalize_choices_in_frame(&mut self, frame: &mut Value) -> (Vec<Value>, Option<String>) {
+    fn normalize_choices_in_frame(
+        &mut self,
+        frame: &mut Value,
+    ) -> (Vec<Value>, Option<(&'static str, String)>) {
         let mut pre_finish_chunks: Vec<Value> = Vec::new();
-        let mut abort_error: Option<String> = None;
+        let mut stream_error: Option<(&'static str, String)> = None;
 
         let Some(choices_arr) = frame.get_mut("choices").and_then(Value::as_array_mut) else {
-            return (pre_finish_chunks, abort_error);
+            return (pre_finish_chunks, stream_error);
         };
 
         for (pos, choice_val) in choices_arr.iter_mut().enumerate() {
@@ -322,27 +337,36 @@ impl StreamRunner {
                 .unwrap_or(pos);
 
             let redactor = Arc::clone(&self.ctx.redactor);
-            let state = self
-                .choices
-                .entry(choice_index)
-                .or_insert_with(|| ChoiceStreamState::new(&redactor));
+            let target_shell = self.ctx.target_shell;
+            let bind_addr = self.ctx.bind_addr.clone();
+            let exposed = self.ctx.exposed_virtual_tools.clone();
+            let state = self.choices.entry(choice_index).or_insert_with(|| {
+                ChoiceStreamState::new(&redactor, target_shell, &bind_addr, exposed)
+            });
 
             if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
-                let pre_rotation_deltas = normalize_choice_delta(
+                match normalize_choice_delta(
                     &self.ctx,
                     &mut self.completion_chars,
                     &mut self.redactions_count,
                     choice_index,
                     state,
                     delta_obj,
-                );
-                for flush_delta in pre_rotation_deltas {
-                    pre_finish_chunks.push(build_flush_chunk(
-                        self.last_template.as_ref(),
-                        &self.ctx.model_label,
-                        choice_index,
-                        flush_delta,
-                    ));
+                ) {
+                    Ok(pre_rotation_deltas) => {
+                        for flush_delta in pre_rotation_deltas {
+                            pre_finish_chunks.push(build_flush_chunk(
+                                self.last_template.as_ref(),
+                                &self.ctx.model_label,
+                                choice_index,
+                                flush_delta,
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        stream_error = Some(("tool_lowering_validation_failed", err.to_string()));
+                        break;
+                    }
                 }
             }
 
@@ -357,13 +381,13 @@ impl StreamRunner {
                     &raw_fr,
                     &mut pre_finish_chunks,
                 ) {
-                    abort_error = Some(err);
+                    stream_error = Some(err);
                     break;
                 }
             }
         }
 
-        (pre_finish_chunks, abort_error)
+        (pre_finish_chunks, stream_error)
     }
 
     fn apply_choice_finish_reason(
@@ -372,12 +396,14 @@ impl StreamRunner {
         choice_obj: &mut Map<String, Value>,
         raw_fr: &str,
         pre_finish_chunks: &mut Vec<Value>,
-    ) -> Option<String> {
+    ) -> Option<(&'static str, String)> {
         let redactor = Arc::clone(&self.ctx.redactor);
-        let state = self
-            .choices
-            .entry(choice_index)
-            .or_insert_with(|| ChoiceStreamState::new(&redactor));
+        let target_shell = self.ctx.target_shell;
+        let bind_addr = self.ctx.bind_addr.clone();
+        let exposed = self.ctx.exposed_virtual_tools.clone();
+        let state = self.choices.entry(choice_index).or_insert_with(|| {
+            ChoiceStreamState::new(&redactor, target_shell, &bind_addr, exposed)
+        });
 
         if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
             if !delta_obj.is_empty() {
@@ -392,25 +418,33 @@ impl StreamRunner {
         }
 
         match normalize_finish_reason(raw_fr) {
-            FinishReasonOutcome::Abort => Some(format!(
-                "upstream stream aborted with finish_reason={raw_fr}"
+            FinishReasonOutcome::Abort => Some((
+                "upstream_stream_abort",
+                format!("upstream stream aborted with finish_reason={raw_fr}"),
             )),
             FinishReasonOutcome::Normalized(mut norm_fr) => {
                 if state.tool_calls.saw_tool_calls() && norm_fr == "stop" {
                     norm_fr = "tool_calls";
                 }
-                if let Some(flush_delta) = flush_choice_buffers(
+                match flush_choice_buffers(
+                    &self.ctx,
                     state,
-                    &redactor,
                     &mut self.redactions_count,
                     &mut self.completion_chars,
+                    true,
                 ) {
-                    pre_finish_chunks.push(build_flush_chunk(
-                        self.last_template.as_ref(),
-                        &self.ctx.model_label,
-                        choice_index,
-                        flush_delta,
-                    ));
+                    Ok(Some(flush_delta)) => {
+                        pre_finish_chunks.push(build_flush_chunk(
+                            self.last_template.as_ref(),
+                            &self.ctx.model_label,
+                            choice_index,
+                            flush_delta,
+                        ));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        return Some(("tool_lowering_validation_failed", err.to_string()));
+                    }
                 }
                 state.saw_finish = true;
                 choice_obj.insert(
@@ -422,18 +456,21 @@ impl StreamRunner {
         }
     }
 
-    async fn flush_all_choices(&mut self) -> bool {
+    async fn flush_all_choices(
+        &mut self,
+        allow_virtual_flush: bool,
+    ) -> Result<bool, ToolLoweringError> {
         let choice_indices: Vec<usize> = self.choices.keys().copied().collect();
-        let redactor = Arc::clone(&self.ctx.redactor);
         for idx in choice_indices {
             let mut flush_delta = None;
             if let Some(state) = self.choices.get_mut(&idx) {
                 flush_delta = flush_choice_buffers(
+                    &self.ctx,
                     state,
-                    &redactor,
                     &mut self.redactions_count,
                     &mut self.completion_chars,
-                );
+                    allow_virtual_flush,
+                )?;
             }
             if let Some(delta) = flush_delta {
                 let chunk = build_flush_chunk(
@@ -443,11 +480,11 @@ impl StreamRunner {
                     delta,
                 );
                 if !self.send_json_frame(&chunk).await {
-                    return false;
+                    return Ok(false);
                 }
             }
         }
-        true
+        Ok(true)
     }
 
     async fn handle_done(&mut self) {
@@ -455,8 +492,14 @@ impl StreamRunner {
             return;
         }
 
-        if !self.flush_all_choices().await {
-            return;
+        match self.flush_all_choices(true).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                self.emit_stream_error(502, "tool_lowering_validation_failed", &err.to_string())
+                    .await;
+                return;
+            }
         }
 
         self.ctx.health_registry.record_success(&self.ctx.track_id);
@@ -465,7 +508,7 @@ impl StreamRunner {
     }
 
     async fn emit_stream_error(&mut self, status_code: u16, code: &str, message: &str) {
-        let _ = self.flush_all_choices().await;
+        let _ = self.flush_all_choices(false).await;
         let (scrubbed_msg, count) = self.ctx.redactor.redact_and_count(message);
         self.redactions_count = self.redactions_count.saturating_add(count);
 
@@ -567,7 +610,7 @@ fn normalize_choice_delta(
     choice_index: usize,
     state: &mut ChoiceStreamState,
     delta: &mut Map<String, Value>,
-) -> Vec<Map<String, Value>> {
+) -> Result<Vec<Map<String, Value>>, ToolLoweringError> {
     // 1. Unify delta.reasoning -> delta.reasoning_content
     let explicit_rc = delta
         .get("reasoning_content")
@@ -655,17 +698,39 @@ fn normalize_choice_delta(
         }
     }
 
-    // 4. Incremental delta.tool_calls repair
+    // 4. Incremental delta.tool_calls repair + stateful virtual Tool Lowering
     if let Some(Value::Array(tool_calls)) = delta.get_mut("tool_calls") {
-        return state.tool_calls.normalize_delta_tool_calls(
+        let pre_rotation = state.tool_calls.normalize_delta_tool_calls(
             ctx,
             completion_chars,
             redactions_count,
             choice_index,
             tool_calls,
-        );
+        )?;
+        if tool_calls.is_empty() {
+            delta.remove("tool_calls");
+        }
+        return Ok(pre_rotation);
     }
-    Vec::new()
+    Ok(Vec::new())
+}
+
+fn is_empty_withheld_frame(frame: &Value) -> bool {
+    if frame.get("usage").is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    let Some(choices) = frame.get("choices").and_then(Value::as_array) else {
+        return false;
+    };
+    !choices.is_empty()
+        && choices.iter().all(|c| {
+            let empty_delta = c
+                .get("delta")
+                .and_then(Value::as_object)
+                .is_some_and(Map::is_empty);
+            let no_finish = c.get("finish_reason").is_none_or(Value::is_null);
+            empty_delta && no_finish
+        })
 }
 
 pub(super) fn run_outbound_hooks(ctx: &SseProxyContext, mut chunk: StreamChunkIr) {
@@ -708,11 +773,13 @@ fn build_flush_chunk(
 }
 
 fn flush_choice_buffers(
+    ctx: &SseProxyContext,
     state: &mut ChoiceStreamState,
-    redactor: &SecretRedactor,
     redactions_count: &mut u64,
     completion_chars: &mut usize,
-) -> Option<Map<String, Value>> {
+    allow_virtual_flush: bool,
+) -> Result<Option<Map<String, Value>>, ToolLoweringError> {
+    let redactor = &ctx.redactor;
     let mut delta = Map::new();
 
     let (think_r, think_c) = state.think_state.flush();
@@ -775,17 +842,20 @@ fn flush_choice_buffers(
         );
     }
 
-    let flushed_tools = state
-        .tool_calls
-        .flush_tails(redactor, redactions_count, completion_chars);
+    let flushed_tools = state.tool_calls.flush_tails(
+        ctx,
+        redactions_count,
+        completion_chars,
+        allow_virtual_flush,
+    )?;
     if !flushed_tools.is_empty() {
         delta.insert("tool_calls".to_string(), Value::Array(flushed_tools));
     }
 
     if delta.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some(delta)
+        Ok(Some(delta))
     }
 }
 

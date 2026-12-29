@@ -1,14 +1,14 @@
+use std::sync::Arc;
+
+use gw_guards::GuardError;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{
-    CallToolResult, Implementation, ProtocolVersion, ServerCapabilities, ServerInfo,
-};
+use rmcp::model::CallToolResult;
 use rmcp::schemars::JsonSchema;
-use rmcp::{tool, tool_handler, tool_router, ServerHandler};
+use rmcp::{tool, tool_router};
 use serde::Deserialize;
-use serde_json::json;
 
-use crate::ControlPlane;
+use super::ControlPlaneService;
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -33,30 +33,27 @@ pub(crate) struct SkillsReadArgs {
     pub name: String,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ControlPlaneService {
-    control_plane: ControlPlane,
-    tool_router: ToolRouter<Self>,
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub(crate) struct InspectArchivedLogArgs {
+    #[schemars(length(min = 1))]
+    pub blob_id: String,
+    pub start_line: usize,
+    pub end_line: usize,
 }
 
 impl ControlPlaneService {
-    pub(crate) fn new(control_plane: ControlPlane) -> Self {
-        Self {
-            control_plane,
-            tool_router: Self::tool_router(),
-        }
+    pub(super) fn base_router() -> ToolRouter<Self> {
+        Self::base_tool_router()
     }
 
-    fn structured_tool_error(&self, kind: &str, message: &str) -> CallToolResult {
-        let scrubbed = self.control_plane.redact_str(message);
-        CallToolResult::structured_error(json!({
-            "error": scrubbed,
-            "kind": kind,
-        }))
+    pub(super) fn archive_router() -> ToolRouter<Self> {
+        Self::archive_tool_router()
     }
 }
 
-#[tool_router]
+#[tool_router(router = base_tool_router)]
 impl ControlPlaneService {
     #[tool(
         name = "gateway_health",
@@ -105,22 +102,46 @@ impl ControlPlaneService {
     }
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-#[tool_handler]
-impl ServerHandler for ControlPlaneService {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            protocol_version: ProtocolVersion::LATEST,
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            server_info: Implementation {
-                name: "agentic-ai-gateway".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                ..Default::default()
+#[tool_router(router = archive_tool_router)]
+impl ControlPlaneService {
+    #[tool(
+        name = "inspect_archived_log",
+        description = "Inspect a bounded 1-based line range from an archived tool output blob scrubbed through SecretRedactor."
+    )]
+    async fn inspect_archived_log(
+        &self,
+        Parameters(args): Parameters<InspectArchivedLogArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let Some(archive) = self.control_plane.log_archive().cloned() else {
+            return Ok(self.structured_tool_error(
+                "service_unavailable",
+                "Log archive store is not attached",
+            ));
+        };
+        let redactor = Arc::clone(self.control_plane.redactor());
+        let blob_id = args.blob_id;
+        let start_line = args.start_line;
+        let end_line = args.end_line;
+        let res = tokio::task::spawn_blocking(move || {
+            archive.inspect_log(&blob_id, start_line, end_line, &redactor)
+        })
+        .await;
+
+        Ok(match res {
+            Ok(Ok(page)) => match serde_json::to_value(page) {
+                Ok(val) => CallToolResult::structured(val),
+                Err(err) => self.structured_tool_error("serialization_error", &err.to_string()),
             },
-            instructions: Some(
-                "Agentic AI Gateway Control Plane exposing gateway_health, skills_list, and skills_read."
-                    .to_string(),
-            ),
-        }
+            Ok(Err(err)) => self.structured_tool_error(guard_error_kind(&err), &err.to_string()),
+            Err(err) => self.structured_tool_error("internal_error", &err.to_string()),
+        })
+    }
+}
+
+const fn guard_error_kind(err: &GuardError) -> &'static str {
+    match err {
+        GuardError::NotFound(_) => "not_found",
+        GuardError::InvalidRange { .. } | GuardError::InvalidPolicy(_) => "invalid_input",
+        GuardError::Storage(_) | GuardError::Io(_) => "storage_error",
     }
 }

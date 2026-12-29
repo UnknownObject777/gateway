@@ -1,6 +1,17 @@
-use axum::response::Html;
+use axum::body::Body;
+use axum::extract::Path;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 
-const CONSOLE_HTML: &str = r#"<!doctype html>
+include!(concat!(env!("OUT_DIR"), "/embedded_console_assets.rs"));
+
+/// Returns whether the `@gateway/ui` Svelte SPA was embedded at build time.
+#[must_use]
+pub const fn has_embedded_spa() -> bool {
+    HAS_EMBEDDED_SPA
+}
+
+pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
 <html lang="en" class="light">
 <head>
   <meta charset="utf-8" />
@@ -412,6 +423,56 @@ const CONSOLE_HTML: &str = r#"<!doctype html>
 </html>
 "#;
 
-pub(crate) async fn console_handler() -> Html<&'static str> {
-    Html(CONSOLE_HTML)
+pub(crate) async fn console_handler() -> Response {
+    let bytes: &'static [u8] = if HAS_EMBEDDED_SPA {
+        EMBEDDED_INDEX_HTML
+    } else {
+        CONSOLE_HTML.as_bytes()
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+pub(crate) async fn console_asset_handler(Path(rel_path): Path<String>) -> Response {
+    if rel_path.contains("..") || rel_path.contains('\\') || rel_path.contains('\0') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let clean = rel_path.trim_start_matches('/');
+    let lookup_key = format!("assets/{clean}");
+    let Some((bytes, mime)) = lookup_asset(&lookup_key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(mime))
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        )
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ci_fallback_console_html_preserves_base_tokens_and_probes() {
+        assert!(CONSOLE_HTML.contains("--color-base-900"));
+        assert!(CONSOLE_HTML.contains("--cta-bg: var(--color-base-0)"));
+        assert!(CONSOLE_HTML.contains("--cta-fg: var(--color-base-1000)"));
+        assert!(CONSOLE_HTML.contains("/healthz"));
+        assert!(CONSOLE_HTML.contains("classList.toggle('light', !isDark)"));
+        assert!(CONSOLE_HTML.contains("Probe /v1/models"));
+        assert!(CONSOLE_HTML.contains("Probe /mcp"));
+    }
 }

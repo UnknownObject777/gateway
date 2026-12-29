@@ -5,12 +5,16 @@ use axum::routing::{get, post};
 use axum::Router;
 use gw_core::{HealthStatus, TelemetrySnapshot};
 
+use crate::api::{
+    create_kanban_card_handler, get_archived_blob_handler, list_kanban_cards_handler,
+    resolve_kanban_block_handler, transition_kanban_card_handler,
+};
 use crate::completions::chat_completions_handler;
-use crate::console::console_handler;
+use crate::console::{console_asset_handler, console_handler};
 use crate::models::models_handler;
 use crate::ProxyState;
 
-/// Builds the Axum `Router` for `gw-proxy` (`Compute Plane`).
+/// Builds the Axum `Router` for `gw-proxy` (`Compute Plane` + Console loopback API).
 pub(crate) fn build_router(state: ProxyState) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(chat_completions_handler))
@@ -18,6 +22,21 @@ pub(crate) fn build_router(state: ProxyState) -> Router {
         .route("/healthz", get(healthz_handler))
         .route("/", get(console_handler))
         .route("/console", get(console_handler))
+        .route("/console/", get(console_handler))
+        .route("/assets/{*path}", get(console_asset_handler))
+        .route(
+            "/api/kanban/cards",
+            get(list_kanban_cards_handler).post(create_kanban_card_handler),
+        )
+        .route(
+            "/api/kanban/cards/{id}/transition",
+            post(transition_kanban_card_handler),
+        )
+        .route(
+            "/api/kanban/cards/{id}/resolve-block",
+            post(resolve_kanban_block_handler),
+        )
+        .route("/api/blobs/{blob_id}", get(get_archived_blob_handler))
         .with_state(state)
 }
 

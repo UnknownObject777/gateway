@@ -1,222 +1,52 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use gw_compiler::{TargetShell, VirtualToolKind};
 use gw_core::{
-    calculate_cost_and_savings, MiddlewareContext, ResolvedModelPricing, TelemetryEvent,
-    TrackConfig, UsageIr,
+    calculate_cost_and_savings, ActiveTier, ResolvedModelPricing, TelemetryEvent, TrackConfig,
+    UsageIr, WorkflowScene,
 };
 use serde_json::{json, Map, Value};
 
+use super::attach_gateway_headers;
+use super::lowering::{lower_non_streaming_virtual_tool_calls, recompute_estimated_usage};
+use super::routing::resolve_baseline_pricing;
 use crate::error::ApiError;
-use crate::headers::{build_gateway_response_headers, InboundWorkflowHeaders};
 use crate::nim::{
-    count_prompt_chars, into_chat_request_ir, is_stream_options_rejection,
-    normalize_non_streaming_response, normalize_upstream_payload, validate_inbound_chat_request,
+    estimate_tokens_from_chars, is_stream_options_rejection, normalize_non_streaming_response,
+    normalize_upstream_payload,
 };
 use crate::sse::{spawn_sse_normalizer, unix_epoch_ms_i64, SseProxyContext};
 use crate::ProxyState;
 
-pub(crate) async fn chat_completions_handler(
-    State(state): State<ProxyState>,
-    headers: HeaderMap,
-    body_bytes: axum::body::Bytes,
-) -> Response {
-    match handle_chat_completions(&state, &headers, &body_bytes).await {
-        Ok(resp) => resp,
-        Err(api_err) => api_err.into_scrubbed_response(&state.redactor, state.telemetry.as_ref()),
-    }
+pub(super) struct AttemptContext<'a> {
+    pub(super) state: &'a ProxyState,
+    pub(super) track: &'a TrackConfig,
+    pub(super) effective_tier: ActiveTier,
+    pub(super) target_shell: TargetShell,
+    pub(super) exposed_virtual_tools: BTreeSet<VirtualToolKind>,
+    pub(super) effective_scene: WorkflowScene,
+    pub(super) effective_classification: gw_core::ProjectClassification,
+    pub(super) effective_run_id: Option<String>,
+    pub(super) model_label: String,
+    pub(super) upstream_model: String,
+    pub(super) gw_headers: HeaderMap,
+    pub(super) started_at: Instant,
 }
 
-async fn handle_chat_completions(
-    state: &ProxyState,
-    headers: &HeaderMap,
-    body_bytes: &[u8],
-) -> Result<Response, ApiError> {
-    let started_at = Instant::now();
-    let inbound = InboundWorkflowHeaders::parse(headers)?;
-    if inbound.worktree_id.is_some() || inbound.local_diagnostics.is_some() {
-        tracing::debug!(
-            workflow_run_id = ?inbound.workflow_run_id,
-            worktree_id = ?inbound.worktree_id,
-            local_diagnostics = ?inbound.local_diagnostics,
-            "captured workflow diagnostic context"
-        );
-    }
-
-    let mut body_map: Map<String, Value> = serde_json::from_slice(body_bytes).map_err(|err| {
-        ApiError::bad_request("invalid_json", format!("invalid JSON request body: {err}"))
-    })?;
-
-    let (inbound_model, stream) = validate_inbound_chat_request(&body_map)?;
-    run_inbound_hooks(state, &inbound, &mut body_map)?;
-    let prompt_chars = count_prompt_chars(&body_map);
-
-    let alias_match = state.config.model_aliases.get(&inbound_model);
-    let available_tracks = select_eligible_tracks(state, &inbound, &inbound_model, alias_match)?;
-
-    let mut last_failover_err: Option<ApiError> = None;
-
-    for track in available_tracks {
-        let ctx = AttemptContext {
-            state,
-            track,
-            inbound: &inbound,
-            inbound_model: &inbound_model,
-            gw_headers: build_gateway_response_headers(
-                inbound.harness_policy(),
-                track.tier,
-                track.trust_level,
-            ),
-            started_at,
-        };
-        match execute_track_attempt(&ctx, alias_match, &body_map, stream, prompt_chars).await {
-            TrackAttempt::Response(resp) => return Ok(resp),
-            TrackAttempt::Fatal(api_err) => return Err(api_err),
-            TrackAttempt::SkipUnconfigured => {}
-            TrackAttempt::Failover(api_err) => {
-                last_failover_err = Some(api_err);
-            }
-        }
-    }
-
-    if let Some(err) = last_failover_err {
-        record_failed_telemetry(
-            state,
-            &inbound,
-            &inbound_model,
-            err.status.as_u16(),
-            err.code,
-            started_at,
-        );
-        return Err(err);
-    }
-
-    Err(ApiError::service_unavailable(
-        "no_configured_tracks",
-        "no compute tracks had resolvable credentials",
-    ))
-}
-
-fn run_inbound_hooks(
-    state: &ProxyState,
-    inbound: &InboundWorkflowHeaders,
-    body_map: &mut Map<String, Value>,
-) -> Result<(), ApiError> {
-    if state.inbound_hooks.is_empty() {
-        return Ok(());
-    }
-    let mut ir = into_chat_request_ir(body_map);
-    ir.workflow_scene = Some(inbound.workflow_scene);
-    ir.project_classification = Some(inbound.project_classification);
-    ir.workflow_run_id.clone_from(&inbound.workflow_run_id);
-
-    let hook_ctx = MiddlewareContext {
-        workflow_run_id: inbound.workflow_run_id.clone(),
-        workflow_scene: inbound.workflow_scene,
-        project_classification: inbound.project_classification,
-        active_tier: state
-            .config
-            .tracks
-            .first()
-            .map_or(gw_core::ActiveTier::FlagshipMinimal, |t| t.tier),
-        track_id: None,
-    };
-    for hook in &state.inbound_hooks {
-        hook.on_inbound(&hook_ctx, &mut ir)
-            .map_err(|err| ApiError::bad_request("middleware_rejected", err.to_string()))?;
-    }
-    apply_ir_updates_back(body_map, &ir);
-    Ok(())
-}
-
-fn select_eligible_tracks<'a>(
-    state: &'a ProxyState,
-    inbound: &InboundWorkflowHeaders,
-    inbound_model: &str,
-    alias_match: Option<&gw_core::ModelAliasConfig>,
-) -> Result<Vec<&'a TrackConfig>, ApiError> {
-    if state.config.tracks.is_empty() {
-        return Err(ApiError::service_unavailable(
-            "no_tracks_configured",
-            "no compute tracks configured",
-        ));
-    }
-
-    let ordered_tracks = select_ordered_tracks(
-        &state.config.tracks,
-        inbound_model,
-        alias_match.map(|a| a.track.as_str()),
-    );
-
-    if let Some(alias) = alias_match {
-        if let Some(pinned) = ordered_tracks.iter().find(|t| t.id == alias.track) {
-            if !pinned.trust_level.allows(inbound.project_classification) {
-                return Err(ApiError::forbidden(
-                    "classification_sluice_blocked",
-                    format!(
-                        "classification `{}` cannot route to track `{}` (trust_level `{}`)",
-                        inbound.project_classification.as_header_value(),
-                        pinned.id,
-                        pinned.trust_level.as_header_value()
-                    ),
-                ));
-            }
-        }
-    }
-
-    let sluice_allowed: Vec<&TrackConfig> = ordered_tracks
-        .into_iter()
-        .filter(|track| track.trust_level.allows(inbound.project_classification))
-        .collect();
-
-    if sluice_allowed.is_empty() {
-        return Err(ApiError::forbidden(
-            "classification_sluice_blocked",
-            format!(
-                "all configured compute tracks are blocked by Classification Sluice for `{}`",
-                inbound.project_classification.as_header_value()
-            ),
-        ));
-    }
-
-    let available_tracks: Vec<&TrackConfig> = sluice_allowed
-        .into_iter()
-        .filter(|track| state.health_registry.is_available(&track.id))
-        .collect();
-
-    if available_tracks.is_empty() {
-        return Err(ApiError::service_unavailable(
-            "no_available_tracks",
-            "all classification-eligible compute tracks are currently unconfigured or circuit-open",
-        ));
-    }
-
-    Ok(available_tracks)
-}
-
-struct AttemptContext<'a> {
-    state: &'a ProxyState,
-    track: &'a TrackConfig,
-    inbound: &'a InboundWorkflowHeaders,
-    inbound_model: &'a str,
-    gw_headers: HeaderMap,
-    started_at: Instant,
-}
-
-enum TrackAttempt {
+pub(super) enum TrackAttempt {
     Response(Response),
     Fatal(ApiError),
     SkipUnconfigured,
     Failover(ApiError),
 }
 
-async fn execute_track_attempt(
+pub(super) async fn execute_track_attempt(
     ctx: &AttemptContext<'_>,
-    alias_match: Option<&gw_core::ModelAliasConfig>,
     body_map: &Map<String, Value>,
     stream: bool,
     prompt_chars: usize,
@@ -233,19 +63,18 @@ async fn execute_track_attempt(
         return TrackAttempt::SkipUnconfigured;
     };
 
-    let upstream_model = resolve_upstream_model(ctx.inbound_model, alias_match, ctx.track);
     let resolved_pricing = ctx.state.pricing_catalog.resolve(
-        ctx.inbound_model,
+        &ctx.model_label,
         Some(&ctx.track.provider),
         &ctx.state.config.model_aliases,
         &ctx.state.config.models,
     );
-    let baseline_pricing = resolve_baseline_pricing(ctx.state, ctx.track, ctx.inbound_model);
+    let baseline_pricing = resolve_baseline_pricing(ctx.state, ctx.track, &ctx.model_label);
 
     let mut normalized = normalize_upstream_payload(
         body_map,
         &ctx.track.provider,
-        &upstream_model,
+        &ctx.upstream_model,
         stream,
         ctx.track.stream_options_mode,
         resolved_pricing.supports_logprobs,
@@ -360,12 +189,15 @@ fn build_sse_response(
         upstream_resp,
         SseProxyContext {
             track_id: ctx.track.id.clone(),
-            model_label: ctx.inbound_model.to_string(),
-            active_tier: ctx.track.tier,
+            model_label: ctx.model_label.clone(),
+            bind_addr: ctx.state.bind_addr.clone(),
+            target_shell: ctx.target_shell,
+            exposed_virtual_tools: ctx.exposed_virtual_tools.clone(),
+            active_tier: ctx.effective_tier,
             route_trust_level: ctx.track.trust_level,
-            workflow_run_id: ctx.inbound.workflow_run_id.clone(),
-            workflow_scene: ctx.inbound.workflow_scene,
-            project_classification: ctx.inbound.project_classification,
+            workflow_run_id: ctx.effective_run_id.clone(),
+            workflow_scene: ctx.effective_scene,
+            project_classification: ctx.effective_classification,
             prompt_chars,
             resolved_pricing,
             baseline_pricing,
@@ -384,9 +216,7 @@ fn build_sse_response(
         .body(Body::from_stream(sse_stream))
     {
         Ok(mut resp) => {
-            for (name, val) in &ctx.gw_headers {
-                resp.headers_mut().insert(name, val.clone());
-            }
+            attach_gateway_headers(&mut resp, &ctx.gw_headers);
             TrackAttempt::Response(resp)
         }
         Err(err) => TrackAttempt::Fatal(ApiError::internal(err.to_string())),
@@ -461,7 +291,22 @@ async fn handle_non_streaming_success(
     let raw_text = String::from_utf8_lossy(&raw_bytes);
     let (normalized_text, usage, redactions_count) =
         if let Ok(parsed) = serde_json::from_str::<Value>(&raw_text) {
-            let (norm_val, usage) = normalize_non_streaming_response(parsed, prompt_chars);
+            let (mut norm_val, mut usage) = normalize_non_streaming_response(parsed, prompt_chars);
+            let lowered_any = lower_non_streaming_virtual_tool_calls(
+                &mut norm_val,
+                ctx.target_shell,
+                &ctx.state.bind_addr,
+                &ctx.exposed_virtual_tools,
+            )
+            .map_err(|err| {
+                ctx.state
+                    .health_registry
+                    .record_failure(&ctx.track.id, Some(502));
+                err.with_headers(ctx.gw_headers.clone())
+            })?;
+            if lowered_any && usage.estimated {
+                usage = recompute_estimated_usage(&norm_val, prompt_chars);
+            }
             let serialized = serde_json::to_string(&norm_val)
                 .map_err(|err| ApiError::internal(err.to_string()))?;
             let (scrubbed, count) = ctx.state.redactor.redact_and_count(&serialized);
@@ -469,7 +314,7 @@ async fn handle_non_streaming_success(
         } else {
             let (scrubbed, count) = ctx.state.redactor.redact_and_count(&raw_text);
             let usage = UsageIr {
-                prompt_tokens: crate::nim::estimate_tokens_from_chars(prompt_chars),
+                prompt_tokens: estimate_tokens_from_chars(prompt_chars),
                 completion_tokens: 0,
                 cached_tokens: 0,
                 reasoning_tokens: 0,
@@ -485,13 +330,13 @@ async fn handle_non_streaming_success(
         let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         sink.record_non_blocking(TelemetryEvent {
             created_at_ms: unix_epoch_ms_i64(),
-            workflow_run_id: ctx.inbound.workflow_run_id.clone(),
-            workflow_scene: ctx.inbound.workflow_scene,
-            project_classification: ctx.inbound.project_classification,
+            workflow_run_id: ctx.effective_run_id.clone(),
+            workflow_scene: ctx.effective_scene,
+            project_classification: ctx.effective_classification,
             track_id: ctx.track.id.clone(),
             route_trust_level: ctx.track.trust_level,
-            active_tier: ctx.track.tier,
-            model: ctx.inbound_model.to_string(),
+            active_tier: ctx.effective_tier,
+            model: ctx.model_label.clone(),
             status_code: 200,
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
@@ -514,9 +359,7 @@ async fn handle_non_streaming_success(
         )
         .body(Body::from(normalized_text))
         .map_err(|err| ApiError::internal(err.to_string()))?;
-    for (name, val) in &ctx.gw_headers {
-        response.headers_mut().insert(name, val.clone());
-    }
+    attach_gateway_headers(&mut response, &ctx.gw_headers);
     Ok(response)
 }
 
@@ -530,13 +373,13 @@ fn build_scrubbed_upstream_error(
         let latency_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         sink.record_non_blocking(TelemetryEvent {
             created_at_ms: unix_epoch_ms_i64(),
-            workflow_run_id: ctx.inbound.workflow_run_id.clone(),
-            workflow_scene: ctx.inbound.workflow_scene,
-            project_classification: ctx.inbound.project_classification,
+            workflow_run_id: ctx.effective_run_id.clone(),
+            workflow_scene: ctx.effective_scene,
+            project_classification: ctx.effective_classification,
             track_id: ctx.track.id.clone(),
             route_trust_level: ctx.track.trust_level,
-            active_tier: ctx.track.tier,
-            model: ctx.inbound_model.to_string(),
+            active_tier: ctx.effective_tier,
+            model: ctx.model_label.clone(),
             status_code: status.as_u16(),
             prompt_tokens: 0,
             completion_tokens: 0,
@@ -553,9 +396,7 @@ fn build_scrubbed_upstream_error(
 
     if let Ok(parsed) = serde_json::from_str::<Value>(&scrubbed_body) {
         let mut resp = (status, axum::Json(parsed)).into_response();
-        for (name, val) in &ctx.gw_headers {
-            resp.headers_mut().insert(name, val.clone());
-        }
+        attach_gateway_headers(&mut resp, &ctx.gw_headers);
         return resp;
     }
 
@@ -573,15 +414,16 @@ fn build_scrubbed_upstream_error(
         }
     });
     let mut resp = (status, axum::Json(body)).into_response();
-    for (name, val) in &ctx.gw_headers {
-        resp.headers_mut().insert(name, val.clone());
-    }
+    attach_gateway_headers(&mut resp, &ctx.gw_headers);
     resp
 }
 
-fn record_failed_telemetry(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_failed_telemetry(
     state: &ProxyState,
-    inbound: &InboundWorkflowHeaders,
+    workflow_run_id: Option<&str>,
+    workflow_scene: WorkflowScene,
+    project_classification: gw_core::ProjectClassification,
     inbound_model: &str,
     status_code: u16,
     error_code: &str,
@@ -592,13 +434,13 @@ fn record_failed_telemetry(
         let fallback_track = state.config.tracks.first();
         sink.record_non_blocking(TelemetryEvent {
             created_at_ms: unix_epoch_ms_i64(),
-            workflow_run_id: inbound.workflow_run_id.clone(),
-            workflow_scene: inbound.workflow_scene,
-            project_classification: inbound.project_classification,
+            workflow_run_id: workflow_run_id.map(str::to_string),
+            workflow_scene,
+            project_classification,
             track_id: fallback_track.map_or_else(|| "none".to_string(), |t| t.id.clone()),
             route_trust_level: fallback_track
                 .map_or(gw_core::RouteTrustLevel::Verified3rd, |t| t.trust_level),
-            active_tier: fallback_track.map_or(gw_core::ActiveTier::FlagshipMinimal, |t| t.tier),
+            active_tier: fallback_track.map_or(ActiveTier::FlagshipMinimal, |t| t.tier),
             model: inbound_model.to_string(),
             status_code,
             prompt_tokens: 0,
@@ -612,91 +454,5 @@ fn record_failed_telemetry(
             latency_ms,
             error_code: Some(error_code.to_string()),
         });
-    }
-}
-
-fn select_ordered_tracks<'a>(
-    tracks: &'a [TrackConfig],
-    inbound_model: &str,
-    alias_track_id: Option<&str>,
-) -> Vec<&'a TrackConfig> {
-    let mut primary_id = alias_track_id.map(str::to_string);
-    if primary_id.is_none() {
-        if let Some((prefix, _)) = inbound_model.split_once('/') {
-            if let Some(found) = tracks
-                .iter()
-                .find(|t| t.id == prefix || t.provider == prefix)
-            {
-                primary_id = Some(found.id.clone());
-            }
-        }
-    }
-
-    let mut ordered: Vec<&TrackConfig> = tracks.iter().collect();
-    ordered.sort_by(|a, b| {
-        let a_primary = primary_id.as_deref() == Some(a.id.as_str());
-        let b_primary = primary_id.as_deref() == Some(b.id.as_str());
-        b_primary
-            .cmp(&a_primary)
-            .then_with(|| a.priority.cmp(&b.priority))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    ordered
-}
-
-fn resolve_upstream_model(
-    inbound_model: &str,
-    alias_match: Option<&gw_core::ModelAliasConfig>,
-    track: &TrackConfig,
-) -> String {
-    if let Some(alias) = alias_match {
-        return alias.upstream_model.clone();
-    }
-    let track_prefix = format!("{}/", track.id);
-    if let Some(rest) = inbound_model.strip_prefix(&track_prefix) {
-        return rest.to_string();
-    }
-    let provider_prefix = format!("{}/", track.provider);
-    if let Some(rest) = inbound_model.strip_prefix(&provider_prefix) {
-        return rest.to_string();
-    }
-    inbound_model.to_string()
-}
-
-fn resolve_baseline_pricing(
-    state: &ProxyState,
-    track: &TrackConfig,
-    inbound_model: &str,
-) -> Option<ResolvedModelPricing> {
-    let baseline_id = track.baseline_track.as_deref()?;
-    let baseline_track = state.config.tracks.iter().find(|t| t.id == baseline_id)?;
-    Some(state.pricing_catalog.resolve(
-        inbound_model,
-        Some(&baseline_track.provider),
-        &state.config.model_aliases,
-        &state.config.models,
-    ))
-}
-
-fn apply_ir_updates_back(body: &mut Map<String, Value>, ir: &gw_core::ChatRequestIr) {
-    body.insert("model".to_string(), Value::String(ir.model.clone()));
-    if let Ok(msgs) = serde_json::to_value(&ir.messages) {
-        body.insert("messages".to_string(), msgs);
-    }
-    body.insert("stream".to_string(), Value::Bool(ir.stream));
-    if let Some(ref tools) = ir.tools {
-        body.insert("tools".to_string(), Value::Array(tools.clone()));
-    }
-    if let Some(ref tc) = ir.tool_choice {
-        body.insert("tool_choice".to_string(), tc.clone());
-    }
-    if let Some(mt) = ir.max_tokens {
-        body.insert("max_tokens".to_string(), Value::Number(mt.into()));
-    }
-    if let Some(mct) = ir.max_completion_tokens {
-        body.insert(
-            "max_completion_tokens".to_string(),
-            Value::Number(mct.into()),
-        );
     }
 }

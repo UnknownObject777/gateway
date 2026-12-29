@@ -176,6 +176,8 @@ async fn non_streaming_nim_normalization_bearer_auth_and_telemetry() {
         ModelAliasConfig {
             track: "nvidia_nim".to_string(),
             upstream_model: "deepseek-ai/deepseek-v3.2".to_string(),
+            tier: None,
+            model_family: None,
             context_window: None,
             max_input_tokens: None,
             max_output_tokens: None,
@@ -775,6 +777,8 @@ async fn models_enrichment_healthz_telemetry_and_console_probes() {
         ModelAliasConfig {
             track: "openrouter".to_string(),
             upstream_model: "deepseek/deepseek-v4-flash".to_string(),
+            tier: None,
+            model_family: None,
             context_window: None,
             max_input_tokens: None,
             max_output_tokens: None,
@@ -832,9 +836,15 @@ async fn models_enrichment_healthz_telemetry_and_console_probes() {
         .text()
         .await
         .expect("console html");
-    assert!(console_html.contains("Probe /v1/models"));
-    assert!(console_html.contains("Probe /mcp"));
-    assert!(console_html.contains("--color-base-850"));
+    if gw_proxy::has_embedded_spa() {
+        assert!(console_html.contains("<div id=\"app\"></div>"));
+        assert!(console_html.contains("classList.toggle('light', !isDark)"));
+        assert!(console_html.contains("Agentic AI Gateway"));
+    } else {
+        assert!(console_html.contains("Probe /v1/models"));
+        assert!(console_html.contains("Probe /mcp"));
+        assert!(console_html.contains("--color-base-850"));
+    }
 }
 
 #[tokio::test]

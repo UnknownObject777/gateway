@@ -14,38 +14,38 @@
 
 ---
 
-## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（当前阶段）（MVP 自用闭环）
+## Milestone 1 (M1)：双平面最小闭环、零明文保险箱与一键纳管（已完成）（MVP 自用闭环）
 
-1. **微内核骨架与零明文保险箱（`gw-core` + `gw-vault`）**
-   - 建立洋葱圈流式中间件接口与统一内部消息表示（IR）。
-   - 接入操作系统原生钥匙串（DPAPI / Keychain / Secret Service）读取 `vault://` 引用凭证，实现基于 Aho-Corasick 自动机的入站响应密钥反向擦除（替换为 `[GATEWAY_REDACTED_SECRET]`）。
-2. **算力路由平面跨协议无损代理（`gw-proxy`）**
-   - 实现兼容 `dsh` 的 `/v1/chat/completions` 流式 SSE 转发，打通 `verified_3rd` 与 `untrusted_relay` 语义池熔断切换。
-   - 完成 OpenAI、Anthropic Claude（含跨轮 `thinking signature` 本地缓存补齐）与 Gemini 思考块及流式 `tool_calls` 的双向无损归一化，修复商业中转站畸形分块帧。
-3. **资产控制平面基础挂载与薄桥接插件（`gw-mcp` + `companion/dsh-plugin-gateway-bridge`）**
-   - 暴露本地标准 `MCP Server`（基础健康探针、`SKILL.md` 索引下发与三路 OCR/多模态弹性转发入口）。
-   - 实现 200–300 行 TypeScript 的 `companion/dsh-plugin-gateway-bridge`（注入 `X-Workflow-*` 请求扩展头、响应 `X-Harness-Policy` 控制头并关闭客户端盲目重试）。
-   - 提供 `gw attach --detect` 一键纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy），输出任务结束终端省钱遥测战报。
-4. **内置 Open WebUI 风格轻量观测台（M1 内嵌 `/console`；`@gateway/ui` 完整组件库随 M2 `Thin Kanban` 交付）**
-   - 保留 [ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 与 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 契约不变：M1 阶段由 `gw serve` 内嵌零外部前端依赖的 `GET /` 与 `GET /console`（严格采用 Open WebUI 无彩色 `base-0..1000` 亮暗主题 Token），承载 `/healthz`、算力轨道健康度、Token/成本/节省遥测、`/v1/models` 目录与 `/mcp` 实时探针及浏览器 E2E 视觉验收；独立 Svelte/Tailwind `web/packages/ui`（`@gateway/ui`）+ `web/apps/console` 前端工作区延后至 Milestone 2 与 `Thin Kanban` 一同交付。
-
----
-
-## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（核心技术辨识度）
-
-1. **五大场景状态锁与极薄看板（`workflow` + Thin Kanban）**
-   - 基于内嵌 `SQLite` 实现 `cards` 表（列状态 `Column`、防撞车租约 `Lease`、结构化阻塞提问 `Ask`）与 5 个内置看板 MCP 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`），并基于 `@gateway/ui/agentic` 交付 Open WebUI 风格本地单页 `Thin Kanban` 可视化看板。
-   - 跑通 `ask` / `tutor` / `refactor` / `review` / `migration` 五大场景契约：只读场景下发 `lock_file_edit` 物理阻断写操作，`review` 场景强制跨模型家族异构审查。
-2. **面向模型能力的上下文编译器（`compiler`）**
-   - 守护 Prefix Cache：静态固定 `(模型档位 × 工作流阶段)` 前缀桶，所有动态记忆与提示统一以 `<system-reminder>` 追加在最新 User 消息尾部。
-   - 旗舰档透传极简 `bash`/`edit`；轻量 Flash 档注入 SOP 检查单与强 Schema 虚拟工具，并在出站 SSE 拦截器中安全转义、宏展开为本地 `dsh` 标准 `bash` 命令（Tool Lowering）。
-3. **运行期护栏（`runtime_guards`）**
-   - 入站万行构建/测试日志外科手术折叠（归档原始日志并暴露 `inspect_archived_log(blob_id, range)`）。
-   - 轨迹级“鬼打墙”堆栈指纹检测与三阶破局（复盘提醒 → 单轮借调旗舰模型 Spot Escalation → 挂起卡片呼叫人类）。
+- [x] **微内核骨架与零明文保险箱（`gw-core` + `gw-vault`）**
+  - 建立洋葱圈流式中间件接口与统一内部消息表示（IR）。
+  - 接入操作系统原生钥匙串（DPAPI / Keychain / Secret Service）读取 `vault://` 引用凭证，实现基于 Aho-Corasick 自动机的入站响应密钥反向擦除（替换为 `[GATEWAY_REDACTED_SECRET]`）。
+- [x] **算力路由平面跨协议无损代理（`gw-proxy`）**
+  - 实现兼容 `dsh` 的 `/v1/chat/completions` 流式 SSE 转发，打通 `verified_3rd` 与 `untrusted_relay` 语义池熔断切换。
+  - 完成 OpenAI、Anthropic Claude（含跨轮 `thinking signature` 本地缓存补齐）与 Gemini 思考块及流式 `tool_calls` 的双向无损归一化，修复商业中转站畸形分块帧。
+- [x] **资产控制平面基础挂载与薄桥接插件（`gw-mcp` + `companion/dsh-plugin-gateway-bridge`）**
+  - 暴露本地标准 `MCP Server`（基础健康探针、`SKILL.md` 索引下发与三路 OCR/多模态弹性转发入口）。
+  - 实现 200–300 行 TypeScript 的 `companion/dsh-plugin-gateway-bridge`（注入 `X-Workflow-*` 请求扩展头、响应 `X-Harness-Policy` 控制头并关闭客户端盲目重试）。
+  - 提供 `gw attach --detect` 一键纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy），输出任务结束终端省钱遥测战报。
+- [x] **内置 Open WebUI 风格轻量观测台（M1 内嵌 `/console`；`@gateway/ui` 完整组件库随 M2 `Thin Kanban` 交付）**
+  - 保留 [ADR-0005](../adr/0005-open-webui-design-system-and-component-library.md) 与 [`docs/architecture/ui-design-system.md`](../architecture/ui-design-system.md) 契约不变：M1 阶段由 `gw serve` 内嵌零外部前端依赖的 `GET /` 与 `GET /console`（严格采用 Open WebUI 无彩色 `base-0..1000` 亮暗主题 Token），承载 `/healthz`、算力轨道健康度、Token/成本/节省遥测、`/v1/models` 目录与 `/mcp` 实时探针及浏览器 E2E 视觉验收；独立 Svelte/Tailwind `web/packages/ui`（`@gateway/ui`）+ `web/apps/console` 前端工作区延后至 Milestone 2 与 `Thin Kanban` 一同交付。
 
 ---
 
-## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付
+## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（已完成）（核心技术辨识度）
+
+- [x] **五大场景状态锁与极薄看板（`gw-workflow` + Thin Kanban + `@gateway/ui`）**
+  - 基于内嵌 `SQLite` 实现 `cards` 表（列状态 `Column`、防撞车租约 `Lease`、结构化阻塞提问 `Ask`）与 5 个内置看板 MCP 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`），并基于 `@gateway/ui/agentic` 交付 Open WebUI 风格本地单页 `Thin Kanban` 可视化看板。
+  - 跑通 `ask` / `tutor` / `refactor` / `review` / `migration` 五大场景契约：只读场景下发 `lock_file_edit` 物理阻断写操作，`review` 场景强制跨模型家族异构审查。
+- [x] **面向模型能力的上下文编译器（`gw-compiler`）**
+  - 守护 Prefix Cache：静态固定 `(模型档位 × 工作流阶段)` 前缀桶，所有动态记忆与提示统一以 `<system-reminder>` 追加在最新 User 消息尾部。
+  - 旗舰档透传极简 `bash`/`edit`；轻量 Flash 档注入 SOP 检查单与强 Schema 虚拟工具，并在出站拦截器中安全转义、宏展开为本地 `dsh` 标准 `bash`/`pwsh` 命令（Tool Lowering）。
+- [x] **运行期护栏（`gw-guards`）**
+  - 入站万行构建/测试日志外科手术折叠（归档原始日志并暴露 `inspect_archived_log(blob_id, start_line, end_line)` 与 `GET /api/blobs/{blob_id}`）。
+  - 轨迹级“鬼打墙”堆栈指纹检测与三阶破局（复盘提醒 → 单轮借调旗舰模型 Spot Escalation → 挂起卡片呼叫人类）。
+
+---
+
+## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付（下一阶段）
 
 1. **双层记忆与密级单向水闸（`memory`）**
    - 抽象统一存储接口，同时适配本地 `SQLite (FTS5 + sqlite-vec)` 与企业级 `PostgreSQL (pgvector)` + `Redis`。

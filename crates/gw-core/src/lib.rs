@@ -11,8 +11,8 @@ mod pricing;
 mod telemetry;
 
 pub use config::{
-    GatewayConfig, MiddlewareConfig, ModelAliasConfig, ModelOverrideConfig, ServerConfig,
-    StorageConfig, TrackConfig, VaultConfig,
+    GatewayConfig, GuardConfig, MiddlewareConfig, ModelAliasConfig, ModelOverrideConfig,
+    ServerConfig, StorageConfig, TrackConfig, VaultConfig,
 };
 pub use domain::{
     ActiveTier, HarnessPolicy, HealthStatus, ProjectClassification, RouteTrustLevel,
@@ -122,6 +122,46 @@ mod tests {
         assert_eq!(cfg.tracks[0].id, "nvidia_nim");
         assert_eq!(cfg.tracks[0].stream_options_mode, StreamOptionsMode::Auto);
         assert_eq!(cfg.tracks[1].id, "openrouter");
+        assert_eq!(cfg.model_aliases.len(), 4);
+        assert_eq!(
+            cfg.model_aliases
+                .get("flagship-default")
+                .and_then(|a| a.tier),
+            Some(ActiveTier::FlagshipMinimal)
+        );
+        assert_eq!(
+            cfg.model_aliases
+                .get("flagship-default")
+                .map(|a| a.upstream_model.as_str()),
+            Some("qwen/qwen4-35b-a3b")
+        );
+        assert_eq!(
+            cfg.model_aliases.get("flash-default").and_then(|a| a.tier),
+            Some(ActiveTier::FlashGuided)
+        );
+        assert_eq!(
+            cfg.model_aliases
+                .get("flash-default")
+                .map(|a| a.upstream_model.as_str()),
+            Some("thinkingmachines/inkling-2-mini")
+        );
+        assert_eq!(
+            cfg.model_aliases.get("review-default").and_then(|a| a.tier),
+            Some(ActiveTier::FlagshipMinimal)
+        );
+        assert_eq!(
+            cfg.model_aliases
+                .get("review-default")
+                .map(|a| a.upstream_model.as_str()),
+            Some("nvidia/nemotron-3.5-super-vl-120b-a12b")
+        );
+        assert_eq!(
+            cfg.model_aliases
+                .get("openrouter-flash")
+                .and_then(|a| a.tier),
+            Some(ActiveTier::FlashGuided)
+        );
+        assert_eq!(cfg.guards, GuardConfig::default());
         assert!(cfg.vault.allow_env_fallback);
         assert_eq!(
             cfg.vault.env_mappings.get("nvidia_nim").map(String::as_str),
@@ -142,6 +182,16 @@ mod tests {
             "models:\n  bad/model:\n    input_cost_per_token: -0.01",
         );
         assert!(GatewayConfig::from_yaml_str(&bad_rate).is_err());
+
+        // Zero guard limits rejected
+        let bad_guards = format!("{example_yaml}\nguards:\n  thrashing_lru_capacity: 0\n");
+        assert!(GatewayConfig::from_yaml_str(&bad_guards).is_err());
+
+        let bad_fold_lines = example_yaml.replace("fold_max_lines: 200", "fold_max_lines: 0");
+        assert!(GatewayConfig::from_yaml_str(&bad_fold_lines).is_err());
+
+        let bad_fold_bytes = example_yaml.replace("fold_max_bytes: 16384", "fold_max_bytes: 0");
+        assert!(GatewayConfig::from_yaml_str(&bad_fold_bytes).is_err());
     }
 
     #[test]
@@ -192,6 +242,8 @@ mod tests {
             ModelAliasConfig {
                 track: "nvidia_nim".to_string(),
                 upstream_model: "deepseek/deepseek-v4-flash".to_string(),
+                tier: Some(ActiveTier::FlagshipMinimal),
+                model_family: None,
                 context_window: Some(200_000),
                 max_input_tokens: None,
                 max_output_tokens: Some(16_384),
@@ -217,14 +269,27 @@ mod tests {
 
         // Tier 2: exact provider key (case-insensitive check as well)
         let t2 = catalog.resolve(
-            "mistralai/mistral-large-4-1t-a52b",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
             Some("nvidia_nim"),
             &aliases,
             &overrides,
         );
         assert_eq!(t2.resolution_tier, 2);
-        assert_eq!(t2.supports_logprobs, Some(false));
+        assert_eq!(t2.supports_function_calling, Some(true));
+        assert_eq!(t2.max_output_tokens, Some(131_072));
         assert!(t2.unpriced);
+
+        let t2_flash = catalog.resolve(
+            "thinkingmachines/inkling-2-mini",
+            Some("nvidia_nim"),
+            &aliases,
+            &overrides,
+        );
+        assert_eq!(t2_flash.resolution_tier, 2);
+        assert_eq!(t2_flash.supports_function_calling, Some(true));
+        assert_eq!(t2_flash.supports_reasoning, Some(true));
+        assert_eq!(t2_flash.context_window, Some(1_048_576));
+        assert!(t2_flash.unpriced);
 
         let t2_or = catalog.resolve(
             "deepseek/deepseek-v4-flash",

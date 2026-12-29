@@ -1,0 +1,80 @@
+<script lang="ts">
+  import type { ToolCallTraceEntry } from '../types.js';
+  import Badge from '../primitives/Badge.svelte';
+  import Button from '../primitives/Button.svelte';
+  import Collapsible from '../layout/Collapsible.svelte';
+
+  export interface ToolCallTraceProps {
+    entry: ToolCallTraceEntry;
+    open?: boolean;
+    class?: string;
+    oninspectblob?: (blobId: string) => void;
+  }
+
+  let {
+    entry,
+    open = $bindable(false),
+    class: className = '',
+    oninspectblob
+  }: ToolCallTraceProps = $props();
+
+  const statusVariant = $derived.by(() => {
+    switch (entry.status) {
+      case 'running':
+        return 'info' as const;
+      case 'success':
+        return 'success' as const;
+      case 'error':
+        return 'error' as const;
+      case 'folded':
+        return 'warning' as const;
+    }
+  });
+
+  const title = $derived(
+    entry.lowered_to ? `${entry.name} -> ${entry.lowered_to}` : entry.name
+  );
+</script>
+
+<Collapsible
+  bind:open
+  {title}
+  shimmer={entry.status === 'running'}
+  meta={entry.duration_ms !== undefined ? `${entry.duration_ms}ms` : undefined}
+  class={className}
+>
+  {#snippet headerExtra()}
+    <Badge variant={statusVariant} size="sm">{entry.status}</Badge>
+  {/snippet}
+
+  <div class="space-y-2 text-[0.78125rem]">
+    <div>
+      <div class="text-[0.6875rem] uppercase tracking-wide text-base-500 mb-1">Arguments</div>
+      <pre class="m-0 rounded-lg border border-base-200 bg-base-0 p-2 font-mono text-[0.75rem] overflow-x-auto dark:border-base-800 dark:bg-base-900">{entry.arguments_raw}</pre>
+    </div>
+
+    {#if entry.lowered_command}
+      <div>
+        <div class="text-[0.6875rem] uppercase tracking-wide text-base-500 mb-1">
+          Tool Lowering ({entry.lowered_to ?? 'shell'})
+        </div>
+        <pre class="m-0 rounded-lg border border-base-200 bg-base-0 p-2 font-mono text-[0.75rem] overflow-x-auto dark:border-base-800 dark:bg-base-900">{entry.lowered_command}</pre>
+      </div>
+    {/if}
+
+    {#if entry.output_preview}
+      <div>
+        <div class="text-[0.6875rem] uppercase tracking-wide text-base-500 mb-1">Output</div>
+        <pre class="m-0 rounded-lg border border-base-200 bg-base-0 p-2 font-mono text-[0.75rem] max-h-40 overflow-auto dark:border-base-800 dark:bg-base-900">{entry.output_preview}</pre>
+      </div>
+    {/if}
+
+    {#if entry.archived_blob_id && oninspectblob}
+      <div class="pt-1">
+        <Button size="sm" variant="secondary" onclick={() => oninspectblob(entry.archived_blob_id!)}>
+          Inspect Archived Log ({entry.archived_blob_id})
+        </Button>
+      </div>
+    {/if}
+  </div>
+</Collapsible>
