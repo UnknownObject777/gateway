@@ -47,6 +47,10 @@
 <!-- code-anchor: web/apps/console/src/lib/i18n/index.ts -->
 <!-- code-anchor: web/apps/console/src/App.svelte -->
 <!-- code-anchor: web/apps/console/src/components/TelemetryGrid.svelte -->
+<!-- code-anchor: web/apps/console/src/components/KanbanTab.svelte -->
+<!-- code-anchor: web/apps/console/src/components/CardDialogs.svelte -->
+<!-- code-anchor: web/apps/console/src/components/TracksTab.svelte -->
+<!-- code-anchor: web/apps/console/src/components/ModelsMcpTab.svelte -->
 <!-- code-anchor: web/apps/console/scripts/lint.mjs -->
 
 ---
@@ -54,6 +58,8 @@
 ## 3. `gw-proxy` 回退观测台与 `gw-cli` 终端战报契约（PR 3 & PR 4 增量锚定）
 
 - **`gw-proxy` 回退 `/console`（`crates/gw-proxy/src/console.rs`）**：保留现有 Rust 测试断言所依赖的英文初始静态字面量与 DOM ID，通过 `data-i18n` 与 `#toggle-lang`（`中文 / EN`）共享 `gw-console-locale` 与 `navigator.language` 探测逻辑，并在切换时重绘缓存的 `/healthz` 与 `/v1/models` 数据。
+
+<!-- code-anchor: crates/gw-proxy/src/console.rs -->
 - **`gw-cli` `CliLang` 契约（`crates/gw-cli/src/{cli,report,serve}.rs`）**：
   - `gw report` 与 `gw serve` 接受 `--lang <en|zh>` 并读取 `GW_LANG`，由 `resolve_cli_lang(flag, env_val)` 按 `--lang` > `GW_LANG` > `CliLang::En` 解析。
   - 对显式传入的无效/空语言参数执行 Fail-Closed 拒绝（`CliError::InvalidArgument`）。

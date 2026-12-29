@@ -1,40 +1,52 @@
 <script lang="ts">
   import { Button } from '@gateway/ui/primitives';
   import type { ModelCatalogEntry } from '../lib/api.js';
+  import { getCatalog, type ConsoleLocale } from '../lib/i18n/index.js';
 
   interface Props {
     models: ModelCatalogEntry[];
     mcpOutput: string;
+    locale?: ConsoleLocale;
     onreloadmodels: () => void;
     onprobemcp: (method: 'initialize' | 'tools/list') => void;
   }
 
-  let { models, mcpOutput, onreloadmodels, onprobemcp }: Props = $props();
+  let {
+    models,
+    mcpOutput,
+    locale = 'en',
+    onreloadmodels,
+    onprobemcp
+  }: Props = $props();
+
+  const catalog = $derived(getCatalog(locale));
 </script>
 
 <section class="space-y-4">
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 dark:border-base-850 dark:bg-base-900">
     <div class="flex items-center justify-between gap-2 mb-3">
       <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-        Model Catalog &amp; Pricing (/v1/models)
+        {catalog.models.catalogHeading}
       </h2>
-      <Button size="sm" variant="secondary" onclick={onreloadmodels}>Reload Models</Button>
+      <Button size="sm" variant="secondary" onclick={onreloadmodels}>
+        {catalog.models.reloadModels}
+      </Button>
     </div>
     <div class="overflow-x-auto">
       <table class="w-full border-collapse text-[0.8125rem]">
         <thead>
           <tr class="border-b border-base-100 text-left text-[0.75rem] text-base-500 dark:border-base-850">
-            <th class="py-2 pr-3 font-medium">Model ID</th>
-            <th class="py-2 pr-3 font-medium">Track / Owner</th>
-            <th class="py-2 pr-3 font-medium">Context / Max Out</th>
-            <th class="py-2 pr-3 font-medium">Input / Output ($/tok)</th>
-            <th class="py-2 font-medium">Capabilities</th>
+            <th class="py-2 pr-3 font-medium">{catalog.models.colModelId}</th>
+            <th class="py-2 pr-3 font-medium">{catalog.models.colTrackOwner}</th>
+            <th class="py-2 pr-3 font-medium">{catalog.models.colContextMaxOut}</th>
+            <th class="py-2 pr-3 font-medium">{catalog.models.colPricing}</th>
+            <th class="py-2 font-medium">{catalog.models.colCapabilities}</th>
           </tr>
         </thead>
         <tbody>
           {#if models.length === 0}
             <tr>
-              <td colspan="5" class="py-4 text-base-500">No models loaded.</td>
+              <td colspan="5" class="py-4 text-base-500">{catalog.models.empty}</td>
             </tr>
           {:else}
             {#each models.slice(0, 30) as model (model.id)}
@@ -57,9 +69,9 @@
                 </td>
                 <td class="py-2 text-[0.75rem]">
                   {[
-                    model.supports_reasoning ? 'reasoning' : null,
-                    model.supports_function_calling ? 'tools' : null,
-                    model.supports_prompt_caching ? 'cache' : null
+                    model.supports_reasoning ? catalog.models.capReasoning : null,
+                    model.supports_function_calling ? catalog.models.capTools : null,
+                    model.supports_prompt_caching ? catalog.models.capCache : null
                   ]
                     .filter(Boolean)
                     .join(', ') || '—'}
@@ -75,14 +87,14 @@
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 dark:border-base-850 dark:bg-base-900">
     <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
       <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-        Control Plane MCP Probe (/mcp)
+        {catalog.models.mcpHeading}
       </h2>
       <div class="flex items-center gap-2">
         <Button size="sm" variant="primary" onclick={() => onprobemcp('initialize')}>
-          Probe MCP initialize
+          {catalog.models.probeInitialize}
         </Button>
         <Button size="sm" variant="secondary" onclick={() => onprobemcp('tools/list')}>
-          Probe tools/list
+          {catalog.models.probeToolsList}
         </Button>
       </div>
     </div>

@@ -16,7 +16,7 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agentic AI Gateway — Console</title>
+  <title>Agentic AI Gateway — Observability Console</title>
   <style>
     :root {
       --color-base-0: #ffffff;
@@ -187,78 +187,79 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
     <section class="card">
       <div class="header">
         <div class="title-group">
-          <h1>Agentic AI Gateway — Observability Console</h1>
-          <p class="subtitle">Dual-plane microkernel: Compute Plane (/v1/*) + Control Plane (/mcp)</p>
+          <h1 data-i18n="title">Agentic AI Gateway — Observability Console</h1>
+          <p class="subtitle" data-i18n="subtitle">Dual-plane microkernel: Compute Plane (/v1/*) + Control Plane (/mcp)</p>
         </div>
         <span id="status-badge" class="badge">probing…</span>
       </div>
       <div class="actions">
-        <button id="probe-healthz" type="button">Probe /healthz</button>
-        <button id="probe-models" type="button" class="secondary">Probe /v1/models</button>
-        <button id="probe-mcp" type="button" class="secondary">Probe /mcp</button>
-        <button id="toggle-theme" type="button" class="secondary">Toggle Dark</button>
+        <button id="probe-healthz" type="button" data-i18n="probeHealthz">Probe /healthz</button>
+        <button id="probe-models" type="button" class="secondary" data-i18n="probeModels">Probe /v1/models</button>
+        <button id="probe-mcp" type="button" class="secondary" data-i18n="probeMcp">Probe /mcp</button>
+        <button id="toggle-theme" type="button" class="secondary" data-i18n="toggleTheme">Toggle Dark</button>
+        <button id="toggle-lang" type="button" class="secondary" aria-label="Language">中文 / EN</button>
       </div>
     </section>
 
-    <section class="kpi-grid" aria-label="Telemetry Metrics">
+    <section class="kpi-grid" aria-label="Telemetry Metrics" data-i18n-aria="telemetryAria">
       <div class="kpi">
-        <div class="kpi-label">Total Requests</div>
+        <div class="kpi-label" data-i18n="kpiRequestsLabel">Total Requests</div>
         <div id="kpi-requests" class="kpi-value">0</div>
         <div id="kpi-dropped" class="kpi-sub">dropped: 0</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Tokens (Prompt / Completion)</div>
+        <div class="kpi-label" data-i18n="kpiTokensLabel">Tokens (Prompt / Completion)</div>
         <div id="kpi-tokens" class="kpi-value">0 / 0</div>
         <div id="kpi-cached" class="kpi-sub">cached: 0</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Estimated Cost / Savings</div>
+        <div class="kpi-label" data-i18n="kpiCostLabel">Estimated Cost / Savings</div>
         <div id="kpi-cost" class="kpi-value">$0.000000</div>
         <div id="kpi-savings" class="kpi-sub">saved: $0.000000</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Secret Redactions</div>
+        <div class="kpi-label" data-i18n="kpiRedactionsLabel">Secret Redactions</div>
         <div id="kpi-redactions" class="kpi-value">0</div>
         <div id="kpi-tier" class="kpi-sub">tier: —</div>
       </div>
     </section>
 
     <section class="card">
-      <h2>Compute Tracks &amp; Circuit Breakers</h2>
+      <h2 data-i18n="tracksHeading">Compute Tracks &amp; Circuit Breakers</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Track ID</th>
-              <th>Circuit</th>
-              <th>Configured</th>
-              <th>Consecutive Failures</th>
-              <th>Requests (Total / Failed)</th>
-              <th>Last Error</th>
+              <th data-i18n="colTrackId">Track ID</th>
+              <th data-i18n="colCircuit">Circuit</th>
+              <th data-i18n="colConfigured">Configured</th>
+              <th data-i18n="colConsecutiveFailures">Consecutive Failures</th>
+              <th data-i18n="colRequests">Requests (Total / Failed)</th>
+              <th data-i18n="colLastError">Last Error</th>
             </tr>
           </thead>
           <tbody id="tracks-body">
-            <tr><td colspan="6" class="empty">Loading tracks…</td></tr>
+            <tr><td colspan="6" class="empty" data-i18n="loadingTracks">Loading tracks…</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section class="card">
-      <h2>Model Catalog &amp; 4-Tier Pricing (/v1/models)</h2>
+      <h2 data-i18n="modelsHeading">Model Catalog &amp; 4-Tier Pricing (/v1/models)</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Model ID</th>
-              <th>Provider / Track</th>
-              <th>Context / Max Out</th>
-              <th>Input / Output ($/tok)</th>
-              <th>Capabilities</th>
+              <th data-i18n="colModelId">Model ID</th>
+              <th data-i18n="colProviderTrack">Provider / Track</th>
+              <th data-i18n="colContextMaxOut">Context / Max Out</th>
+              <th data-i18n="colPricing">Input / Output ($/tok)</th>
+              <th data-i18n="colCapabilities">Capabilities</th>
             </tr>
           </thead>
           <tbody id="models-body">
-            <tr><td colspan="5" class="empty">Loading catalog…</td></tr>
+            <tr><td colspan="5" class="empty" data-i18n="loadingCatalog">Loading catalog…</td></tr>
           </tbody>
         </table>
       </div>
@@ -266,22 +267,183 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
 
     <section class="split">
       <div class="card">
-        <h2>Live /healthz Payload</h2>
+        <h2 data-i18n="healthzHeading">Live /healthz Payload</h2>
         <pre id="healthz-output">Waiting for /healthz probe…</pre>
       </div>
       <div class="card">
-        <h2>Interactive Probe Output (/v1/models &amp; /mcp)</h2>
+        <h2 data-i18n="probeOutputHeading">Interactive Probe Output (/v1/models &amp; /mcp)</h2>
         <pre id="probe-output">Click "Probe /v1/models" or "Probe /mcp" to inspect response…</pre>
       </div>
     </section>
   </main>
 
   <script>
+    const LOCALE_STORAGE_KEY = 'gw-console-locale';
+    const I18N = {
+      en: {
+        pageTitle: 'Agentic AI Gateway — Observability Console',
+        title: 'Agentic AI Gateway — Observability Console',
+        subtitle: 'Dual-plane microkernel: Compute Plane (/v1/*) + Control Plane (/mcp)',
+        probing: 'probing…',
+        statusPrefix: 'status',
+        unreachable: 'unreachable',
+        probeHealthz: 'Probe /healthz',
+        probeModels: 'Probe /v1/models',
+        probeMcp: 'Probe /mcp',
+        toggleTheme: 'Toggle Dark',
+        langAria: 'Language',
+        telemetryAria: 'Telemetry Metrics',
+        kpiRequestsLabel: 'Total Requests',
+        kpiTokensLabel: 'Tokens (Prompt / Completion)',
+        kpiCostLabel: 'Estimated Cost / Savings',
+        kpiRedactionsLabel: 'Secret Redactions',
+        droppedPrefix: 'dropped: ',
+        cachedPrefix: 'cached: ',
+        savedPrefix: 'saved: $',
+        tierPrefix: 'tier: ',
+        tracksHeading: 'Compute Tracks & Circuit Breakers',
+        colTrackId: 'Track ID',
+        colCircuit: 'Circuit',
+        colConfigured: 'Configured',
+        colConsecutiveFailures: 'Consecutive Failures',
+        colRequests: 'Requests (Total / Failed)',
+        colLastError: 'Last Error',
+        loadingTracks: 'Loading tracks…',
+        noTracks: 'No compute tracks registered.',
+        yes: 'yes',
+        no: 'no',
+        modelsHeading: 'Model Catalog & 4-Tier Pricing (/v1/models)',
+        colModelId: 'Model ID',
+        colProviderTrack: 'Provider / Track',
+        colContextMaxOut: 'Context / Max Out',
+        colPricing: 'Input / Output ($/tok)',
+        colCapabilities: 'Capabilities',
+        loadingCatalog: 'Loading catalog…',
+        noModels: 'No models returned by /v1/models.',
+        capReasoning: 'reasoning',
+        capTools: 'tools',
+        capCache: 'cache',
+        healthzHeading: 'Live /healthz Payload',
+        probeOutputHeading: 'Interactive Probe Output (/v1/models & /mcp)',
+        waitingHealthz: 'Waiting for /healthz probe…',
+        initialProbe: 'Click "Probe /v1/models" or "Probe /mcp" to inspect response…',
+        modelsErrorPrefix: 'GET /v1/models error: ',
+        mcpResponsePrefix: 'POST /mcp -> HTTP ',
+        mcpErrorPrefix: 'POST /mcp error: ',
+        trackStates: {
+          healthy: 'healthy',
+          degraded: 'degraded',
+          open: 'open',
+          unconfigured: 'unconfigured'
+        },
+        tiers: {
+          flagship_minimal: 'flagship_minimal',
+          flash_guided: 'flash_guided'
+        }
+      },
+      'zh-CN': {
+        pageTitle: 'Agentic AI Gateway — 观测控制台',
+        title: 'Agentic AI Gateway — 观测控制台',
+        subtitle: '双平面微内核：算力平面 (/v1/*) + 控制平面 (/mcp)',
+        probing: '探测中…',
+        statusPrefix: '状态',
+        unreachable: '不可达',
+        probeHealthz: '探测 /healthz',
+        probeModels: '探测 /v1/models',
+        probeMcp: '探测 /mcp',
+        toggleTheme: '切换深浅色',
+        langAria: '语言',
+        telemetryAria: '遥测指标',
+        kpiRequestsLabel: '总请求数',
+        kpiTokensLabel: 'Tokens（输入 / 输出）',
+        kpiCostLabel: '预估成本 / 节省',
+        kpiRedactionsLabel: '密钥脱敏次数',
+        droppedPrefix: '丢弃: ',
+        cachedPrefix: '缓存命中: ',
+        savedPrefix: '已节省: $',
+        tierPrefix: '算力档位: ',
+        tracksHeading: 'Compute Track 算力轨道与熔断器',
+        colTrackId: '轨道 ID',
+        colCircuit: '熔断状态',
+        colConfigured: '已配置',
+        colConsecutiveFailures: '连续失败',
+        colRequests: '请求数（总计 / 失败）',
+        colLastError: '最近错误码',
+        loadingTracks: '正在加载算力轨道…',
+        noTracks: '暂无已注册的 Compute Track。',
+        yes: '是',
+        no: '否',
+        modelsHeading: '模型目录与四层计价 (/v1/models)',
+        colModelId: '模型 ID',
+        colProviderTrack: '提供方 / 轨道',
+        colContextMaxOut: '上下文 / 最大输出',
+        colPricing: '输入 / 输出 ($/tok)',
+        colCapabilities: '能力特性',
+        loadingCatalog: '正在加载模型目录…',
+        noModels: '/v1/models 未返回任何模型。',
+        capReasoning: '推理',
+        capTools: '工具调用',
+        capCache: '提示词缓存',
+        healthzHeading: '实时 /healthz 载荷',
+        probeOutputHeading: '交互式探测输出 (/v1/models & /mcp)',
+        waitingHealthz: '等待 /healthz 探测…',
+        initialProbe: '点击“探测 /v1/models”或“探测 /mcp”以检视响应…',
+        modelsErrorPrefix: 'GET /v1/models 请求失败: ',
+        mcpResponsePrefix: 'POST /mcp -> HTTP ',
+        mcpErrorPrefix: 'POST /mcp 请求失败: ',
+        trackStates: {
+          healthy: '健康',
+          degraded: '降级',
+          open: '熔断',
+          unconfigured: '未配置'
+        },
+        tiers: {
+          flagship_minimal: '旗舰精简 (flagship_minimal)',
+          flash_guided: '轻量引导 (flash_guided)'
+        }
+      }
+    };
+
+    function normalizeLocale(raw) {
+      if (!raw) return null;
+      const trimmed = String(raw).trim();
+      if (!trimmed) return null;
+      if (/^zh(?:[-_]|$)/i.test(trimmed)) return 'zh-CN';
+      if (/^en(?:[-_]|$)/i.test(trimmed)) return 'en';
+      return null;
+    }
+
+    function detectInitialLocale() {
+      try {
+        const saved = normalizeLocale(localStorage.getItem(LOCALE_STORAGE_KEY));
+        if (saved) return saved;
+      } catch (_err) {
+        // ignore storage errors in restricted contexts
+      }
+      if (typeof navigator !== 'undefined') {
+        const nav = normalizeLocale(navigator.language || (navigator.languages && navigator.languages[0]));
+        if (nav === 'zh-CN') return 'zh-CN';
+      }
+      return 'en';
+    }
+
+    let currentLocale = detectInitialLocale();
+    let lastHealthzData = null;
+    let lastHealthzStatus = null;
+    let lastModelsData = null;
+    let lastModelsError = null;
+    let lastProbeState = { kind: 'idle' };
+
     const out = document.getElementById('healthz-output');
     const probeOut = document.getElementById('probe-output');
     const badge = document.getElementById('status-badge');
     const tracksBody = document.getElementById('tracks-body');
     const modelsBody = document.getElementById('models-body');
+    const langButton = document.getElementById('toggle-lang');
+
+    function t() {
+      return I18N[currentLocale] || I18N.en;
+    }
 
     function escapeHtml(value) {
       return String(value)
@@ -298,57 +460,88 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
       return 'badge';
     }
 
+    function renderStatusBadge() {
+      const dict = t();
+      if (!lastHealthzStatus) {
+        badge.textContent = dict.probing;
+        badge.className = 'badge';
+        return;
+      }
+      if (lastHealthzStatus.error) {
+        badge.textContent = dict.unreachable;
+        badge.className = 'badge badge-error';
+        return;
+      }
+      badge.textContent = lastHealthzStatus.ok
+        ? `${dict.statusPrefix}: ${lastHealthzStatus.statusText}`
+        : `http ${lastHealthzStatus.statusCode}`;
+      badge.className = lastHealthzStatus.ok ? 'badge badge-success' : 'badge badge-error';
+    }
+
     function renderTelemetryAndTracks(data) {
+      const dict = t();
       const tel = data.telemetry || {};
       const tracks = (Array.isArray(data.tracks) && data.tracks.length > 0)
         ? data.tracks
         : (Array.isArray(tel.tracks) ? tel.tracks : []);
+      const tierRaw = data.active_tier;
+      const tierDisplay = tierRaw ? (dict.tiers[tierRaw] || tierRaw) : '—';
 
       document.getElementById('kpi-requests').textContent = String(tel.total_requests ?? 0);
-      document.getElementById('kpi-dropped').textContent = `dropped: ${tel.dropped_telemetry_events ?? 0}`;
+      document.getElementById('kpi-dropped').textContent = `${dict.droppedPrefix}${tel.dropped_telemetry_events ?? 0}`;
       document.getElementById('kpi-tokens').textContent = `${tel.prompt_tokens ?? 0} / ${tel.completion_tokens ?? 0}`;
-      document.getElementById('kpi-cached').textContent = `cached: ${tel.cached_tokens ?? 0}`;
+      document.getElementById('kpi-cached').textContent = `${dict.cachedPrefix}${tel.cached_tokens ?? 0}`;
       document.getElementById('kpi-cost').textContent = `$${Number(tel.estimated_cost_usd ?? 0).toFixed(6)}`;
-      document.getElementById('kpi-savings').textContent = `saved: $${Number(tel.estimated_savings_usd ?? 0).toFixed(6)}`;
+      document.getElementById('kpi-savings').textContent = `${dict.savedPrefix}${Number(tel.estimated_savings_usd ?? 0).toFixed(6)}`;
       document.getElementById('kpi-redactions').textContent = String(tel.redactions_count ?? 0);
-      document.getElementById('kpi-tier').textContent = `tier: ${data.active_tier ?? '—'}`;
+      document.getElementById('kpi-tier').textContent = `${dict.tierPrefix}${tierDisplay}`;
 
       if (tracks.length === 0) {
-        tracksBody.innerHTML = '<tr><td colspan="6" class="empty">No compute tracks registered.</td></tr>';
+        tracksBody.innerHTML = `<tr><td colspan="6" class="empty">${escapeHtml(dict.noTracks)}</td></tr>`;
         return;
       }
 
-      tracksBody.innerHTML = tracks.map((t) => `
+      tracksBody.innerHTML = tracks.map((track) => {
+        const stateLabel = dict.trackStates[track.state] || track.state;
+        return `
         <tr>
-          <td class="mono">${escapeHtml(t.track_id)}</td>
-          <td><span class="${stateBadgeClass(t.state)}">${escapeHtml(t.state)}</span></td>
-          <td>${t.configured ? 'yes' : 'no'}</td>
-          <td class="mono">${escapeHtml(t.consecutive_failures ?? 0)}</td>
-          <td class="mono">${escapeHtml(t.total_requests ?? 0)} / ${escapeHtml(t.failed_requests ?? 0)}</td>
-          <td class="mono">${t.last_error_code == null ? '—' : escapeHtml(t.last_error_code)}</td>
+          <td class="mono">${escapeHtml(track.track_id)}</td>
+          <td><span class="${stateBadgeClass(track.state)}">${escapeHtml(stateLabel)}</span></td>
+          <td>${escapeHtml(track.configured ? dict.yes : dict.no)}</td>
+          <td class="mono">${escapeHtml(track.consecutive_failures ?? 0)}</td>
+          <td class="mono">${escapeHtml(track.total_requests ?? 0)} / ${escapeHtml(track.failed_requests ?? 0)}</td>
+          <td class="mono">${track.last_error_code == null ? '—' : escapeHtml(track.last_error_code)}</td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
     }
 
     function renderModelsTable(data) {
+      const dict = t();
+      if (!data) {
+        if (lastModelsError) {
+          modelsBody.innerHTML = `<tr><td colspan="5" class="empty">${escapeHtml(dict.modelsErrorPrefix + lastModelsError)}</td></tr>`;
+        }
+        return;
+      }
       const rows = Array.isArray(data.data) ? data.data : [];
       if (rows.length === 0) {
-        modelsBody.innerHTML = '<tr><td colspan="5" class="empty">No models returned by /v1/models.</td></tr>';
+        modelsBody.innerHTML = `<tr><td colspan="5" class="empty">${escapeHtml(dict.noModels)}</td></tr>`;
         return;
       }
       modelsBody.innerHTML = rows.slice(0, 25).map((m) => {
         const pricing = m.pricing || {};
         const caps = [];
-        if (m.supports_reasoning) caps.push('reasoning');
-        if (m.supports_function_calling) caps.push('tools');
-        if (m.supports_prompt_caching) caps.push('cache');
+        if (m.supports_reasoning) caps.push(dict.capReasoning);
+        if (m.supports_function_calling) caps.push(dict.capTools);
+        if (m.supports_prompt_caching) caps.push(dict.capCache);
         const inCost = pricing.input_cost_per_token == null ? 'null' : Number(pricing.input_cost_per_token).toExponential(2);
         const outCost = pricing.output_cost_per_token == null ? 'null' : Number(pricing.output_cost_per_token).toExponential(2);
         return `
           <tr>
             <td class="mono">${escapeHtml(m.id)}</td>
             <td class="mono">${escapeHtml(m.track_id || m.owned_by || 'gateway')}</td>
-            <td class="mono">${m.context_window ?? 'null'} / ${m.max_output_tokens ?? 'null'}</td>
+            <td class="mono">${escapeHtml(m.context_window ?? 'null')} / ${escapeHtml(m.max_output_tokens ?? 'null')}</td>
             <td class="mono">${escapeHtml(inCost)} / ${escapeHtml(outCost)}</td>
             <td>${caps.length ? escapeHtml(caps.join(', ')) : '—'}</td>
           </tr>
@@ -356,17 +549,86 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
       }).join('');
     }
 
+    function renderProbeOutput() {
+      const dict = t();
+      if (lastProbeState.kind === 'idle') {
+        probeOut.textContent = dict.initialProbe;
+      } else if (lastProbeState.kind === 'modelsOk') {
+        probeOut.textContent = lastProbeState.text;
+      } else if (lastProbeState.kind === 'modelsError') {
+        probeOut.textContent = `${dict.modelsErrorPrefix}${lastProbeState.error}`;
+      } else if (lastProbeState.kind === 'mcpOk') {
+        probeOut.textContent = `${dict.mcpResponsePrefix}${lastProbeState.status}\n${lastProbeState.text}`;
+      } else if (lastProbeState.kind === 'mcpError') {
+        probeOut.textContent = `${dict.mcpErrorPrefix}${lastProbeState.error}`;
+      }
+    }
+
+    function applyLocale(locale, persist) {
+      currentLocale = locale === 'zh-CN' ? 'zh-CN' : 'en';
+      const dict = t();
+      document.documentElement.lang = currentLocale;
+      document.title = dict.pageTitle;
+      if (persist) {
+        try {
+          localStorage.setItem(LOCALE_STORAGE_KEY, currentLocale);
+        } catch (_err) {
+          // ignore storage errors in restricted contexts
+        }
+      }
+
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (key && Object.prototype.hasOwnProperty.call(dict, key)) {
+          el.textContent = dict[key];
+        }
+      });
+      document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+        const key = el.getAttribute('data-i18n-aria');
+        if (key && Object.prototype.hasOwnProperty.call(dict, key)) {
+          el.setAttribute('aria-label', dict[key]);
+        }
+      });
+      if (langButton) {
+        langButton.setAttribute('aria-label', dict.langAria);
+      }
+
+      renderStatusBadge();
+      if (lastHealthzData) {
+        renderTelemetryAndTracks(lastHealthzData);
+      } else {
+        document.getElementById('kpi-dropped').textContent = `${dict.droppedPrefix}0`;
+        document.getElementById('kpi-cached').textContent = `${dict.cachedPrefix}0`;
+        document.getElementById('kpi-savings').textContent = `${dict.savedPrefix}0.000000`;
+        document.getElementById('kpi-tier').textContent = `${dict.tierPrefix}—`;
+        if (!lastHealthzStatus) {
+          out.textContent = dict.waitingHealthz;
+        }
+      }
+
+      if (lastModelsData || lastModelsError) {
+        renderModelsTable(lastModelsData);
+      }
+
+      renderProbeOutput();
+    }
+
     async function probeHealthz() {
       try {
         const res = await fetch('/healthz');
         const data = await res.json();
+        lastHealthzData = data;
+        lastHealthzStatus = {
+          ok: res.ok,
+          statusCode: res.status,
+          statusText: data.status
+        };
         out.textContent = JSON.stringify(data, null, 2);
-        badge.textContent = res.ok ? `status: ${data.status}` : `http ${res.status}`;
-        badge.className = res.ok ? 'badge badge-success' : 'badge badge-error';
+        renderStatusBadge();
         renderTelemetryAndTracks(data);
       } catch (err) {
-        badge.textContent = 'unreachable';
-        badge.className = 'badge badge-error';
+        lastHealthzStatus = { error: true };
+        renderStatusBadge();
         out.textContent = String(err);
       }
     }
@@ -375,10 +637,19 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
       try {
         const res = await fetch('/v1/models');
         const data = await res.json();
-        probeOut.textContent = JSON.stringify(data, null, 2);
+        const text = JSON.stringify(data, null, 2);
+        lastModelsData = data;
+        lastModelsError = null;
+        lastProbeState = { kind: 'modelsOk', text };
+        renderProbeOutput();
         renderModelsTable(data);
       } catch (err) {
-        probeOut.textContent = `GET /v1/models error: ${String(err)}`;
+        const errorText = String(err);
+        lastModelsData = null;
+        lastModelsError = errorText;
+        lastProbeState = { kind: 'modelsError', error: errorText };
+        renderProbeOutput();
+        renderModelsTable();
       }
     }
 
@@ -402,9 +673,11 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
           })
         });
         const text = await res.text();
-        probeOut.textContent = `POST /mcp -> HTTP ${res.status}\n${text}`;
+        lastProbeState = { kind: 'mcpOk', status: res.status, text };
+        renderProbeOutput();
       } catch (err) {
-        probeOut.textContent = `POST /mcp error: ${String(err)}`;
+        lastProbeState = { kind: 'mcpError', error: String(err) };
+        renderProbeOutput();
       }
     }
 
@@ -415,7 +688,13 @@ pub(crate) const CONSOLE_HTML: &str = r#"<!doctype html>
       const isDark = document.documentElement.classList.toggle('dark');
       document.documentElement.classList.toggle('light', !isDark);
     });
+    if (langButton) {
+      langButton.addEventListener('click', () => {
+        applyLocale(currentLocale === 'zh-CN' ? 'en' : 'zh-CN', true);
+      });
+    }
 
+    applyLocale(currentLocale, false);
     probeHealthz();
     probeModels();
   </script>
@@ -474,5 +753,24 @@ mod tests {
         assert!(CONSOLE_HTML.contains("classList.toggle('light', !isDark)"));
         assert!(CONSOLE_HTML.contains("Probe /v1/models"));
         assert!(CONSOLE_HTML.contains("Probe /mcp"));
+    }
+
+    #[test]
+    fn ci_fallback_console_html_supports_bilingual_toggle_and_payload_rerender() {
+        assert!(CONSOLE_HTML.contains("Agentic AI Gateway — Observability Console"));
+        assert!(CONSOLE_HTML.contains("id=\"probe-healthz\""));
+        assert!(CONSOLE_HTML.contains("id=\"probe-models\""));
+        assert!(CONSOLE_HTML.contains("id=\"probe-mcp\""));
+        assert!(CONSOLE_HTML.contains("id=\"toggle-lang\""));
+        assert!(CONSOLE_HTML.contains("中文 / EN"));
+        assert!(CONSOLE_HTML.contains("gw-console-locale"));
+        assert!(CONSOLE_HTML.contains("navigator.language"));
+        assert!(CONSOLE_HTML.contains("data-i18n="));
+        assert!(CONSOLE_HTML.contains("lastHealthzData"));
+        assert!(CONSOLE_HTML.contains("lastHealthzStatus"));
+        assert!(CONSOLE_HTML.contains("lastModelsData"));
+        assert!(CONSOLE_HTML.contains("escapeHtml(m.context_window"));
+        assert!(CONSOLE_HTML.contains("escapeHtml(m.max_output_tokens"));
+        assert!(CONSOLE_HTML.contains("zh-CN"));
     }
 }
