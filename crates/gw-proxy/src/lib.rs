@@ -164,9 +164,7 @@ impl ProxyState {
             Arc::clone(&redactor),
             CredentialBrokerOptions::default(),
         ));
-        let pricing_catalog = Arc::new(ModelPricingCatalog::from_embedded().unwrap_or_else(|_| {
-            ModelPricingCatalog::from_json_str("{}").expect("empty pricing catalog")
-        }));
+        let pricing_catalog = Arc::new(ModelPricingCatalog::from_embedded().unwrap_or_default());
         let thrashing_tracker = Arc::new(ThrashingTracker::with_capacity(
             config.guards.thrashing_lru_capacity,
         ));

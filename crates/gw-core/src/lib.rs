@@ -168,6 +168,12 @@ mod tests {
         // Zero guard limits rejected
         let bad_guards = format!("{example_yaml}\nguards:\n  thrashing_lru_capacity: 0\n");
         assert!(GatewayConfig::from_yaml_str(&bad_guards).is_err());
+
+        let bad_fold_lines = example_yaml.replace("fold_max_lines: 200", "fold_max_lines: 0");
+        assert!(GatewayConfig::from_yaml_str(&bad_fold_lines).is_err());
+
+        let bad_fold_bytes = example_yaml.replace("fold_max_bytes: 16384", "fold_max_bytes: 0");
+        assert!(GatewayConfig::from_yaml_str(&bad_fold_bytes).is_err());
     }
 
     #[test]

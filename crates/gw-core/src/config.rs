@@ -214,6 +214,16 @@ fn validate_optional_rate(label: &str, value: Option<f64>) -> Result<(), CoreErr
 }
 
 fn validate_guards(guards: &GuardConfig) -> Result<(), CoreError> {
+    if guards.fold_max_lines == 0 {
+        return Err(CoreError::InvalidConfig(
+            "guards.fold_max_lines must be >= 1".to_string(),
+        ));
+    }
+    if guards.fold_max_bytes == 0 {
+        return Err(CoreError::InvalidConfig(
+            "guards.fold_max_bytes must be >= 1".to_string(),
+        ));
+    }
     if guards.max_archived_blobs == 0 {
         return Err(CoreError::InvalidConfig(
             "guards.max_archived_blobs must be >= 1".to_string(),

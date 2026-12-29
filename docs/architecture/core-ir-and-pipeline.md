@@ -40,7 +40,7 @@
    - `GatewayConfig`：包含 `server`（`bind_addr`）、`storage`（`sqlite_path`）、`vault`（`allow_env_fallback`、`env_mappings`）、`tracks`（`Vec<TrackConfig>`）、`model_aliases`（`BTreeMap<String, ModelAliasConfig>`）、`models`（`BTreeMap<String, ModelOverrideConfig>`）、`pricing_catalog_path`、`skills_dirs`、`middleware`（`reserved_hooks`）以及 `#[serde(default)] guards: GuardConfig`。
    - `TrackConfig`：`id`、`provider`（如 `nvidia_nim`、`openrouter`）、`base_url`、`api_key_ref`（必须为合法 `vault://<key_name>`）、`trust_level: RouteTrustLevel`、`tier: ActiveTier`、`stream_options_mode: StreamOptionsMode`（`Auto | Always | Never`）、`priority: u32`、`baseline_track: Option<String>`（可选成本对比基线轨道）。
    - `ModelAliasConfig`：定义模型别名到 `track` / `upstream_model` 的映射、M2 可选覆盖字段（`#[serde(default)] tier: Option<ActiveTier>`、`#[serde(default)] model_family: Option<String>`）及上下文/定价覆盖字段（`context_window` / `max_input_tokens`、`max_output_tokens`、`input_cost_per_token`、`output_cost_per_token`、`cache_read_input_token_cost`、`output_cost_per_reasoning_token`）。
-   - `GuardConfig`：`fold_max_lines`（默认 `120`）、`fold_max_bytes`（默认 `8192`）、`max_archived_blobs`（默认 `512`）、`max_archived_bytes`（默认 `67_108_864` / `64 MiB`）、`thrashing_lru_capacity`（默认 `256`），均校验为非零值。
+   - `GuardConfig`：`fold_max_lines`（默认 `200`）、`fold_max_bytes`（默认 `16_384`）、`max_archived_blobs`（默认 `500`）、`max_archived_bytes`（默认 `67_108_864` / `64 MiB`）、`thrashing_lru_capacity`（默认 `512`），均校验为非零值。
 
 2. **算力轨道健康注册表（`TrackHealthRegistry`）**：
    - 线程安全状态表（`RwLock` / `ArcSwap`），供 `gw-proxy`、`gw-mcp` 与 `gw-cli` 共享读取：
@@ -164,11 +164,11 @@ model_aliases:
 models: {}
 
 guards:
-  fold_max_lines: 120
-  fold_max_bytes: 8192
-  max_archived_blobs: 512
+  fold_max_lines: 200
+  fold_max_bytes: 16384
+  max_archived_blobs: 500
   max_archived_bytes: 67108864
-  thrashing_lru_capacity: 256
+  thrashing_lru_capacity: 512
 
 middleware:
   reserved_hooks: []

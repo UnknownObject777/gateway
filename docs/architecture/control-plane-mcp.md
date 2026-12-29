@@ -169,12 +169,12 @@
 
 1. **Thin Kanban 工具集（需 `ControlPlane::with_kanban(Arc<KanbanStore>)`，详细状态机见 [`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）**：
    - `board_list_ready({ scene?, include_blocked? })`：返回 `cards`、`blocked_count` 与 `blocked_cards`（全量经 `SecretRedactor` 擦除且不含 `lease_token_hash`）。
-   - `board_claim({ card_id, worktree_id?, origin_model_family?, lease_ttl_ms? })`：原子认领卡片并签发一次性 `lease_token`，严格遵循 **先构造序列化响应、后 `redactor.register_secret(&raw_token)`** 顺序。
+   - `board_claim({ card_id, worktree_id, origin_model_family?, lease_ttl_ms? })`：`worktree_id` 为必填非空字符串；原子认领卡片并签发一次性 `lease_token`，严格遵循 **先构造序列化响应、后 `redactor.register_secret(&raw_token)`** 顺序。
    - `board_move({ card_id, target_column, lease_token?, origin_model_family?, review_rejected?, reason? })`：校验卡片租约及状态机跃迁；进入 `done` 时自动吊销租约。
    - `board_block({ card_id, question, choices, allow_freeform?, reason?, lease_token? })`：转入 `backlog_ask` 并写入结构化 `AskBlocker`，同时吊销活跃租约。
-   - `board_complete({ card_id, lease_token? })`：校验测试/Diff 完结门禁并将卡片移入 `done` 并吊销租约。
+   - `board_complete({ card_id, lease_token?, summary? })`：校验测试/Diff 完结门禁并将卡片移入 `done` 并吊销租约，可选 `summary` 经 `SecretRedactor` 擦除后随响应返回。
 2. **归档日志分页工具（需 `ControlPlane::with_log_archive(Arc<LogArchiveStore>)`，详见 [`runtime-guards.md`](./runtime-guards.md)）**：
-   - `inspect_archived_log({ blob_id, start_line?, end_line? })`：按 1-based 行区间读取本地折叠归档日志，输出内容与路径消息经 `SecretRedactor` 擦除，越界范围或缺失 `blob_id` 返回结构化 `isError: true`。
+   - `inspect_archived_log({ blob_id, start_line, end_line })`：`start_line` 与 `end_line` 为必填 1-based 整数；按行区间读取本地折叠归档日志，输出内容与路径消息经 `SecretRedactor` 擦除，越界范围或缺失 `blob_id` 返回结构化 `isError: true`。
 
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-mcp/src/tools.rs -->

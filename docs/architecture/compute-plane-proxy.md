@@ -111,11 +111,11 @@
 
 ## 6. `gw-proxy` 公开接口接缝（Public Seams）
 
-- **`ProxyRuntime`**：显式注入 `bind_addr`、`Arc<GatewayConfig>`、`Arc<CredentialBroker>`、`Arc<SecretRedactor>`、`Arc<TrackHealthRegistry>`、`Arc<ModelPricingCatalog>`、`Option<TelemetrySink>`、`reqwest::Client`，以及 M2 可选组件 `Option<Arc<KanbanStore>>`、`Option<Arc<LogArchiveStore>>`、`Option<Arc<ThrashingTracker>>` 与 `Option<Arc<AdaptiveCompiler>>`。
+- **`ProxyRuntime`**：显式注入 `bind_addr`、`Arc<GatewayConfig>`、`Arc<CredentialBroker>`、`Arc<SecretRedactor>`、`Arc<TrackHealthRegistry>`、`Arc<ModelPricingCatalog>`、`Option<TelemetrySink>`、`reqwest::Client`，以及 M2 组件 `kanban: Option<Arc<KanbanStore>>`、`log_archive: Option<Arc<LogArchiveStore>>`、`thrashing_tracker: Arc<ThrashingTracker>` 与 `compiler: AdaptiveCompiler`（`ProxyRuntime::new` 默认构造 `thrashing_tracker` 与 `compiler`，并支持通过 `with_kanban`、`with_guards`、`with_compiler` 注入或覆盖）。
 - **`ProxyState`**：
   - `ProxyState::new(bind_addr, redactor)`：向后兼容极简启动入口（用于 `/healthz` / `/console` 基础测试与 M0 兼容）。
   - `ProxyState::from_runtime(runtime: ProxyRuntime)`：构建完整 **Compute Plane** 运行时状态，并确保已配置轨道在 `TrackHealthRegistry` 中完成初始化注册。
-  - `ProxyState::with_middleware_hook(hook: Arc<H>)`、`with_kanban`、`with_log_archive`、`with_guards`、`with_compiler`：按需挂载 Tower 洋葱圈钩子与 M2 状态机/防鬼打墙/编译器接缝。
+  - `ProxyState::with_middleware_hook(hook: Arc<H>)`、`with_kanban`、`with_guards`、`with_compiler`：按需挂载 Tower 洋葱圈钩子与 M2 状态机/防鬼打墙/编译器接缝。
 - **M2 `handle_chat_completions` 6 步流水线**：
   1. 解析入站扩展头并校验 `X-Card-Lease`（绑定场景/密级或 Fail-Closed `401`/`403`/`503`）；
   2. 对入站 `role == "tool"` 超长输出执行 `Tool Output Folding` 归档折叠；
