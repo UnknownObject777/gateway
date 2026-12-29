@@ -177,7 +177,7 @@
    - `inspect_archived_log({ blob_id, start_line, end_line })`：`start_line` 与 `end_line` 为必填 1-based 整数；按行区间读取本地折叠归档日志，输出内容与路径消息经 `SecretRedactor` 擦除，越界范围或缺失 `blob_id` 返回结构化 `isError: true`。
 
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
-<!-- code-anchor: crates/gw-mcp/src/tools.rs -->
+<!-- code-anchor: crates/gw-mcp/src/tools/mod.rs -->
 <!-- code-anchor: crates/gw-workflow/src/lib.rs -->
 <!-- code-anchor: crates/gw-guards/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
