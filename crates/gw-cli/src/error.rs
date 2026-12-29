@@ -33,6 +33,12 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Enterprise(#[from] gw_enterprise::EnterpriseError),
 
+    #[error(transparent)]
+    Bench(#[from] gw_bench::BenchError),
+
+    #[error("benchmark acceptance gate failed: {0}")]
+    BenchGateFailed(String),
+
     #[error("YAML parse/serialize error: {0}")]
     Yaml(#[from] serde_yaml::Error),
 

@@ -24,6 +24,8 @@ pub(crate) enum Command {
     Report(ReportArgs),
     /// Manage `Scavenger Bot` proposals (`list`, `inspect`, `approve`, `reject`) and manual cycles (`run`).
     Bot(BotArgs),
+    /// Run `Agentic-Gateway-Bench` (`all`, `triage`, `exp-a`, `exp-b`, `exp-c`) against in-process gateway pipelines.
+    Bench(BenchArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -162,4 +164,26 @@ pub(crate) enum BotAction {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct BenchArgs {
+    /// Benchmark suite to run (`all`, `triage`, `exp-a`, `exp-b`, `exp-c`).
+    #[arg(long, default_value = "all")]
+    pub(crate) suite: String,
+    /// Concurrent SSE stream count for Experiment C (`exp-c`).
+    #[arg(long, default_value_t = 64)]
+    pub(crate) concurrency: usize,
+    /// Per-record L3 `TriageClassifier` timeout budget in milliseconds (`Fail-Open` fallback on breach).
+    #[arg(long, default_value_t = 50)]
+    pub(crate) triage_timeout_ms: u64,
+    /// Optional explicit JSONL triage dataset path (fails closed if missing or malformed).
+    #[arg(long)]
+    pub(crate) dataset: Option<PathBuf>,
+    /// Optional output file path to write the scrubbed JSON benchmark report.
+    #[arg(long)]
+    pub(crate) output: Option<PathBuf>,
+    /// Emit machine-readable JSON output to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
 }

@@ -13,7 +13,13 @@
     type GovernanceStatusResponse,
     type GovernanceTracesResponse
   } from '../lib/api.js';
-  import { extractBenchMetricGroups, isSpanOk, ratioPct } from '../lib/m3-ui-helpers.js';
+  import {
+    extractBenchMetricGroups,
+    extractTriageSamples,
+    isSpanOk,
+    ratioPct
+  } from '../lib/m3-ui-helpers.js';
+  import BenchTriageSamplesTable from './BenchTriageSamplesTable.svelte';
 
   interface Props {
     refreshTick?: number;
@@ -77,6 +83,7 @@
   ]);
 
   const benchGroups = $derived(benchReport ? extractBenchMetricGroups(benchReport) : []);
+  const triageSamples = $derived(extractTriageSamples(benchReport));
   const normalizedQuotas = $derived(
     (govStatus?.quotas ?? []).map((q) => {
       const sceneLabel = q.workflow_scene ?? q.scene ?? '*';
@@ -310,6 +317,7 @@
           </div>
         {/each}
       </div>
+      <BenchTriageSamplesTable samples={triageSamples} />
     {:else if !benchErrorNote}
       <p class="text-[0.8125rem] text-base-500 m-0">
         No benchmark report loaded yet. Select a suite and click "Run Benchmark".

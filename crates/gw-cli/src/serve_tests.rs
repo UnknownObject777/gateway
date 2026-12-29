@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::Router;
+use gw_bench::InProcessBenchRunner;
 use gw_compiler::AdaptiveCompiler;
 use gw_core::{
     ActiveTier, GatewayConfig, ModelPricingCatalog, RouteTrustLevel, StreamOptionsMode,
@@ -93,7 +94,10 @@ fn build_test_unified_router(upstream_uri: &str, tmp: &TempDir) -> Router {
         )
         .with_kanban(Arc::clone(&kanban))
         .with_guards(Arc::clone(&log_archive), thrashing)
-        .with_compiler(AdaptiveCompiler::new()),
+        .with_compiler(AdaptiveCompiler::new())
+        .with_bench_runner(Arc::new(
+            InProcessBenchRunner::new(Arc::clone(&redactor)).with_concurrency(8),
+        )),
     );
     let control_plane = ControlPlane::from_runtime(
         "127.0.0.1:8787",
@@ -162,6 +166,43 @@ async fn unified_router_serves_v1_models_completions_mcp_healthz_and_console() {
         .await
         .expect("resp");
     assert_eq!(chat_resp.status(), StatusCode::OK);
+
+    // Verify /api/bench/latest & POST /api/bench/run work live via attached InProcessBenchRunner
+    let bench_latest = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/bench/latest")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(bench_latest.status(), StatusCode::OK);
+    let latest_bytes = axum::body::to_bytes(bench_latest.into_body(), 64 * 1024)
+        .await
+        .expect("bytes");
+    let latest_json: Value = serde_json::from_slice(&latest_bytes).expect("json");
+    assert_eq!(latest_json["available"], json!(true));
+
+    let bench_run = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/bench/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"suite":"exp-c"}"#))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(bench_run.status(), StatusCode::OK);
+    let run_bytes = axum::body::to_bytes(bench_run.into_body(), 128 * 1024)
+        .await
+        .expect("bytes");
+    let run_json: Value = serde_json::from_slice(&run_bytes).expect("json");
+    assert_eq!(run_json["report"]["passed"], json!(true));
 
     assert_mcp_gateway_health(&app).await;
 }

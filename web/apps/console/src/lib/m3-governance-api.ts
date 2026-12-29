@@ -77,6 +77,16 @@ export interface GovernanceTracesResponse {
 
 export type BenchSuiteId = 'all' | 'triage' | 'exp-a' | 'exp-b' | 'exp-c';
 
+export interface TriageSampleRecord {
+  id?: string;
+  signal_type: string;
+  classification: string;
+  workflow_scene: string;
+  harness_lock: string;
+  recommended_tier: string;
+  guard_signals: string[];
+}
+
 export interface BenchReportSummary {
   suite?: string;
   passed?: boolean;
