@@ -1,3 +1,4 @@
+import type { KanbanColumnLabel } from '../labels.js';
 import type { KanbanColumnId } from '../types.js';
 
 export interface KanbanColumnMeta {
@@ -19,3 +20,23 @@ export const DONE_KANBAN_COLUMN: KanbanColumnMeta = {
   label: 'Done',
   subtitle: 'Terminal & lease revoked'
 };
+
+export function resolveKanbanColumns(
+  showDone: boolean,
+  overrides?: Partial<Record<KanbanColumnId, Partial<KanbanColumnLabel>>>
+): KanbanColumnMeta[] {
+  const base = showDone
+    ? [...ACTIVE_KANBAN_COLUMNS, DONE_KANBAN_COLUMN]
+    : ACTIVE_KANBAN_COLUMNS;
+  if (!overrides) return base;
+  return base.map((col) => {
+    const override = overrides[col.id];
+    return override
+      ? {
+          id: col.id,
+          label: override.label ?? col.label,
+          subtitle: override.subtitle ?? col.subtitle
+        }
+      : col;
+  });
+}

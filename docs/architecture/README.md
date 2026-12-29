@@ -20,6 +20,7 @@
      - [`runtime-guards.md`](./runtime-guards.md)：`gw-guards` 入站超长日志外科手术折叠（`LogArchiveStore` + `blob://`）、三阶 `ThrashingTracker` 与 `Spot Escalation` 状态机及自动阻塞契约。
      - [`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)：`companion/dsh-plugin-gateway-bridge` Cordis 插件接缝、`@deepseek-ai/dsh-llm-pi-ai/provider` 路由配置、同步请求头缓存（含可选 M2 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell`）、作用域 `fetch` 响应头捕获、跨平台物理锁（含 `suspend_thrashing`）及 `gw attach` / `gw report` 契约。
      - [`ui-design-system.md`](./ui-design-system.md)：Open WebUI 同款视觉语言 Token 体系与 `@gateway/ui`（`web/packages/ui`）四层净室组件库及 `@gateway/console` SPA 公开边界契约（随 M2 `web/apps/console/dist` 编译并内嵌至 `gw-proxy`）。
+     - [`i18n-localization.md`](./i18n-localization.md)：中英双语（`zh-CN` / `en`）跨层国际化契约，涵盖 `@gateway/ui` `*Labels` 接缝、`@gateway/console` 字典与一致性门禁、`gw-cli` `CliLang` 战报与严格非本地化边界。
 
 ## 契约面边界与分区归属
 

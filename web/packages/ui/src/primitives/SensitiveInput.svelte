@@ -1,4 +1,10 @@
 <script lang="ts">
+  import { mergeLabels } from '../internal/merge-labels.js';
+  import {
+    DEFAULT_SENSITIVE_INPUT_LABELS,
+    type SensitiveInputLabels
+  } from '../labels.js';
+
   export interface SensitiveInputProps {
     value?: string;
     id?: string;
@@ -6,6 +12,7 @@
     placeholder?: string;
     disabled?: boolean;
     ariaLabel?: string;
+    labels?: Partial<SensitiveInputLabels>;
     class?: string;
     oninput?: (value: string) => void;
   }
@@ -14,12 +21,17 @@
     value = $bindable(''),
     id,
     name,
-    placeholder = 'vault://secret-ref or token',
+    placeholder,
     disabled = false,
-    ariaLabel = 'Sensitive input',
+    ariaLabel,
+    labels,
     class: className = '',
     oninput
   }: SensitiveInputProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_SENSITIVE_INPUT_LABELS, labels));
+  const resolvedPlaceholder = $derived(placeholder ?? mergedLabels.placeholder);
+  const resolvedAriaLabel = $derived(ariaLabel ?? mergedLabels.ariaLabel);
 
   let revealed = $state(false);
   const isVaultUri = $derived(value.trim().startsWith('vault://'));
@@ -39,9 +51,9 @@
       {name}
       type={inputType}
       {value}
-      {placeholder}
+      placeholder={resolvedPlaceholder}
       {disabled}
-      aria-label={ariaLabel}
+      aria-label={resolvedAriaLabel}
       autocomplete="off"
       spellcheck="false"
       oninput={handleInput}
@@ -63,12 +75,12 @@
         <button
           type="button"
           aria-pressed={revealed}
-          aria-label={revealed ? 'Hide secret' : 'Show secret'}
+          aria-label={revealed ? mergedLabels.hideSecretAriaLabel : mergedLabels.showSecretAriaLabel}
           {disabled}
           onclick={() => (revealed = !revealed)}
           class="rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-base-600 hover:bg-base-100 dark:text-base-300 dark:hover:bg-base-800 cursor-pointer"
         >
-          {revealed ? 'Hide' : 'Show'}
+          {revealed ? mergedLabels.hideSecretText : mergedLabels.showSecretText}
         </button>
       {/if}
     </div>

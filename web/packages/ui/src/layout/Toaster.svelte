@@ -1,13 +1,18 @@
 <script lang="ts">
   import type { ToastMessage } from '../types.js';
+  import { mergeLabels } from '../internal/merge-labels.js';
   import { flyAndScale } from '../internal/transitions.js';
+  import { DEFAULT_TOASTER_LABELS, type ToasterLabels } from '../labels.js';
 
   export interface ToasterProps {
     toasts: ToastMessage[];
+    labels?: Partial<ToasterLabels>;
     ondismiss?: (id: string) => void;
   }
 
-  let { toasts = [], ondismiss }: ToasterProps = $props();
+  let { toasts = [], labels, ondismiss }: ToasterProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_TOASTER_LABELS, labels));
 
   const variantAccent: Record<NonNullable<ToastMessage['variant']>, string> = {
     neutral: 'border-base-200 dark:border-base-800',
@@ -40,7 +45,7 @@
       {#if ondismiss}
         <button
           type="button"
-          aria-label="Dismiss notification"
+          aria-label={mergedLabels.dismissAriaLabel}
           onclick={() => ondismiss(toast.id)}
           class="size-6 shrink-0 inline-flex items-center justify-center rounded-lg text-base-400 hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-0 cursor-pointer"
         >

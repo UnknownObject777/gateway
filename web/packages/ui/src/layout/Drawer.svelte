@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { attachFocusTrap } from '../internal/focus-trap.js';
+  import { mergeLabels } from '../internal/merge-labels.js';
   import { flyAndScale } from '../internal/transitions.js';
+  import { DEFAULT_DRAWER_LABELS, type DrawerLabels } from '../labels.js';
 
   export interface DrawerProps {
     open?: boolean;
@@ -9,6 +11,7 @@
     subtitle?: string;
     side?: 'right' | 'left';
     widthClass?: string;
+    labels?: Partial<DrawerLabels>;
     onclose?: () => void;
     children?: Snippet;
     footer?: Snippet;
@@ -20,10 +23,13 @@
     subtitle,
     side = 'right',
     widthClass = 'max-w-2xl',
+    labels,
     onclose,
     children,
     footer
   }: DrawerProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_DRAWER_LABELS, labels));
 
   const titleId = `gw-drawer-title-${Math.random().toString(36).slice(2, 9)}`;
 
@@ -73,7 +79,7 @@
         </div>
         <button
           type="button"
-          aria-label="Close drawer"
+          aria-label={mergedLabels.closeAriaLabel}
           onclick={close}
           class="size-7 shrink-0 inline-flex items-center justify-center rounded-lg text-base-500 hover:bg-base-100 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850 dark:hover:text-base-0 cursor-pointer"
         >

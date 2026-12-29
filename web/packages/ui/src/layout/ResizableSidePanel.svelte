@@ -1,11 +1,17 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { mergeLabels } from '../internal/merge-labels.js';
+  import {
+    DEFAULT_RESIZABLE_SIDE_PANEL_LABELS,
+    type ResizableSidePanelLabels
+  } from '../labels.js';
 
   export interface ResizableSidePanelProps {
     width?: number;
     minWidth?: number;
     maxWidth?: number;
     side?: 'left' | 'right';
+    labels?: Partial<ResizableSidePanelLabels>;
     class?: string;
     panel?: Snippet;
     children?: Snippet;
@@ -16,10 +22,13 @@
     minWidth = 220,
     maxWidth = 560,
     side = 'right',
+    labels,
     class: className = '',
     panel,
     children
   }: ResizableSidePanelProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_RESIZABLE_SIDE_PANEL_LABELS, labels));
 
   let dragging = $state(false);
 
@@ -71,7 +80,7 @@
   <div
     role="separator"
     aria-orientation="vertical"
-    aria-label="Resize side panel"
+    aria-label={mergedLabels.resizeHandleAriaLabel}
     aria-valuemin={minWidth}
     aria-valuemax={maxWidth}
     aria-valuenow={width}

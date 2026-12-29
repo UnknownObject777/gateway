@@ -1,5 +1,10 @@
 <script lang="ts">
   import type { ArchivedLogSlice } from '../types.js';
+  import { mergeLabels } from '../internal/merge-labels.js';
+  import {
+    DEFAULT_ARCHIVED_LOG_VIEWER_LABELS,
+    type ArchivedLogViewerLabels
+  } from '../labels.js';
   import Badge from '../primitives/Badge.svelte';
   import Button from '../primitives/Button.svelte';
   import Input from '../primitives/Input.svelte';
@@ -9,6 +14,7 @@
     loading?: boolean;
     error?: string | null;
     pageSize?: number;
+    labels?: Partial<ArchivedLogViewerLabels>;
     class?: string;
     onpage?: (startLine: number, endLine: number) => void;
   }
@@ -18,9 +24,14 @@
     loading = false,
     error = null,
     pageSize = 200,
+    labels,
     class: className = '',
     onpage
   }: ArchivedLogViewerProps = $props();
+
+  const mergedLabels = $derived(
+    mergeLabels(DEFAULT_ARCHIVED_LOG_VIEWER_LABELS, labels)
+  );
 
   let jumpStart = $state('1');
   let jumpEnd = $state('200');
@@ -64,19 +75,19 @@
       <div class="flex flex-wrap items-center gap-2 text-[0.75rem]">
         <Badge variant="info" pill={false}>{slice.blob_id}</Badge>
         <span class="font-mono text-base-600 dark:text-base-300">
-          lines {slice.start_line}–{slice.end_line} / {slice.total_lines}
+          {mergedLabels.formatRange(slice.start_line, slice.end_line, slice.total_lines)}
         </span>
         <span class="font-mono text-base-400">
-          ({slice.total_bytes.toLocaleString()} bytes)
+          {mergedLabels.formatBytes(slice.total_bytes)}
         </span>
       </div>
 
       <div class="flex items-center gap-1.5">
         <Button size="sm" variant="secondary" disabled={!canPrev || loading} onclick={handlePrev}>
-          Prev {pageSize}
+          {mergedLabels.formatPrev(pageSize)}
         </Button>
         <Button size="sm" variant="secondary" disabled={!canNext || loading} onclick={handleNext}>
-          Next {pageSize}
+          {mergedLabels.formatNext(pageSize)}
         </Button>
       </div>
     </div>
@@ -85,14 +96,16 @@
   {#if onpage}
     <form class="flex flex-wrap items-end gap-2" onsubmit={handleJump}>
       <label class="flex flex-col gap-1 text-[0.75rem] text-base-500">
-        <span>Start line</span>
-        <Input compact type="number" min="1" bind:value={jumpStart} class="w-24 font-mono" aria-label="Start line" />
+        <span>{mergedLabels.startLineLabel}</span>
+        <Input compact type="number" min="1" bind:value={jumpStart} class="w-24 font-mono" aria-label={mergedLabels.startLineLabel} />
       </label>
       <label class="flex flex-col gap-1 text-[0.75rem] text-base-500">
-        <span>End line</span>
-        <Input compact type="number" min="1" bind:value={jumpEnd} class="w-24 font-mono" aria-label="End line" />
+        <span>{mergedLabels.endLineLabel}</span>
+        <Input compact type="number" min="1" bind:value={jumpEnd} class="w-24 font-mono" aria-label={mergedLabels.endLineLabel} />
       </label>
-      <Button size="sm" type="submit" variant="primary" {loading}>Load Range</Button>
+      <Button size="sm" type="submit" variant="primary" {loading}>
+        {mergedLabels.loadRangeButton}
+      </Button>
     </form>
   {/if}
 
@@ -105,7 +118,7 @@
     </div>
   {:else if loading}
     <div class="rounded-2xl border border-base-100 bg-base-50 p-4 text-[0.8125rem] dark:border-base-850 dark:bg-base-950">
-      <span class="shimmer">Loading archived log slice…</span>
+      <span class="shimmer">{mergedLabels.loadingText}</span>
     </div>
   {:else if slice}
     <div class="rounded-2xl border border-base-200 bg-base-50/40 dark:border-base-850 dark:bg-base-950 overflow-hidden">
@@ -124,7 +137,7 @@
     </div>
   {:else}
     <div class="rounded-2xl border border-dashed border-base-200 p-4 text-[0.8125rem] text-base-500 dark:border-base-850">
-      Select or enter a <code class="font-mono">blob_id</code> to inspect archived tool output.
+      {mergedLabels.emptyHintBeforeBlobId}<code class="font-mono">blob_id</code>{mergedLabels.emptyHintAfterBlobId}
     </div>
   {/if}
 </div>
