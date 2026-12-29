@@ -45,13 +45,13 @@
 
 ---
 
-## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付（下一阶段）
+## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付（已完成）
 
-1. **双层记忆与密级单向水闸（`memory`）**
-   - 抽象统一存储接口，同时适配本地 `SQLite (FTS5 + sqlite-vec)` 与企业级 `PostgreSQL (pgvector)` + `Redis`。
-   - 实现多 Worktree 并行高层契约变更黑板（Blackboard）、后台异步睡眠蒸馏 Worker，以及严格校验 `记忆密级 <= 当前项目密级` 且 `<= 出口模型信任等级` 的单向水闸。
-2. **常驻拾荒数字员工（Scavenger Bots）**
-   - 基于零热路径阻塞的异步环形事件总线、空闲配额退避策略（Scavenger Policy）与人工确认门禁（`gw bot approve`），落地 `Flywheel & Eval`、`SRE & FinOps`、`Skill-Smith`、`SecOps Auditor`、`Memory Gardener` 五类后台 Bot。
-3. **企业级合规治理与基准评测套件（`Casbin` + Reversible DLP + `Agentic-Gateway-Bench`）**
-   - 嵌入 `Casbin` 实现 `项目密级 × 人员角色 × 看板阶段` 三维配额与出境硬拦截，上线出站标识符可逆替换与入站 SSE 滑动窗口实时还原沙箱，接入 OIDC/SSO 与 OpenTelemetry（对接 Jaeger）。
-   - 构建 `Agentic-Gateway-Bench` 开源基准套件，完成外骨骼增益对照（实验 A）、混沌上游抗压（实验 B）与高并发密级治理压测（实验 C）。
+- [x] **双层记忆与密级单向水闸（`gw-memory`）**
+  - 抽象统一存储接口（`MemoryBackend`），同时适配本地 `SQLite`（`FTS5` + 纯 Rust L2 归一化余弦重排，见 [ADR-0006](../adr/0006-pure-rust-hybrid-memory-and-enterprise-governance-seams.md)）与企业级 `PostgreSQL (pgvector)` + `Redis`。
+  - 实现多 Worktree 并行高层契约变更黑板（`Blackboard`）、后台异步睡眠蒸馏 Worker（`SleepCycleWorker`），以及严格校验 `记忆密级 <= 当前项目密级` 且 `<= 出口模型信任等级` 的单向水闸（`Classification Sluice`）。
+- [x] **常驻拾荒数字员工（`gw-bots` / Scavenger Bots）**
+  - 基于零热路径阻塞的异步环形事件总线（`BotEventBus`）、空闲配额退避策略（`Scavenger Policy`）与人工确认门禁（`gw bot approve` + `ProposalApprovalCard`），落地 `Flywheel & Eval`、`SRE & FinOps`、`Skill-Smith`、`SecOps Auditor`、`Memory Gardener` 五类后台 `Scavenger Bot`。
+- [x] **企业级合规治理与基准评测套件（`gw-enterprise` + `gw-bench` / `Agentic-Gateway-Bench`）**
+  - 嵌入 `Casbin` 实现 `项目密级 × 人员角色 × 看板阶段`（及出口模式）三维配额与出境硬拦截，上线出站标识符可逆替换与入站 SSE 滑动窗口实时还原沙箱（`Reversible Pseudonymization`），接入 OIDC/SSO 与 OpenTelemetry（OTLP/HTTP 对接 Jaeger）。
+  - 构建 `Agentic-Gateway-Bench` 开源基准套件（`gw bench`），完成 L3 Shadow Replay 分流评测、外骨骼增益对照（实验 A）、混沌上游抗压（实验 B）与高并发密级治理压测（实验 C），并随 6 标签页 `@gateway/console` SPA 单二进制嵌入交付。

@@ -10,11 +10,13 @@ mod experiment_b;
 mod experiment_c;
 mod experiment_c_upstream;
 mod runner;
+mod sse_client;
 mod synthetic_dataset;
 mod synthetic_templates;
 mod triage_classifier;
 mod triage_dataset;
 mod triage_replay;
+mod triage_replay_upstream;
 mod types;
 
 pub use chaos_simulator::ChaosUpstreamSimulator;

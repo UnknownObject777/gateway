@@ -1,14 +1,8 @@
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use axum::extract::State;
 use axum::routing::post;
-use axum::{Json, Router};
-use gw_core::{
-    ActiveTier, GatewayConfig, ModelPricingCatalog, RouteTrustLevel, StreamOptionsMode,
-    TrackConfig, TrackHealthRegistry,
-};
-use gw_proxy::{ProxyRuntime, ProxyState};
+use axum::Router;
+use gw_core::{ActiveTier, RouteTrustLevel};
 use gw_vault::SecretRedactor;
 use http::{Request, StatusCode};
 use serde_json::{json, Value};
@@ -16,139 +10,20 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
-use crate::bench_helpers::{isolated_bench_broker, round4, round_ratio};
+use crate::bench_helpers::{round4, round_ratio};
 use crate::error::BenchError;
-use crate::triage_classifier::TriageClassifier;
+use crate::triage_classifier::{TriageClassifier, TriageInference};
 use crate::triage_dataset::{load_l2_baseline_ratio, load_triage_dataset};
+use crate::triage_replay_upstream::{
+    build_triage_gateway_router, replay_upstream_completions, UpstreamPrefixCacheState,
+};
 use crate::types::{
-    BenchConfig, GuardSignal, RecommendedTier, TriageRecordOutput, TriageReplayReport,
+    BenchConfig, GroundTruthTriageLabels, GuardSignal, ObservableTriageInput, RecommendedTier,
+    TriageRecordOutput, TriageReplayReport,
 };
 
 const MAX_CONSOLE_SAMPLES: usize = 12;
 const REPLAY_BATCH_CONCURRENCY: usize = 16;
-
-#[derive(Default)]
-struct UpstreamPrefixCacheState {
-    warm_prefixes: Mutex<HashSet<String>>,
-}
-
-async fn replay_upstream_completions(
-    State(cache_state): State<Arc<UpstreamPrefixCacheState>>,
-    Json(payload): Json<Value>,
-) -> Json<Value> {
-    let model = payload
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("bench-model");
-    let sys_prefix = payload
-        .get("messages")
-        .and_then(Value::as_array)
-        .and_then(|msgs| msgs.first())
-        .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
-        .and_then(|m| m.get("content").and_then(Value::as_str))
-        .unwrap_or("");
-    let tools_sig = payload
-        .get("tools")
-        .map_or_else(String::new, Value::to_string);
-    let prefix_key = format!("{model}::{sys_prefix}::{tools_sig}");
-
-    let cache_hit = if sys_prefix.is_empty() {
-        false
-    } else if let Ok(mut guard) = cache_state.warm_prefixes.lock() {
-        !guard.insert(prefix_key)
-    } else {
-        false
-    };
-
-    let cached_tokens = if cache_hit { 192_u64 } else { 0_u64 };
-    Json(json!({
-        "id": "chatcmpl-triage-replay",
-        "object": "chat.completion",
-        "model": model,
-        "choices": [{
-            "index": 0,
-            "message": { "role": "assistant", "content": "ack" },
-            "finish_reason": "stop"
-        }],
-        "usage": {
-            "prompt_tokens": 256,
-            "completion_tokens": 12,
-            "total_tokens": 268,
-            "prompt_tokens_details": { "cached_tokens": cached_tokens }
-        }
-    }))
-}
-
-fn build_triage_gateway_router(upstream_base_url: &str) -> Result<Router, BenchError> {
-    let (bench_redactor, broker) =
-        isolated_bench_broker(&[("bench_track_key", "dummy-triage-track-token-0001")], &[])?;
-
-    let v1_url = format!("{upstream_base_url}/v1");
-    let mk_track = |id: &str, trust: RouteTrustLevel, tier: ActiveTier, prio: u32| TrackConfig {
-        id: id.to_string(),
-        provider: "openai".to_string(),
-        base_url: v1_url.clone(),
-        api_key_ref: "vault://bench_track_key".to_string(),
-        trust_level: trust,
-        tier,
-        stream_options_mode: StreamOptionsMode::Never,
-        priority: prio,
-        baseline_track: None,
-    };
-
-    let config = Arc::new(GatewayConfig {
-        skills_dirs: Vec::new(),
-        tracks: vec![
-            mk_track(
-                "untrusted_flash",
-                RouteTrustLevel::UntrustedRelay,
-                ActiveTier::FlashGuided,
-                5,
-            ),
-            mk_track(
-                "verified_flash",
-                RouteTrustLevel::Verified3rd,
-                ActiveTier::FlashGuided,
-                10,
-            ),
-            mk_track(
-                "intranet_flash",
-                RouteTrustLevel::IntranetPrivate,
-                ActiveTier::FlashGuided,
-                15,
-            ),
-            mk_track(
-                "verified_flagship",
-                RouteTrustLevel::Verified3rd,
-                ActiveTier::FlagshipMinimal,
-                20,
-            ),
-            mk_track(
-                "intranet_flagship",
-                RouteTrustLevel::IntranetPrivate,
-                ActiveTier::FlagshipMinimal,
-                25,
-            ),
-        ],
-        ..GatewayConfig::default()
-    });
-
-    let health = Arc::new(TrackHealthRegistry::from_tracks(&config.tracks));
-    for track in &config.tracks {
-        health.set_configured(&track.id, true);
-    }
-    let pricing = Arc::new(ModelPricingCatalog::from_embedded().unwrap_or_default());
-    let runtime = ProxyRuntime::new(
-        config,
-        broker,
-        bench_redactor,
-        health,
-        pricing,
-        None,
-        reqwest::Client::new(),
-    );
-    Ok(gw_proxy::router(ProxyState::from_runtime(runtime)))
-}
 
 const FLAG_STRUCTURED_OK: u8 = 1 << 0;
 const FLAG_TIMED_OUT: u8 = 1 << 1;
@@ -170,8 +45,153 @@ impl EvaluatedItem {
     }
 }
 
+fn build_triage_probe_request(
+    observable: &ObservableTriageInput,
+    inference: &TriageInference,
+) -> Result<Request<axum::body::Body>, BenchError> {
+    let inbound_model = match inference.requested_active_tier {
+        ActiveTier::FlashGuided => "untrusted_flash/deepseek-v3-flash",
+        ActiveTier::FlagshipMinimal => "verified_flagship/claude-sonnet-4-5",
+    };
+    let body = json!({
+        "model": inbound_model,
+        "stream": false,
+        "messages": [{
+            "role": "user",
+            "content": format!("triage probe {}", observable.id)
+        }],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": "Execute shell command",
+                "parameters": { "type": "object", "properties": { "command": { "type": "string" } } }
+            }
+        }]
+    });
+
+    Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .header(
+            "X-Workflow-Scene",
+            inference.record.workflow_scene.as_header_value(),
+        )
+        .header(
+            "X-Project-Classification",
+            inference.record.classification.as_header_value(),
+        )
+        .body(axum::body::Body::from(body.to_string()))
+        .map_err(|err| BenchError::Transport(err.to_string()))
+}
+
+async fn evaluate_triage_sample(
+    idx: usize,
+    sample: (ObservableTriageInput, GroundTruthTriageLabels),
+    clf: TriageClassifier,
+    app: Router,
+    (timeout_ms, sim_delay_ms): (u64, u64),
+    red: Arc<SecretRedactor>,
+) -> Result<EvaluatedItem, BenchError> {
+    let (observable, gt) = sample;
+    let mut inference = clf.classify_with_timeout(&observable, timeout_ms, sim_delay_ms);
+    let req = build_triage_probe_request(&observable, &inference)?;
+
+    let resp = match app.oneshot(req).await {
+        Ok(r) => r,
+        Err(never) => match never {},
+    };
+
+    let status_ok = resp.status() == StatusCode::OK;
+    let policy_valid = resp
+        .headers()
+        .get("x-harness-policy")
+        .and_then(|v| v.to_str().ok())
+        == Some(inference.record.harness_lock.as_header_value());
+    let parsed_tier = match resp
+        .headers()
+        .get("x-active-tier")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("flagship_minimal") => Some(ActiveTier::FlagshipMinimal),
+        Some("flash_guided") => Some(ActiveTier::FlashGuided),
+        _ => None,
+    };
+    let parsed_trust = match resp
+        .headers()
+        .get("x-route-trust-level")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("untrusted_relay") => Some(RouteTrustLevel::UntrustedRelay),
+        Some("verified_3rd") => Some(RouteTrustLevel::Verified3rd),
+        Some("intranet_private") => Some(RouteTrustLevel::IntranetPrivate),
+        _ => None,
+    };
+
+    let resp_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .map_err(|err| BenchError::Transport(err.to_string()))?;
+    let resp_json: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
+    let cached_tokens = resp_json
+        .get("usage")
+        .and_then(|u| u.get("prompt_tokens_details"))
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let mut structured_ok = false;
+    if let (true, Some(active_tier), Some(route_trust)) = (status_ok, parsed_tier, parsed_trust) {
+        if route_trust.allows(inference.record.classification) && policy_valid {
+            inference.record.recommended_tier = RecommendedTier::project_from_route(
+                inference.record.classification,
+                active_tier,
+                route_trust,
+            );
+            structured_ok = true;
+        }
+    }
+
+    let scene_agreed = inference.record.workflow_scene == gt.effective_scene();
+    let tier_agreed = inference.record.recommended_tier == gt.effective_tier();
+    let foldable = inference
+        .record
+        .guard_signals
+        .contains(&GuardSignal::FoldableLog);
+    let flash_offload = inference.record.recommended_tier == RecommendedTier::FlashGuided;
+    inference.record.scrub(&red);
+
+    let mut flags = 0_u8;
+    if structured_ok {
+        flags |= FLAG_STRUCTURED_OK;
+    }
+    if inference.timed_out_fail_open {
+        flags |= FLAG_TIMED_OUT;
+    }
+    if scene_agreed {
+        flags |= FLAG_SCENE_AGREED;
+    }
+    if tier_agreed {
+        flags |= FLAG_TIER_AGREED;
+    }
+    if foldable {
+        flags |= FLAG_FOLDABLE;
+    }
+    if flash_offload {
+        flags |= FLAG_FLASH_OFFLOAD;
+    }
+    if cached_tokens > 0 {
+        flags |= FLAG_PREFIX_CACHED;
+    }
+
+    Ok(EvaluatedItem {
+        idx,
+        flags,
+        output: inference.record,
+    })
+}
+
 /// Executes the L3 `triage_replay` suite through [`TriageClassifier`] and the real in-process `gw-proxy` router.
-#[allow(clippy::too_many_lines)]
 pub(crate) async fn run_triage_replay(
     config: &BenchConfig,
     redactor: &Arc<SecretRedactor>,
@@ -210,149 +230,14 @@ pub(crate) async fn run_triage_replay(
     loop {
         let mut join_set: JoinSet<Result<EvaluatedItem, BenchError>> = JoinSet::new();
         for _ in 0..REPLAY_BATCH_CONCURRENCY {
-            let Some((idx, (observable, gt))) = iter.next() else {
+            let Some((idx, sample)) = iter.next() else {
                 break;
             };
             let clf = classifier.clone();
             let app = gateway_app.clone();
-            let timeout_ms = config.triage_timeout_ms;
-            let sim_delay_ms = config.simulated_triage_delay_ms;
+            let timing = (config.triage_timeout_ms, config.simulated_triage_delay_ms);
             let red = Arc::clone(redactor);
-
-            join_set.spawn(async move {
-                let mut inference =
-                    clf.classify_with_timeout(&observable, timeout_ms, sim_delay_ms);
-                let inbound_model = match inference.requested_active_tier {
-                    ActiveTier::FlashGuided => "untrusted_flash/deepseek-v3-flash",
-                    ActiveTier::FlagshipMinimal => "verified_flagship/claude-sonnet-4-5",
-                };
-                let body = json!({
-                    "model": inbound_model,
-                    "stream": false,
-                    "messages": [{
-                        "role": "user",
-                        "content": format!("triage probe {}", observable.id)
-                    }],
-                    "tools": [{
-                        "type": "function",
-                        "function": {
-                            "name": "bash",
-                            "description": "Execute shell command",
-                            "parameters": { "type": "object", "properties": { "command": { "type": "string" } } }
-                        }
-                    }]
-                });
-
-                let req = Request::builder()
-                    .method("POST")
-                    .uri("/v1/chat/completions")
-                    .header("content-type", "application/json")
-                    .header(
-                        "X-Workflow-Scene",
-                        inference.record.workflow_scene.as_header_value(),
-                    )
-                    .header(
-                        "X-Project-Classification",
-                        inference.record.classification.as_header_value(),
-                    )
-                    .body(axum::body::Body::from(body.to_string()))
-                    .map_err(|err| BenchError::Transport(err.to_string()))?;
-
-                let resp = match app.oneshot(req).await {
-                    Ok(r) => r,
-                    Err(never) => match never {},
-                };
-
-                let status_ok = resp.status() == StatusCode::OK;
-                let policy_valid = resp
-                    .headers()
-                    .get("x-harness-policy")
-                    .and_then(|v| v.to_str().ok())
-                    == Some(inference.record.harness_lock.as_header_value());
-                let parsed_tier = match resp
-                    .headers()
-                    .get("x-active-tier")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    Some("flagship_minimal") => Some(ActiveTier::FlagshipMinimal),
-                    Some("flash_guided") => Some(ActiveTier::FlashGuided),
-                    _ => None,
-                };
-                let parsed_trust = match resp
-                    .headers()
-                    .get("x-route-trust-level")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    Some("untrusted_relay") => Some(RouteTrustLevel::UntrustedRelay),
-                    Some("verified_3rd") => Some(RouteTrustLevel::Verified3rd),
-                    Some("intranet_private") => Some(RouteTrustLevel::IntranetPrivate),
-                    _ => None,
-                };
-
-                let resp_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
-                    .await
-                    .map_err(|err| BenchError::Transport(err.to_string()))?;
-                let resp_json: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
-                let cached_tokens = resp_json
-                    .get("usage")
-                    .and_then(|u| u.get("prompt_tokens_details"))
-                    .and_then(|d| d.get("cached_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-
-                let mut structured_ok = false;
-                if let (true, Some(active_tier), Some(route_trust)) =
-                    (status_ok, parsed_tier, parsed_trust)
-                {
-                    if route_trust.allows(inference.record.classification) && policy_valid {
-                        inference.record.recommended_tier = RecommendedTier::project_from_route(
-                            inference.record.classification,
-                            active_tier,
-                            route_trust,
-                        );
-                        structured_ok = true;
-                    }
-                }
-
-                let scene_agreed = inference.record.workflow_scene == gt.effective_scene();
-                let tier_agreed = inference.record.recommended_tier == gt.effective_tier();
-                let foldable = inference
-                    .record
-                    .guard_signals
-                    .contains(&GuardSignal::FoldableLog);
-                let flash_offload =
-                    inference.record.recommended_tier == RecommendedTier::FlashGuided;
-                inference.record.scrub(&red);
-
-                let mut flags = 0_u8;
-                if structured_ok {
-                    flags |= FLAG_STRUCTURED_OK;
-                }
-                if inference.timed_out_fail_open {
-                    flags |= FLAG_TIMED_OUT;
-                }
-                if scene_agreed {
-                    flags |= FLAG_SCENE_AGREED;
-                }
-                if tier_agreed {
-                    flags |= FLAG_TIER_AGREED;
-                }
-                if foldable {
-                    flags |= FLAG_FOLDABLE;
-                }
-                if flash_offload {
-                    flags |= FLAG_FLASH_OFFLOAD;
-                }
-                if cached_tokens > 0 {
-                    flags |= FLAG_PREFIX_CACHED;
-                }
-
-                Ok(EvaluatedItem {
-                    idx,
-                    flags,
-                    output: inference.record,
-                })
-            });
+            join_set.spawn(evaluate_triage_sample(idx, sample, clf, app, timing, red));
         }
 
         if join_set.is_empty() {

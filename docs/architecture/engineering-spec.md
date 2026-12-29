@@ -6,7 +6,7 @@
 
 ### 1.1 Open-Core 单内核双形态策略
 底层共用同一套高并发异步流式数据面（统一采用 **Rust** 编写，避免纯 Python 在高并发 SSE 长连接下的运行时开销，参见 [`ADR-0004`](../adr/0004-rust-axum-microkernel.md)），通过配置开关与存储驱动分化出两种交付形态：
-* **个人极客版（开源获客与高频打磨）**：单二进制零配置启动，内嵌 `SQLite`（含 `FTS5` + `sqlite-vec`）与操作系统原生钥匙串（Keychain / DPAPI / Secret Service），主打省额度、防断流、跨 CLI 记忆共享与多模态弹性接入。
+* **个人极客版（开源获客与高频打磨）**：单二进制零配置启动，内嵌 `SQLite`（含 `FTS5` + 纯 Rust L2 归一化余弦混合重排，见 [`ADR-0006`](../adr/0006-pure-rust-hybrid-memory-and-enterprise-governance-seams.md)）与操作系统原生钥匙串（Keychain / DPAPI / Secret Service），主打省额度、防断流、跨 CLI 记忆共享与多模态弹性接入。
 * **小团队 / 企业治理版（合规与商业扩展）**：无状态水平扩展集群，对接 `PostgreSQL (pgvector)` + `Redis` + `Vault/KMS` + `OIDC/SSO` + `OpenTelemetry`，内嵌 `Casbin`（RBAC/ABAC）实现 **“项目密级 × 人员分工 × 工作流场景”** 的三维路由与 Token 配额矩阵。
 
 ---
@@ -125,32 +125,34 @@ gateway/
 │   ├── gw-memory/src/lib.rs              # M3 双层分级记忆（SQLite FTS5 / pgvector+Redis）、Blackboard、SleepCycleWorker 与 SluiceWatermark
 │   ├── gw-bots/src/lib.rs                # M3 Scavenger Bot 5 角色运行时、非阻塞 BotEventBus、空闲退避与四分类 ProposalStore
 │   ├── gw-enterprise/src/lib.rs          # M3 企业治理接缝（OIDC/JWKS、Casbin 五元组、QuotaLedger、ReversiblePseudonymizer、OtelTracer）
-│   ├── gw-proxy/src/lib.rs               # Compute Plane（/v1/chat/completions、/v1/models、/healthz、/api/kanban/*、/api/blobs/*、SPA）
-│   ├── gw-mcp/src/lib.rs                 # Control Plane（Streamable HTTP /mcp 含 M1+M2 工具集与 stdio 桥接核心）
-│   └── gw-cli/src/main.rs                # 单二进制 gw CLI（serve / attach / secret / report / mcp-stdio）
+│   ├── gw-bench/src/lib.rs               # M3 Agentic-Gateway-Bench 三大对照实验 A/B/C、ChaosUpstreamSimulator 与 L3 Shadow Replay
+│   ├── gw-proxy/src/lib.rs               # Compute Plane（/v1/{chat/completions,models}、/healthz、/api/{kanban,blobs,memory,blackboard,bots,governance,bench}/*、SPA）
+│   ├── gw-mcp/src/lib.rs                 # Control Plane（Streamable HTTP /mcp 含 M1+M2+M3 memory_*/blackboard_* 工具集与 stdio 桥接核心）
+│   └── gw-cli/src/main.rs                # 单二进制 gw CLI（serve / attach / secret / report / mcp-stdio / bot / bench）
 ├── configs/                              # gateway.example.yaml、model_prices_trimmed.json、casbin_model.conf 与 casbin_policy.csv
 ├── deploy/
-│   └── docker-compose.dev.yml            # 本地可复现一键开发栈（gateway + mock/sandbox/pgvector/redis profile）
+│   └── docker-compose.dev.yml            # 本地可复现一键开发栈（gateway + mock/sandbox/pgvector/redis/jaeger profile）
 ├── companion/
 │   └── dsh-plugin-gateway-bridge/        # TypeScript Cordis 伴侣插件（Header 注入、Fetch 策略捕获与跨平台物理锁）
-└── web/                                  # M2 @gateway/ui 组件库与 @gateway/console SPA（编译嵌入 gw-proxy）
+└── web/                                  # M2–M3 @gateway/ui 组件库与 6 标签页 @gateway/console SPA（编译嵌入 gw-proxy）
 ```
 
-### 5.1 M1–M3 Wave 1 已落地集成契约面（`HEAD`）
+### 5.1 M1–M3 已落地集成契约面（HEAD）
 
-Milestone 1 双平面最小闭环、Milestone 2 能力自适应编译/极薄看板闭环及 Milestone 3 Wave 1 认知记忆/拾荒机器人/企业治理底层模块接缝已全量落地并同步至以下子系统专题契约：
+Milestone 1 双平面最小闭环、Milestone 2 能力自适应编译/极薄看板闭环及 Milestone 3 双层密级记忆/常驻拾荒 Bot/企业合规治理/开源基准评测套件已全量落地并同步至以下子系统专题契约：
 
 * **`gw-core`（[`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)）**：定义 `WorkflowScene`、`HarnessPolicy`、Fail-Closed `ProjectClassification`、`RouteTrustLevel`、`ActiveTier`、规范统一 `PseudonymRuleKind`（`Literal | Domain`）、`GatewayConfig` / `TrackConfig` / `ModelAliasConfig`（含 `tier`/`model_family`）/ `GuardConfig`、`ChatRequestIr` / `StreamChunkIr`、4 级回退 `ModelPricingCatalog`、`TrackHealthRegistry`、`TelemetrySink`（`PRAGMA busy_timeout = 5000;` 先于 WAL）与预留 Tower 洋葱圈钩子。
 * **`gw-vault`（[`credential-broker.md`](./credential-broker.md)）**：定义 `VaultUri::parse`、`SecretProvider`、`CredentialBroker` 以及无锁读 `SecretRedactor` / 原始待扫描 `pending` 缓冲 `StreamingRedactor`。
 * **`gw-workflow`（[`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）**：定义 SQLite `cards` 极薄看板状态机、单次 SHA-256 哈希租约校验、场景/密级绑定及 `review` 跨模型家族异构候选选择。
 * **`gw-compiler`（[`capability-compiler.md`](./capability-compiler.md)）**：定义 `AdaptiveCompiler`（`FlagshipMinimal` vs `FlashGuided`）、Prefix Cache 静态前缀锁定、`VirtualToolAccumulator` 与流式/非流式 `bash`/`pwsh` 宏降级转义。
 * **`gw-guards`（[`runtime-guards.md`](./runtime-guards.md)）**：定义 `LogArchiveStore`（`blob://` 行区间查询）与 `Tool Output Folding`、`ThrashingTracker` 三阶评估（Stage 2 `Spot Escalation` / Stage 3 `suspend_thrashing`）。
-* **`gw-memory`（[`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md)）**：定义 `MemoryBackend`、`SluiceWatermark` 双水位防泄密上下文、个人版 `SqliteMemoryStore`（`FTS5` + 余弦混合重排）与企业版 `PostgresRedisMemoryStore`（`pgvector` + Redis `Blackboard` 缓存）、确定性/HTTP `EmbeddingProvider` 及异步 `SleepCycleWorker`。
+* **`gw-memory`（[`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md)）**：定义 `MemoryBackend`、`SluiceWatermark` 双水位防泄密上下文、个人版 `SqliteMemoryStore`（`FTS5` + 纯 Rust L2 归一化余弦混合重排）与企业版 `PostgresRedisMemoryStore`（`pgvector` + Redis `Blackboard` 缓存）、确定性/HTTP `EmbeddingProvider` 及异步 `SleepCycleWorker`。
 * **`gw-bots`（[`scavenger-bots-and-flywheel.md`](./scavenger-bots-and-flywheel.md)）**：定义非阻塞 `BotEventBus`、`ForegroundActivityTracker` / `ScavengerPolicy` 空闲退避、四分类确定性审批 `ProposalStore`、`ScavengerBotRuntime` 五大岗位编排以及 `ShadowReplayHook` / `CanaryTransport` 接缝。
 * **`gw-enterprise`（[`enterprise-governance-and-dlp.md`](./enterprise-governance-and-dlp.md)）**：定义纯 Rust `OidcAuthenticator`、五元组 `CasbinGovernor`（配 `configs/casbin_model.conf` 与 `configs/casbin_policy.csv`）、双后端三维滑动窗口 `QuotaLedger`、词法级 JSON 安全 `ReversiblePseudonymizer` / `StreamingPseudonymRestorer` 以及零明文 `OtelTracer`。
-* **`gw-proxy`（[`compute-plane-proxy.md`](./compute-plane-proxy.md)）**：暴露 `ProxyRuntime`、`ProxyState`、`router(ProxyState)`、`serve` / `serve_with_state`；实现 6 步 M2 `POST /v1/chat/completions` 流水线、`ToolLoweringStream`、`/api/kanban/cards*` 与 `/api/blobs/{blob_id}` 环回 REST、`/v1/models`、`/healthz` 以及 `build.rs` `HAS_EMBEDDED_SPA` 静态嵌入（`CONSOLE_HTML` 回退）。
-* **`gw-mcp` & `gw-cli`（[`control-plane-mcp.md`](./control-plane-mcp.md)）**：通过 `ControlPlane` 与 `mcp_router` 暴露 Streamable HTTP `ANY /mcp`（默认 M1 3 工具 + 按需挂载 M2 `board_*` 5 工具及 `inspect_archived_log`）与 `gw mcp-stdio`；`gw serve` 共享 `KanbanStore`、`LogArchiveStore`、`ThrashingTracker` 与 `AdaptiveCompiler`。
-* **`dsh-plugin-gateway-bridge` & `web/`（[`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)、[`ui-design-system.md`](./ui-design-system.md)）**：支持 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell` 与 `suspend_thrashing` 物理锁定恢复；`@gateway/ui` 与 `@gateway/console` 编译后随 `gw` 单二进制嵌入交付。
+* **`gw-bench`（[`agentic-gateway-bench.md`](./agentic-gateway-bench.md)）**：定义 `run_bench`、`InProcessBenchRunner`（实现 `gw_proxy::BenchRunnerHook`）、内置 `ChaosUpstreamSimulator`、盲测 `TriageClassifier`（含超时 `Fail-Open` 计数与 `private_elastic` 确定性投影）、100 条零隐私 `synthetic_golden_dataset` 以及实验 A/B/C 与 L3 Shadow Replay 评测契约。
+* **`gw-proxy`（[`compute-plane-proxy.md`](./compute-plane-proxy.md)）**：暴露 `ProxyRuntime`、`ProxyState`、`router(ProxyState)`、`serve` / `serve_with_state` 及 `BenchRunnerHook`；实现完整 M1–M3 `POST /v1/chat/completions` 流水线（含 OIDC 鉴权、Casbin 五元组策略、三维 `QuotaLedger`、按轨道 `SluiceWatermark` 认知记忆与 **Blackboard** 尾部注入、流式 `Reversible Pseudonymization` 先还原后 `ToolLoweringStream` 宏降级、异步 `SleepCycleWorker` / `BotEventBus` / `OtelTracer` 旁路采集）、`/api/{kanban,blobs,memory,blackboard,bots,governance,bench}/*` 环回 REST、`/v1/models`、`/healthz` 以及 `build.rs` `HAS_EMBEDDED_SPA` 静态嵌入（`CONSOLE_HTML` 回退）。
+* **`gw-mcp` & `gw-cli`（[`control-plane-mcp.md`](./control-plane-mcp.md)）**：通过 `ControlPlane` 与 `mcp_router` 暴露 Streamable HTTP `ANY /mcp`（默认 M1 3 工具 + 按需挂载 M2 `board_*` 5 工具与 `inspect_archived_log` + M3 `memory_search` / `memory_record` / `blackboard_post` / `blackboard_list` 4 工具）与 `gw mcp-stdio`；`gw` 单二进制完整提供 `serve` / `attach` / `secret` / `report` / `mcp-stdio` / `bot` / `bench` 子命令，其中 `gw serve` 统一装配并共享 M1–M3 全套运行时状态与后台任务。
+* **`dsh-plugin-gateway-bridge` & `web/`（[`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)、[`ui-design-system.md`](./ui-design-system.md)）**：伴侣插件支持 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell` 扩展头与 `suspend_thrashing` 物理锁定恢复；`@gateway/ui` 四层净室组件库与 6 标签页 `@gateway/console` SPA 编译后随 `gw` 单二进制静态嵌入交付。
 
 ---
 
@@ -169,10 +171,13 @@ Milestone 1 双平面最小闭环、Milestone 2 能力自适应编译/极薄看�
 <!-- code-anchor: crates/gw-memory/src/lib.rs -->
 <!-- code-anchor: crates/gw-bots/src/lib.rs -->
 <!-- code-anchor: crates/gw-enterprise/src/lib.rs -->
+<!-- code-anchor: crates/gw-bench/src/lib.rs -->
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
 <!-- code-anchor: crates/gw-cli/src/serve.rs -->
+<!-- code-anchor: crates/gw-cli/src/bot.rs -->
+<!-- code-anchor: crates/gw-cli/src/bench.rs -->
 <!-- code-anchor: configs/gateway.example.yaml -->
 <!-- code-anchor: configs/model_prices_trimmed.json -->
 <!-- code-anchor: configs/casbin_model.conf -->

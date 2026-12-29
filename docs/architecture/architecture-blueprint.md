@@ -109,7 +109,7 @@
 
 | 模块维度 | 个人极客开源版（零依赖开箱即用） | 小团队 / 企业治理版（合规与资产沉淀） |
 | :--- | :--- | :--- |
-| **部署与存储** | 单二进制启动，内置 `SQLite`（`sqlite-vec` + FTS5）与单页本地看板（默认仅绑 `127.0.0.1` 带鉴权） | 无状态水平扩展集群，切换 `PostgreSQL (pgvector)` + `Redis`，双向 Webhook 投影至 Linear/Jira |
+| **部署与存储** | 单二进制启动，内置 `SQLite`（`FTS5` + 纯 Rust L2 归一化余弦混合重排，见 [`ADR-0006`](../adr/0006-pure-rust-hybrid-memory-and-enterprise-governance-seams.md)）与单页本地看板（默认仅绑 `127.0.0.1` 带鉴权） | 无状态水平扩展集群，切换 `PostgreSQL (pgvector)` + `Redis`，双向 Webhook 投影至 Linear/Jira |
 | **环境接入体验** | `gw attach --detect` 一条命令自动扫描并纳管本机官方 CLI（挂载 MCP）与 `dsh`（配置 Proxy） | 统一分发团队私有 Skill 仓库、受控 MCP 注册中心与异步长耗时 `Tasks`（SEP-2663）托管 |
 | **权限与配额控制** | 个人多通道预算软提醒、单卡片额度上限与防死循环自动熔断 | 内嵌 **`Casbin`（ABAC/RBAC）**，实现 **项目密级 × 人员分工 × 看板阶段** 三维动态配额矩阵与出境硬拦截 |
 | **安全脱敏与审计** | 基础本地密钥/Token 出站扫描拦截 + 任务结束终端遥测省钱战报 | **流式可逆脱敏沙箱**（出站标识符语义替换 + 入站 SSE 滑动窗口实时还原）+ OIDC/SSO + 全链路 OTEL 审计 |
@@ -158,4 +158,4 @@ middleware_pipeline:
 
 ### 7.2 分阶段实施路线图（`M0–M3`）
 本项目按 **`Milestone 0`（工程底座与前置 CI/CD）→ `Milestone 1`（双平面最小闭环与零明文保险箱）→ `Milestone 2`（能力自适应编译器与极薄看板）→ `Milestone 3`（双层密级记忆、常驻拾荒 Bot 与企业 Open-Core 交付）** 四个阶段增量演进。
-各里程碑（`M0–M3`）的详细交付物清单与验收标准统一维护于单一权威路线图 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。当前 `HEAD` 已落地 **M1 双平面最小闭环** 与 **M2 能力自适应编译器（[`capability-compiler.md`](./capability-compiler.md)）、运行期防护（[`runtime-guards.md`](./runtime-guards.md)）、极薄看板（[`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）及 `@gateway/ui` SPA 控制台嵌入**。
+各里程碑（`M0–M3`）的详细交付物清单与验收标准统一维护于单一权威路线图 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。当前 `HEAD` 已完整交付 **M1 双平面最小闭环**、**M2 能力自适应编译器（[`capability-compiler.md`](./capability-compiler.md)）/ 运行期防护（[`runtime-guards.md`](./runtime-guards.md)）/ 极薄看板（[`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）**，以及 **M3 双层密级记忆（`gw-memory` [`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md)）、常驻拾荒数字员工与数据飞轮（`gw-bots` [`scavenger-bots-and-flywheel.md`](./scavenger-bots-and-flywheel.md)）、企业级合规治理与可逆脱敏（`gw-enterprise` [`enterprise-governance-and-dlp.md`](./enterprise-governance-and-dlp.md)）、开源基准评测套件（`gw-bench` [`agentic-gateway-bench.md`](./agentic-gateway-bench.md)）、`gw bot` / `gw bench` CLI 子命令与 6 标签页 `@gateway/console` SPA（[`ui-design-system.md`](./ui-design-system.md)）**。
