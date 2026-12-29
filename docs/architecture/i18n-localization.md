@@ -38,6 +38,17 @@
   - `formatMessage(template, params)` 执行单遍正则替换，防止参数值内嵌 `{...}` 产生二次展开。
   - 枚举格式化函数仅转换 UI 展示文本，禁止改写发送至 `/api/kanban/cards*`、`/api/blobs/*` 或 `/mcp` 的原始枚举字段。
 
+<!-- code-anchor: web/apps/console/index.html -->
+<!-- code-anchor: web/apps/console/src/lib/i18n/types.ts -->
+<!-- code-anchor: web/apps/console/src/lib/i18n/en.ts -->
+<!-- code-anchor: web/apps/console/src/lib/i18n/zh-CN.ts -->
+<!-- code-anchor: web/apps/console/src/lib/i18n/parity.ts -->
+<!-- code-anchor: web/apps/console/src/lib/i18n/locale-state.ts -->
+<!-- code-anchor: web/apps/console/src/lib/i18n/index.ts -->
+<!-- code-anchor: web/apps/console/src/App.svelte -->
+<!-- code-anchor: web/apps/console/src/components/TelemetryGrid.svelte -->
+<!-- code-anchor: web/apps/console/scripts/lint.mjs -->
+
 ---
 
 ## 3. `gw-proxy` 回退观测台与 `gw-cli` 终端战报契约（PR 3 & PR 4 增量锚定）

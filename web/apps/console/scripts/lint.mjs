@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mode = process.argv[2] ?? '--all';
@@ -134,6 +136,63 @@ if (mode === '--lint' || mode === '--all') {
         process.exit(1);
       }
     }
+  }
+
+  function loadTsModuleIsolated(relPath) {
+    const absPath = path.join(rootDir, relPath);
+    if (!fs.existsSync(absPath)) {
+      console.error(`Lint violation: missing i18n module ${relPath}`);
+      process.exit(1);
+    }
+    const source = fs.readFileSync(absPath, 'utf8');
+    const transpiled = ts.transpileModule(source, {
+      fileName: absPath,
+      reportDiagnostics: true,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        strict: true,
+        verbatimModuleSyntax: false,
+        isolatedModules: true
+      }
+    });
+    if (transpiled.diagnostics && transpiled.diagnostics.length > 0) {
+      for (const d of transpiled.diagnostics) {
+        const msg = ts.flattenDiagnosticMessageText(d.messageText, '\n');
+        console.error(`TypeScript transpile error in ${relPath}: ${msg}`);
+      }
+      process.exit(1);
+    }
+    const moduleObj = { exports: {} };
+    const context = vm.createContext({
+      module: moduleObj,
+      exports: moduleObj.exports,
+      require: (specifier) => {
+        throw new Error(`Runtime import '${specifier}' is forbidden in pure static i18n file ${relPath}`);
+      }
+    });
+    vm.runInContext(transpiled.outputText, context, {
+      filename: relPath,
+      timeout: 1000
+    });
+    return moduleObj.exports;
+  }
+
+  const enExports = loadTsModuleIsolated('src/lib/i18n/en.ts');
+  const zhExports = loadTsModuleIsolated('src/lib/i18n/zh-CN.ts');
+  const parityExports = loadTsModuleIsolated('src/lib/i18n/parity.ts');
+
+  if (!enExports.en || !zhExports.zhCN || typeof parityExports.validateCatalogParity !== 'function') {
+    console.error('Lint violation: failed to load en, zhCN, or validateCatalogParity exports');
+    process.exit(1);
+  }
+
+  const parityErrors = parityExports.validateCatalogParity(enExports.en, zhExports.zhCN);
+  if (parityErrors.length > 0) {
+    for (const err of parityErrors) {
+      console.error(`i18n parity violation: ${err}`);
+    }
+    process.exit(1);
   }
 }
 
