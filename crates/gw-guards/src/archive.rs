@@ -54,6 +54,16 @@ impl Default for FoldingPolicy {
 
 impl FoldingPolicy {
     fn validate(&self) -> Result<(), GuardError> {
+        if self.fold_max_lines == 0 {
+            return Err(GuardError::InvalidPolicy(
+                "fold_max_lines must be >= 1".to_string(),
+            ));
+        }
+        if self.fold_max_bytes == 0 {
+            return Err(GuardError::InvalidPolicy(
+                "fold_max_bytes must be >= 1".to_string(),
+            ));
+        }
         if self.max_archived_blobs == 0 {
             return Err(GuardError::InvalidPolicy(
                 "max_archived_blobs must be >= 1".to_string(),

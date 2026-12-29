@@ -8,6 +8,8 @@ export type ActiveTier = 'flagship_minimal' | 'flash_guided';
 
 export type RouteTrustLevel = 'verified_3rd' | 'untrusted_relay' | 'intranet_private';
 
+export type TargetShell = 'bash' | 'pwsh';
+
 export interface LocalDiagnostics {
   lspErrors: number;
   gitDirty: boolean;
@@ -19,6 +21,9 @@ export interface BridgeConfig {
   classification: ProjectClassification;
   worktreeId?: string;
   runId?: string;
+  cardLease?: string;
+  originModel?: string;
+  targetShell?: TargetShell;
   registerMcp?: boolean;
 }
 
@@ -28,6 +33,9 @@ export interface PluginConfig {
   classification?: ProjectClassification;
   worktreeId?: string;
   runId?: string;
+  cardLease?: string;
+  originModel?: string;
+  targetShell?: TargetShell;
   registerMcp?: boolean;
 }
 
@@ -37,6 +45,9 @@ export interface ResolvedPluginConfig {
   classification: ProjectClassification;
   worktreeId?: string;
   runId?: string;
+  cardLease?: string;
+  originModel?: string;
+  targetShell?: TargetShell;
   registerMcp: boolean;
 }
 
@@ -140,6 +151,9 @@ export interface GatewayBridge {
   setClassification(classification: ProjectClassification): void;
   setRunId(runId: string | undefined, sessionId?: string): void;
   setWorktreeId(worktreeId: string | undefined): void;
+  setCardLease(cardLease: string | undefined): void;
+  setOriginModel(originModel: string | undefined): void;
+  setTargetShell(targetShell: TargetShell | undefined): void;
   getState(): BridgeStateSnapshot;
   getPolicyState(runId?: string): BridgePolicyState;
   attach(ctx: GatewayBridgePluginContext): () => void;
@@ -257,6 +271,18 @@ export function validatePluginConfig(rawInput: unknown): StandardSchemaResult<Re
     issues.push({ message: 'runId must be a string when provided', path: ['runId'] });
   }
 
+  if (input.cardLease !== undefined && typeof input.cardLease !== 'string') {
+    issues.push({ message: 'cardLease must be a string when provided', path: ['cardLease'] });
+  }
+
+  if (input.originModel !== undefined && typeof input.originModel !== 'string') {
+    issues.push({ message: 'originModel must be a string when provided', path: ['originModel'] });
+  }
+
+  if (input.targetShell !== undefined && input.targetShell !== 'bash' && input.targetShell !== 'pwsh') {
+    issues.push({ message: 'targetShell must be bash or pwsh when provided', path: ['targetShell'] });
+  }
+
   if (input.registerMcp !== undefined && typeof input.registerMcp !== 'boolean') {
     issues.push({ message: 'registerMcp must be a boolean when provided', path: ['registerMcp'] });
   }
@@ -274,6 +300,15 @@ export function validatePluginConfig(rawInput: unknown): StandardSchemaResult<Re
         ? { worktreeId: input.worktreeId }
         : {}),
       ...(typeof input.runId === 'string' && input.runId.length > 0 ? { runId: input.runId } : {}),
+      ...(typeof input.cardLease === 'string' && input.cardLease.length > 0
+        ? { cardLease: input.cardLease }
+        : {}),
+      ...(typeof input.originModel === 'string' && input.originModel.length > 0
+        ? { originModel: input.originModel }
+        : {}),
+      ...(input.targetShell === 'bash' || input.targetShell === 'pwsh'
+        ? { targetShell: input.targetShell }
+        : {}),
       registerMcp: input.registerMcp === undefined ? true : (input.registerMcp as boolean),
     },
   };

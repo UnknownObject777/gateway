@@ -16,8 +16,9 @@
    - 主路由与故障切换（Failover）均强制校验 `project_classification <= track.trust_level`。`internal_L2` 与 `secret_L3` 项目请求**严禁**路由至 `untrusted_relay` 轨道，若无符合密级的可用轨道则返回 `403 Forbidden`。
 3. **1 MiB 有界流式与错误擦除**：
    - 所有 SSE 解析缓冲上限锁定为 `MAX_SSE_FRAME_BYTES = 1_048_576`（`1 MiB`），超限立即中止上游流并输出规范 SSE 错误帧 + `data: [DONE]\n\n`；所有错误响应体、流式帧与日志均经 `SecretRedactor` 擦除为 `[GATEWAY_REDACTED_SECRET]`。
-4. **M1 范围边界与 UI 协调**：
-   - 仅暴露透明的 Tower 中间件钩子（见 [`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)），不包含 M2/M3（`Thin Kanban`、`Capability-Adaptive Compiler`、`Tool Lowering`、`Spot Escalation`、`Reversible Pseudonymization`、`Scavenger Bot`）；M1 内嵌 `GET /` 与 `GET /console` 遵循 Open WebUI 无彩色 `base-0..1000` 令牌，独立 `@gateway/ui` 工作区随 M2 交付（见 [`ui-design-system.md`](./ui-design-system.md)）。
+4. **M2 运行时集成与 UI 协调**：
+   - 在 `gw-proxy` 内按需（通过 `ProxyRuntime` / `ProxyState` 构建器）接入 M2 三大核心能力：`gw-workflow`（`X-Card-Lease` 租约绑定、场景/密级校核、异构 `review` 排异选择与 `/api/kanban/cards*` 环回 REST）、`gw-guards`（入站 `Tool Output Folding`、`/api/blobs/{blob_id}` 与三阶 `ThrashingTracker` / Stage 2 `Spot Escalation` / Stage 3 `suspend_thrashing` 自动阻塞）、`gw-compiler`（`FlagshipMinimal` vs `FlashGuided` 上下文编译、Prefix Cache 静态前缀与出站流式/非流式 `ToolLoweringStream`）。M3（`Blackboard`、`Sleep Cycle`、`Scavenger Bot`、`Reversible Pseudonymization`、`Casbin`）仍不在 M2 实现范围内；
+   - `build.rs` 自动探测 `web/apps/console/dist/index.html`：存在时设置 `HAS_EMBEDDED_SPA = true` 并打包静态资源（经 `GET /`、`GET /console` 与 `GET /assets/{*path}` 提供服务）；缺失时自动回退至零外部依赖的 `CONSOLE_HTML`（`HAS_EMBEDDED_SPA = false`，见 [`ui-design-system.md`](./ui-design-system.md)）。
 
 ---
 
@@ -30,7 +31,9 @@
 | `POST /v1/chat/completions` | OpenAI Chat Completions JSON -> JSON 或 `text/event-stream` | 校验扩展头、执行 **Classification Sluice** 与轨道选择、NIM 参数归一化、有界 SSE Stream IR 转换、密钥擦除、故障切换与非阻塞遥测上报 |
 | `GET /v1/models` | `application/json` (`{"object":"list","data":[...]}`) | 合并已配置模型别名与 `ModelPricingCatalog` 4 级元数据（`context_window`、`max_output_tokens`、`pricing`、`supports_reasoning`、`supports_function_calling`） |
 | `GET /healthz` | 严格 `application/json` (`200 OK`) | 返回经 `SecretRedactor` 擦除的实时 `HealthStatus`（含 `tracks` 健康状态与 `TelemetrySnapshot`）及 `X-Active-Tier` / `X-Route-Trust-Level` / `X-Harness-Policy` |
-| `GET /` & `GET /console` | `text/html` (`200 OK`) | 零外部前端依赖的 Open WebUI 无彩色 `base-0..1000`（`light`/`dark`）观测与实时探针台，展示 `/healthz`、轨道熔断状态、Token/成本/省钱指标、擦除计数、`/v1/models` 目录及交互式 `/healthz`、`/v1/models` 与 `/mcp` 探针 |
+| `GET /` & `GET /console` & `GET /assets/{*path}` | `text/html` / MIME 静态资源 (`200 OK`) | `HAS_EMBEDDED_SPA = true` 时提供 `web/apps/console/dist` 内嵌 `@gateway/ui` SPA 及静态资产；`dist` 缺失时回退至零外部依赖 `CONSOLE_HTML` 观测探针台 |
+| `GET/POST /api/kanban/cards*` | `application/json` | 环回 **Thin Kanban** REST 接口（`GET /api/kanban/cards`、`POST /api/kanban/cards`、`POST /api/kanban/cards/{id}/transition`、`POST /api/kanban/cards/{id}/resolve-block`），所有 `rusqlite` 操作跑在 `spawn_blocking`，输出全量经 `SecretRedactor` 擦除且永不暴露 `lease_token_hash` |
+| `GET /api/blobs/{blob_id}` | `application/json` | 分页查看折叠归档日志（`?start_line=&end_line=`），经 `SecretRedactor` 擦除（缺失 `404`、越界 `400`、未挂载 `503`） |
 | `ANY /mcp`（由 `gw-cli` 组合路由挂载） | MCP Streamable HTTP | 委托给 [`control-plane-mcp.md`](./control-plane-mcp.md) 定义的 `gw-mcp` 服务路由 |
 
 ### 2.2 `X-Workflow-*` / `X-Harness-*` 双向扩展头协议
@@ -41,9 +44,13 @@
 | **入站请求** | `X-Workflow-Scene` | `ask \| tutor \| refactor \| review \| migration` | 省略默认 `refactor`；**非法值返回 `400 Bad Request`** |
 | **入站请求** | `X-Project-Classification` | `public_L1 \| internal_L2 \| secret_L3` | 省略默认 `internal_L2`；**非法值返回 `400 Bad Request`** |
 | **入站请求** | `X-Worktree-Id` | Worktree 标识（如 `wt_main`） | 可选 |
+| **入站请求** | `X-Card-Lease` | 一次性卡片租约令牌 | 可选；若携带且 `KanbanStore` 未挂载返回 `503`；无效/吊销/过期返回 `401`/`403`；显式场景或密级与卡片不一致返回 `403`；省略时绑定卡片预设场景与密级 |
+| **入站请求** | `X-Origin-Model` | 源编码模型/家族提示 | 可选；用于 `review` 场景跨模型家族排异 |
+| **入站请求** | `X-Target-Shell` | `bash \| pwsh` | 可选；指定 **Tool Lowering** 目标壳方言（默认按平台推断） |
 | **入站请求** | `X-Local-Diagnostics` | `lsp_errors=<int>;git_dirty=<true\|false>` | 可选；记录诊断上下文 |
-| **出站响应** | `X-Harness-Policy` | `lock_file_edit \| allow_scoped_write \| suspend_thrashing` | `ask/tutor/review -> lock_file_edit`；`refactor/migration -> allow_scoped_write` |
-| **出站响应** | `X-Active-Tier` | `flagship_minimal \| flash_guided` | 反映实际命中的 **Compute Track** 档位 |
+| **出站响应** | `X-Harness-Policy` | `lock_file_edit \| allow_scoped_write \| suspend_thrashing` | `ask/tutor/review -> lock_file_edit`；`refactor/migration -> allow_scoped_write`；Stage 3 熔断返回 `suspend_thrashing` |
+| **出站响应** | `X-Workflow-Scene` | `ask \| tutor \| refactor \| review \| migration` | 回显最终生效的 `WorkflowScene`（含卡片绑定场景） |
+| **出站响应** | `X-Active-Tier` | `flagship_minimal \| flash_guided` | 反映实际命中的编译/轨道档位（Stage 2 `Spot Escalation` 覆盖为 `flagship_minimal`） |
 | **出站响应** | `X-Route-Trust-Level` | `verified_3rd \| untrusted_relay \| intranet_private` | 反映实际命中的 **Compute Track** 信任等级 |
 
 ---
@@ -104,11 +111,25 @@
 
 ## 6. `gw-proxy` 公开接口接缝（Public Seams）
 
-- **`ProxyRuntime`**：显式注入 `bind_addr`、`Arc<GatewayConfig>`、`Arc<CredentialBroker>`、`Arc<SecretRedactor>`、`Arc<TrackHealthRegistry>`、`Arc<ModelPricingCatalog>`、`Option<TelemetrySink>` 与共享 `reqwest::Client`。
+- **`ProxyRuntime`**：显式注入 `bind_addr`、`Arc<GatewayConfig>`、`Arc<CredentialBroker>`、`Arc<SecretRedactor>`、`Arc<TrackHealthRegistry>`、`Arc<ModelPricingCatalog>`、`Option<TelemetrySink>`、`reqwest::Client`，以及 M2 组件 `kanban: Option<Arc<KanbanStore>>`、`log_archive: Option<Arc<LogArchiveStore>>`、`thrashing_tracker: Arc<ThrashingTracker>` 与 `compiler: AdaptiveCompiler`（`ProxyRuntime::new` 默认构造 `thrashing_tracker` 与 `compiler`，并支持通过 `with_kanban`、`with_guards`、`with_compiler` 注入或覆盖）。
 - **`ProxyState`**：
   - `ProxyState::new(bind_addr, redactor)`：向后兼容极简启动入口（用于 `/healthz` / `/console` 基础测试与 M0 兼容）。
-  - `ProxyState::from_runtime(runtime: ProxyRuntime)`：构建完整 M1 **Compute Plane** 运行时状态，并确保已配置轨道在 `TrackHealthRegistry` 中完成初始化注册。
-  - `ProxyState::with_middleware_hook(hook: Arc<H>)`：注册预留 Tower 洋葱圈钩子（`GatewayMiddlewareHook`）。
+  - `ProxyState::from_runtime(runtime: ProxyRuntime)`：构建完整 **Compute Plane** 运行时状态，并确保已配置轨道在 `TrackHealthRegistry` 中完成初始化注册。
+  - `ProxyState::with_middleware_hook(hook: Arc<H>)`、`with_kanban`、`with_guards`、`with_compiler`：按需挂载 Tower 洋葱圈钩子与 M2 状态机/防鬼打墙/编译器接缝。
+- **M2 `handle_chat_completions` 6 步流水线**：
+  1. 解析入站扩展头并校验 `X-Card-Lease`（绑定场景/密级或 Fail-Closed `401`/`403`/`503`）；
+  2. 对入站 `role == "tool"` 超长输出执行 `Tool Output Folding` 归档折叠；
+  3. 执行 `ThrashingTracker` 三阶评估（Stage 2 激活单轮 `Spot Escalation`；Stage 3 立即返回 `X-Harness-Policy: suspend_thrashing` 停机响应并自动阻塞卡片与吊销租约）；
+  4. 解析有效目标轨道与档位（`Spot Escalation` 切至旗舰 -> `review` 跨家族异构选择且无健康异构候选时返回 `409`/`503` `heterogeneous_review_unavailable` -> **Classification Sluice** -> `TrackHealthRegistry`）；
+  5. 调用 `AdaptiveCompiler` 编译上下文与虚拟工具、同步回写请求体（`None` 时移除 `tools` 并清理残留 `tool_choice`/`functions`），并在编译后重算 `prompt_chars`；
+  6. 出站 `ToolLoweringStream`（`VirtualToolAccumulator` `64 KiB` 上限扣留校验虚拟工具调用增量并安全转义降级为 `bash`/`pwsh`，失败关闭）与非流式同等降级校验。
 - **服务与路由入口**：`router(ProxyState) -> Router`、`serve(bind_addr, redactor)`、`serve_with_state(bind_addr, state)` 与 `ProxyError`。
 
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->
+<!-- code-anchor: crates/gw-proxy/build.rs -->
+<!-- code-anchor: crates/gw-proxy/src/api.rs -->
+<!-- code-anchor: crates/gw-proxy/src/console.rs -->
+<!-- code-anchor: crates/gw-proxy/src/sse/tool_calls.rs -->
+<!-- code-anchor: crates/gw-workflow/src/lib.rs -->
+<!-- code-anchor: crates/gw-compiler/src/lib.rs -->
+<!-- code-anchor: crates/gw-guards/src/lib.rs -->

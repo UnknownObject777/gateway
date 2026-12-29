@@ -737,3 +737,452 @@ async fn mcp_stdio_emits_jsonrpc_error_on_invalid_utf8_truncated_json_and_oversi
 
     handle.abort();
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn m2_kanban_and_log_archive_mcp_tools_lease_redaction_and_dispatch() {
+    use gw_core::ChatMessageIr;
+    use gw_guards::{fold_oversized_tool_messages, FoldingPolicy, LogArchiveStore};
+    use gw_workflow::{CreateCardInput, KanbanColumn, KanbanStore, MoveCardInput};
+
+    let temp = TempDir::new().expect("tempdir");
+    let db_path = temp.path().join("gateway.db");
+    let secret = "dummy-mcp-m2-kanban-secret-776655";
+    let redactor = Arc::new(SecretRedactor::new());
+    redactor.register_secret(secret).expect("register secret");
+
+    let kanban = Arc::new(KanbanStore::open(&db_path).expect("open kanban"));
+    let log_archive = Arc::new(
+        LogArchiveStore::open_with_policy(
+            &db_path,
+            FoldingPolicy {
+                fold_max_lines: 3,
+                fold_max_bytes: 64,
+                max_archived_blobs: 10,
+                max_archived_bytes: 1024 * 1024,
+            },
+        )
+        .expect("open log archive"),
+    );
+
+    // Seed prerequisite card, ready card with secret in title/description, and dependent card
+    let prereq = kanban
+        .create_card(
+            CreateCardInput {
+                id: Some("card_prereq".to_string()),
+                title: "Prerequisite task".to_string(),
+                description: format!("Includes {secret}"),
+                column_state: Some(KanbanColumn::Ready),
+                scene: WorkflowScene::Refactor,
+                classification: ProjectClassification::InternalL2,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("create prereq");
+    assert_eq!(prereq.column_state, KanbanColumn::Ready);
+
+    kanban
+        .create_card(
+            CreateCardInput {
+                id: Some("card_blocked_dep".to_string()),
+                title: "Blocked on prereq".to_string(),
+                column_state: Some(KanbanColumn::Ready),
+                depends_on: vec!["card_prereq".to_string()],
+                ..Default::default()
+            },
+            1_001,
+        )
+        .expect("create blocked_dep");
+
+    kanban
+        .create_card(
+            CreateCardInput {
+                id: Some("card_auto_promote".to_string()),
+                title: "Waiting in backlog_ask".to_string(),
+                column_state: Some(KanbanColumn::BacklogAsk),
+                depends_on: vec!["card_prereq".to_string()],
+                ..Default::default()
+            },
+            1_002,
+        )
+        .expect("create auto_promote");
+
+    // Archive an oversized log containing a secret
+    let mut msgs = vec![ChatMessageIr {
+        role: "tool".to_string(),
+        content: Value::String(format!(
+            "line1 ok\nline2 secret={secret}\nline3 error: boom\nline4 tail\nline5 end"
+        )),
+        name: None,
+        tool_calls: None,
+        tool_call_id: Some("tc_1".to_string()),
+        reasoning_content: None,
+    }];
+    let fold_stats =
+        fold_oversized_tool_messages(&mut msgs, Some("wf_mcp"), &log_archive, &redactor)
+            .expect("fold oversized log");
+    assert_eq!(fold_stats.messages_folded, 1);
+    let blob_id = fold_stats.blob_ids[0].clone();
+
+    // Verify kanban-only registration advertises 8 tools (3 M1 + 5 board_*) without inspect_archived_log
+    let kanban_only_plane = ControlPlane::from_runtime(
+        "127.0.0.1:8787",
+        vec![temp.path().join("skills")],
+        Arc::new(TrackHealthRegistry::default()),
+        None,
+        Arc::clone(&redactor),
+    )
+    .with_kanban(Arc::clone(&kanban));
+    let (ko_url, ko_handle) = spawn_mcp_server(&kanban_only_plane).await;
+    let client = reqwest::Client::new();
+    let ko_sid = init_and_confirm_session(&client, &ko_url).await;
+    let ko_list = post_mcp_json(
+        &client,
+        &ko_url,
+        Some(&ko_sid),
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .text()
+    .await
+    .expect("ko list");
+    let mut ko_names: Vec<String> = parse_sse_json_frames(&ko_list)[0]["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    ko_names.sort();
+    assert_eq!(
+        ko_names,
+        vec![
+            "board_block",
+            "board_claim",
+            "board_complete",
+            "board_list_ready",
+            "board_move",
+            "gateway_health",
+            "skills_list",
+            "skills_read",
+        ]
+    );
+    ko_handle.abort();
+
+    // Full M2 ControlPlane with both kanban + log_archive -> 9 tools
+    let plane = kanban_only_plane.with_log_archive(Arc::clone(&log_archive));
+    let (url, server_handle) = spawn_mcp_server(&plane).await;
+    let session_id = init_and_confirm_session(&client, &url).await;
+
+    let list_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .text()
+    .await
+    .expect("tools/list");
+    let mut names: Vec<String> = parse_sse_json_frames(&list_raw)[0]["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "board_block",
+            "board_claim",
+            "board_complete",
+            "board_list_ready",
+            "board_move",
+            "gateway_health",
+            "inspect_archived_log",
+            "skills_list",
+            "skills_read",
+        ]
+    );
+
+    // 1. board_list_ready returns only unblocked ready card and redacts secret
+    let ready_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "board_list_ready",
+                "arguments": { "include_blocked": true, "scene": "refactor" }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("board_list_ready");
+    assert!(!ready_raw.contains(secret));
+    let ready_sc = &parse_sse_json_frames(&ready_raw)[0]["result"]["structuredContent"];
+    assert_eq!(ready_sc["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(ready_sc["cards"][0]["id"], "card_prereq");
+    assert!(ready_sc["cards"][0]["description"]
+        .as_str()
+        .unwrap()
+        .contains(REDACTION_MARKER));
+    assert_eq!(ready_sc["blocked_count"], 1);
+
+    // 2. board_claim returns raw lease_token ONCE while scrubbing non-token fields, then registers it
+    let claim_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "board_claim",
+                "arguments": {
+                    "card_id": "card_prereq",
+                    "worktree_id": "wt_mcp_1",
+                    "origin_model_family": "qwen"
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("board_claim");
+    assert!(!claim_raw.contains(secret));
+    let claim_sc = &parse_sse_json_frames(&claim_raw)[0]["result"]["structuredContent"];
+    assert_eq!(claim_sc["card"]["column_state"], "in_progress");
+    assert!(claim_sc["card"]["description"]
+        .as_str()
+        .unwrap()
+        .contains(REDACTION_MARKER));
+    let lease_token = claim_sc["lease_token"]
+        .as_str()
+        .expect("raw lease_token returned once")
+        .to_string();
+    assert!(lease_token.starts_with("gw_lease_"));
+
+    // Confirm raw_lease_token is now registered in SecretRedactor for subsequent outputs!
+    assert!(redactor.redact(&lease_token).contains(REDACTION_MARKER));
+    assert!(!redactor.redact(&lease_token).contains(&lease_token));
+
+    // 3. board_move without lease_token fails closed
+    let missing_lease_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "board_move",
+                "arguments": {
+                    "card_id": "card_prereq",
+                    "target_column": "ai_review"
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("board_move missing lease");
+    assert_eq!(
+        parse_sse_json_frames(&missing_lease_raw)[0]["result"]["isError"],
+        Value::Bool(true)
+    );
+
+    // 4. board_move with valid lease_token advances in_progress -> ai_review, and secret/lease echo is redacted
+    let move_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "board_move",
+                "arguments": {
+                    "card_id": "card_prereq",
+                    "target_column": "ai_review",
+                    "lease_token": lease_token,
+                    "reason": format!("echo {lease_token}")
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("board_move to ai_review");
+    assert!(!move_raw.contains(&lease_token));
+    assert_eq!(
+        parse_sse_json_frames(&move_raw)[0]["result"]["structuredContent"]["card"]["column_state"],
+        "ai_review"
+    );
+
+    // 5. board_complete completes card_prereq -> done, revoking lease and auto-promoting card_auto_promote
+    let complete_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "board_complete",
+                "arguments": {
+                    "card_id": "card_prereq",
+                    "lease_token": lease_token,
+                    "summary": format!("done with {secret}")
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("board_complete");
+    assert!(!complete_raw.contains(secret));
+    assert!(!complete_raw.contains(&lease_token));
+    let complete_sc = &parse_sse_json_frames(&complete_raw)[0]["result"]["structuredContent"];
+    assert_eq!(complete_sc["card"]["column_state"], "done");
+    assert!(complete_sc["summary"]
+        .as_str()
+        .unwrap()
+        .contains(REDACTION_MARKER));
+    assert!(kanban
+        .validate_lease(&lease_token, KanbanStore::current_time_ms())
+        .is_err());
+
+    // Claim card_auto_promote (now promoted to ready!) and block it via board_block
+    let (promoted_card, promoted_lease) = kanban
+        .claim_card(
+            gw_workflow::ClaimCardInput {
+                card_id: "card_auto_promote".to_string(),
+                worktree_id: "wt_2".to_string(),
+                origin_model_family: None,
+                lease_ttl_ms: None,
+            },
+            KanbanStore::current_time_ms(),
+        )
+        .expect("claim promoted card");
+    assert_eq!(promoted_card.column_state, KanbanColumn::InProgress);
+
+    let block_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "board_block",
+                "arguments": {
+                    "card_id": "card_auto_promote",
+                    "question": format!("Need human decision regarding {secret}"),
+                    "choices": [{ "id": "proceed", "label": "Proceed" }],
+                    "allow_freeform": false,
+                    "lease_token": promoted_lease
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("board_block");
+    assert!(!block_raw.contains(secret));
+    let block_sc = &parse_sse_json_frames(&block_raw)[0]["result"]["structuredContent"];
+    assert_eq!(block_sc["card"]["column_state"], "backlog_ask");
+    assert!(block_sc["card"]["ask_blocker"]["question"]
+        .as_str()
+        .unwrap()
+        .contains(REDACTION_MARKER));
+
+    // Also test operator move back is blocked if still has blocker
+    assert!(kanban
+        .move_card(
+            MoveCardInput {
+                card_id: "card_auto_promote".to_string(),
+                target_column: KanbanColumn::Ready,
+                operator_override: true,
+                ..Default::default()
+            },
+            KanbanStore::current_time_ms()
+        )
+        .is_err());
+
+    // 6. inspect_archived_log returns scrubbed lines and rejects missing blob
+    let inspect_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect_archived_log",
+                "arguments": {
+                    "blob_id": blob_id,
+                    "start_line": 1,
+                    "end_line": 3
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("inspect_archived_log");
+    assert!(!inspect_raw.contains(secret));
+    let inspect_sc = &parse_sse_json_frames(&inspect_raw)[0]["result"]["structuredContent"];
+    assert_eq!(inspect_sc["lines"].as_array().unwrap().len(), 3);
+    assert!(inspect_sc["lines"][1]
+        .as_str()
+        .unwrap()
+        .contains(REDACTION_MARKER));
+
+    let missing_blob_raw = post_mcp_json(
+        &client,
+        &url,
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect_archived_log",
+                "arguments": {
+                    "blob_id": "blob_nonexistent_12345",
+                    "start_line": 1,
+                    "end_line": 10
+                }
+            }
+        }),
+    )
+    .await
+    .text()
+    .await
+    .expect("inspect missing blob");
+    assert_eq!(
+        parse_sse_json_frames(&missing_blob_raw)[0]["result"]["isError"],
+        Value::Bool(true)
+    );
+
+    server_handle.abort();
+}

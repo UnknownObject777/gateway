@@ -158,4 +158,4 @@ middleware_pipeline:
 
 ### 7.2 分阶段实施路线图（`M0–M3`）
 本项目按 **`Milestone 0`（工程底座与前置 CI/CD）→ `Milestone 1`（双平面最小闭环与零明文保险箱）→ `Milestone 2`（能力自适应编译器与极薄看板）→ `Milestone 3`（双层密级记忆、常驻拾荒 Bot 与企业 Open-Core 交付）** 四个阶段增量演进。
-各里程碑（`M0–M3`）的详细交付物清单与验收标准统一维护于单一权威路线图 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。
+各里程碑（`M0–M3`）的详细交付物清单与验收标准统一维护于单一权威路线图 [`docs/plans/roadmap-milestones.md`](../plans/roadmap-milestones.md)。当前 `HEAD` 已落地 **M1 双平面最小闭环** 与 **M2 能力自适应编译器（[`capability-compiler.md`](./capability-compiler.md)）、运行期防护（[`runtime-guards.md`](./runtime-guards.md)）、极薄看板（[`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）及 `@gateway/ui` SPA 控制台嵌入**。

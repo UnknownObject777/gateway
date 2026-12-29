@@ -26,14 +26,17 @@
 - **纯核心接口（已于 M0 落地，M1 扩展并保持向后兼容）**：
   - `name = 'gateway-bridge'`
   - `inject = []`（顶层保持空数组以确保缺少 `mcpManager` 的极简组合仍可激活；运行时通过可选 `ctx.inject(['mcpManager'], ...)` 或 `ctx.get?.('mcpManager')` 挂载 MCP）
-  - `createGatewayBridge(config: BridgeConfig): GatewayBridge`（除 `buildRequestHeaders(diagnostics?, request?)` 与 `evaluateToolGuard(toolName, policy, input?)` 外，提供 `updateDiagnostics`、`setScene`、`setClassification`、`setRunId`、`setWorktreeId`、`getState`、`getPolicyState`、`attach(ctx)` 控制方法）
-- **Cordis 运行时插件入口（M1 扩展导出）**：
+  - `createGatewayBridge(config: BridgeConfig): GatewayBridge`（除 `buildRequestHeaders(diagnostics?, request?)` 与 `evaluateToolGuard(toolName, policy, input?)` 外，提供 `updateDiagnostics`、`setScene`、`setClassification`、`setRunId`、`setWorktreeId`、`setCardLease`、`setOriginModel`、`setTargetShell`、`getState`、`getPolicyState`、`attach(ctx)` 控制方法）
+- **Cordis 运行时插件入口（M1/M2 扩展导出）**：
   - `Config`（Standard Schema V1 校验器）：
     - `gatewayUrl: string`（默认 `'http://127.0.0.1:8787'`，自动规范化去除末尾 `/`）
     - `scene: WorkflowScene`（默认 `'refactor'`）
     - `classification: ProjectClassification`（默认 `'internal_L2'`）
     - `worktreeId?: string`
     - `runId?: string`
+    - `cardLease?: string`（可选 M2 `X-Card-Lease` 租约令牌）
+    - `originModel?: string`（可选 M2 `X-Origin-Model` 异构审查来源模型）
+    - `targetShell?: 'bash' | 'pwsh'`（可选 M2 `X-Target-Shell` 宏降级目标壳提示）
     - `registerMcp?: boolean`（默认 `true`，仅在已加载 `mcpManager` 且未重复注册时注册 `'gateway'`）
   - `apply(ctx, config?)`：注册以下四项运行时能力并通过 `ctx.effect` 管理清理生命周期，同时在支持 `ctx.provide` 时注册 `'gatewayBridge'` 控制器服务并监听 `gateway-bridge/*` 与 `diagnostics/update` / `lsp/diagnostics` 事件以异步维护内存缓存。
 
@@ -58,6 +61,9 @@
   - `X-Workflow-Scene`（`ask | tutor | refactor | review | migration`）
   - `X-Project-Classification`（`public_L1 | internal_L2 | secret_L3`）
   - `X-Worktree-Id`（可选）
+  - `X-Card-Lease`（可选 M2 卡片租约令牌）
+  - `X-Origin-Model`（可选 M2 源编码模型/家族提示，用于 `review` 异构排异）
+  - `X-Target-Shell`（可选 M2 `bash | pwsh`）
   - `X-Local-Diagnostics`（格式化为 `lsp_errors=<int>;git_dirty=<true|false>`）
 - **`DiagnosticsCache` 异步刷新机制**：
   - 在插件初始化及后续工具执行完成（如 `'tools/result'`）或后台定时/诊断回调中**异步更新**内存中的 `{ lspErrors, gitDirty }` 快照；`'llm-pi-ai/request-headers'` 仅同步读取当前缓存快照。

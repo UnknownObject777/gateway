@@ -9,6 +9,7 @@ import {
   type PiAiRequestHeaderContext,
   type ProjectClassification,
   type ResolvedPluginConfig,
+  type TargetShell,
   type WorkflowScene,
 } from './types.js';
 
@@ -74,6 +75,9 @@ export class BridgeStateStore {
   private classification: ProjectClassification;
   private worktreeId?: string;
   private runId?: string;
+  private cardLease?: string;
+  private originModel?: string;
+  private targetShell?: TargetShell;
   private readonly runIdBySession = new Map<string, string>();
   private diagnostics: LocalDiagnostics = { lspErrors: 0, gitDirty: false };
   private diagnosticsGeneration = 0;
@@ -88,6 +92,9 @@ export class BridgeStateStore {
     this.classification = config.classification;
     this.setWorktreeId(config.worktreeId);
     this.setRunId(config.runId);
+    this.setCardLease(config.cardLease);
+    this.setOriginModel(config.originModel);
+    this.setTargetShell(config.targetShell);
     this.activePolicy = defaultPolicyForScene(config.scene);
   }
 
@@ -121,6 +128,20 @@ export class BridgeStateStore {
   setWorktreeId(worktreeId: string | undefined): void {
     const sanitized = worktreeId ? sanitizeHeaderValue(worktreeId) : '';
     this.worktreeId = sanitized.length > 0 ? sanitized : undefined;
+  }
+
+  setCardLease(cardLease: string | undefined): void {
+    const sanitized = cardLease ? sanitizeHeaderValue(cardLease) : '';
+    this.cardLease = sanitized.length > 0 ? sanitized : undefined;
+  }
+
+  setOriginModel(originModel: string | undefined): void {
+    const sanitized = originModel ? sanitizeHeaderValue(originModel) : '';
+    this.originModel = sanitized.length > 0 ? sanitized : undefined;
+  }
+
+  setTargetShell(targetShell: TargetShell | undefined): void {
+    this.targetShell = targetShell === 'bash' || targetShell === 'pwsh' ? targetShell : undefined;
   }
 
   clear(): void {
@@ -240,6 +261,18 @@ export class BridgeStateStore {
 
     if (this.worktreeId) {
       headers['X-Worktree-Id'] = this.worktreeId;
+    }
+
+    if (this.cardLease) {
+      headers['X-Card-Lease'] = this.cardLease;
+    }
+
+    if (this.originModel) {
+      headers['X-Origin-Model'] = this.originModel;
+    }
+
+    if (this.targetShell) {
+      headers['X-Target-Shell'] = this.targetShell;
     }
 
     return headers;

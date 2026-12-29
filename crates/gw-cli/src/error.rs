@@ -18,6 +18,12 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Mcp(#[from] gw_mcp::McpError),
 
+    #[error(transparent)]
+    Workflow(#[from] gw_workflow::KanbanError),
+
+    #[error(transparent)]
+    Guards(#[from] gw_guards::GuardError),
+
     #[error("YAML parse/serialize error: {0}")]
     Yaml(#[from] serde_yaml::Error),
 

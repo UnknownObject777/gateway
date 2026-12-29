@@ -360,10 +360,16 @@ async fn verify_models_healthz_and_console(client: &reqwest::Client, base_url: &
         .expect("GET /console");
     assert_eq!(console_resp.status(), 200);
     let html = console_resp.text().await.expect("console html");
-    assert!(html.contains("Agentic AI Gateway — Observability Console"));
-    assert!(html.contains("id=\"probe-healthz\""));
-    assert!(html.contains("id=\"probe-models\""));
-    assert!(html.contains("id=\"probe-mcp\""));
+    if gw_proxy::has_embedded_spa() {
+        assert!(html.contains("<div id=\"app\"></div>"));
+        assert!(html.contains("classList.toggle('light', !isDark)"));
+        assert!(html.contains("Agentic AI Gateway"));
+    } else {
+        assert!(html.contains("Agentic AI Gateway — Observability Console"));
+        assert!(html.contains("id=\"probe-healthz\""));
+        assert!(html.contains("id=\"probe-models\""));
+        assert!(html.contains("id=\"probe-mcp\""));
+    }
     assert!(!html.contains(secret));
 }
 

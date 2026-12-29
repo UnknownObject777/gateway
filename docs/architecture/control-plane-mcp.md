@@ -11,12 +11,17 @@
 ## 1. 模块边界与不变式（Invariants）
 
 1. **双传输统一核心（Single `ControlPlane` Seam）**：
-   - `ControlPlane`（通过 `ControlPlane::new` 或 `ControlPlane::from_runtime(bind_addr, skills_dirs, track_health, telemetry, redactor)` 构造）持有共享配置、只读 `TrackHealthRegistry`、`TelemetrySink` 快照访问器、受限 `skills_dirs` 根目录列表以及共享 `Arc<SecretRedactor>`；通过 `mcp_router(&ControlPlane) -> axum::Router` 挂载 `/mcp`，与 `run_mcp_stdio(url, stdin, stdout, client)` 共享同一套 JSON-RPC 工具语义。
-2. **全量脱敏与路径禁闭**：
+   - `ControlPlane`（通过 `ControlPlane::new` 或 `ControlPlane::from_runtime(bind_addr, skills_dirs, track_health, telemetry, redactor)` 构造，保持 M1 默认仅注册 `gateway_health`、`skills_list`、`skills_read` 三工具；M2 通过 `.with_kanban(Arc<KanbanStore>)` 与 `.with_log_archive(Arc<LogArchiveStore>)` 渐进式挂载）持有共享配置、只读 `TrackHealthRegistry`、`TelemetrySink` 快照访问器、受限 `skills_dirs` 根目录列表以及共享 `Arc<SecretRedactor>`；通过 `mcp_router(&ControlPlane) -> axum::Router` 挂载 `/mcp`，与 `run_mcp_stdio(url, stdin, stdout, client)` 共享同一套 JSON-RPC 工具语义。
+2. **全量脱敏、阻塞隔离与路径禁闭**：
    - 所有 MCP 工具返回文本、结构化 JSON 与错误字符串在序列化出站前**必须**经过 `SecretRedactor::redact` 擦除为 `[GATEWAY_REDACTED_SECRET]`；
+   - **`board_claim` 一次性令牌脱敏顺序不变式**：先擦除卡片其余字段，构造并序列化包含原始 `lease_token` 的一次性响应，**随后立即**调用 `redactor.register_secret(&raw_token)` 注册至运行时擦除器，确保客户端首次认领能拿到有效令牌而后续所有日志/回显均自动擦除该令牌；
+   - 所有同步 `rusqlite` 操作（`KanbanStore`、`LogArchiveStore`）统一通过 `tokio::task::spawn_blocking` 执行，不阻塞异步 Tokio 工作线程；
    - `skills_read` 必须执行严格规范化路径校验，阻断一切目录穿越（`..`、符号链接逃逸、绝对路径越界）。
-3. **M1 范围边界**：
-   - M1 仅交付 `gateway_health`、`skills_list`、`skills_read` 三个核心工具；**Thin Kanban**（`board_*`）、`Blackboard`、长期记忆与多模态 OCR 工具（`vision/understand`、`ocr/document-parse`）归属 M2/M3，不在 M1 注册。
+3. **M1–M2 范围边界**：
+   - 默认实例暴露 3 个 M1 核心工具（`gateway_health`、`skills_list`、`skills_read`）；
+   - 挂载 `with_kanban` 后额外暴露 5 个 **Thin Kanban** 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`）；
+   - 挂载 `with_log_archive` 后额外暴露 `inspect_archived_log(blob_id, start_line, end_line)`；
+   - `Blackboard`、长期记忆与多模态 OCR 工具（`vision/understand`、`ocr/document-parse`）归属 M3，不在 M1/M2 注册。
 
 ---
 
@@ -160,5 +165,19 @@
   3. 强制执行 `MAX_SKILL_BYTES`（`256 KiB` / `262144` 字节）有界读取上限，超出时在有效 UTF-8 边界安全截断并置 `truncated: true`；
   4. 非法名称、越界路径或不存在的技能统一返回带 `isError: true` 与结构化 `{ "error": ..., "kind": ... }` 的 MCP 工具错误（所有返回正文与错误消息均经 `SecretRedactor` 擦除）。
 
+## 4. Milestone 2 按需挂载 MCP 工具契约
+
+1. **Thin Kanban 工具集（需 `ControlPlane::with_kanban(Arc<KanbanStore>)`，详细状态机见 [`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）**：
+   - `board_list_ready({ scene?, include_blocked? })`：返回 `cards`、`blocked_count` 与 `blocked_cards`（全量经 `SecretRedactor` 擦除且不含 `lease_token_hash`）。
+   - `board_claim({ card_id, worktree_id, origin_model_family?, lease_ttl_ms? })`：`worktree_id` 为必填非空字符串；原子认领卡片并签发一次性 `lease_token`，严格遵循 **先构造序列化响应、后 `redactor.register_secret(&raw_token)`** 顺序。
+   - `board_move({ card_id, target_column, lease_token?, origin_model_family?, review_rejected?, reason? })`：校验卡片租约及状态机跃迁；进入 `done` 时自动吊销租约。
+   - `board_block({ card_id, question, choices, allow_freeform?, reason?, lease_token? })`：转入 `backlog_ask` 并写入结构化 `AskBlocker`，同时吊销活跃租约。
+   - `board_complete({ card_id, lease_token?, summary? })`：校验测试/Diff 完结门禁并将卡片移入 `done` 并吊销租约，可选 `summary` 经 `SecretRedactor` 擦除后随响应返回。
+2. **归档日志分页工具（需 `ControlPlane::with_log_archive(Arc<LogArchiveStore>)`，详见 [`runtime-guards.md`](./runtime-guards.md)）**：
+   - `inspect_archived_log({ blob_id, start_line, end_line })`：`start_line` 与 `end_line` 为必填 1-based 整数；按行区间读取本地折叠归档日志，输出内容与路径消息经 `SecretRedactor` 擦除，越界范围或缺失 `blob_id` 返回结构化 `isError: true`。
+
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
+<!-- code-anchor: crates/gw-mcp/src/tools.rs -->
+<!-- code-anchor: crates/gw-workflow/src/lib.rs -->
+<!-- code-anchor: crates/gw-guards/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->

@@ -69,7 +69,7 @@ pub struct CostEstimate {
 }
 
 /// 4-tier LiteLLM-compatible model pricing and capability catalog.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ModelPricingCatalog {
     entries: BTreeMap<String, ModelPriceEntry>,
     lowercase_index: HashMap<String, String>,
