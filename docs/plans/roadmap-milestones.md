@@ -31,21 +31,21 @@
 
 ---
 
-## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（当前阶段）（核心技术辨识度）
+## Milestone 2 (M2)：能力自适应编译器与极薄看板状态机（已完成）（核心技术辨识度）
 
-1. **五大场景状态锁与极薄看板（`workflow` + Thin Kanban）**
-   - 基于内嵌 `SQLite` 实现 `cards` 表（列状态 `Column`、防撞车租约 `Lease`、结构化阻塞提问 `Ask`）与 5 个内置看板 MCP 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`），并基于 `@gateway/ui/agentic` 交付 Open WebUI 风格本地单页 `Thin Kanban` 可视化看板。
-   - 跑通 `ask` / `tutor` / `refactor` / `review` / `migration` 五大场景契约：只读场景下发 `lock_file_edit` 物理阻断写操作，`review` 场景强制跨模型家族异构审查。
-2. **面向模型能力的上下文编译器（`compiler`）**
-   - 守护 Prefix Cache：静态固定 `(模型档位 × 工作流阶段)` 前缀桶，所有动态记忆与提示统一以 `<system-reminder>` 追加在最新 User 消息尾部。
-   - 旗舰档透传极简 `bash`/`edit`；轻量 Flash 档注入 SOP 检查单与强 Schema 虚拟工具，并在出站 SSE 拦截器中安全转义、宏展开为本地 `dsh` 标准 `bash` 命令（Tool Lowering）。
-3. **运行期护栏（`runtime_guards`）**
-   - 入站万行构建/测试日志外科手术折叠（归档原始日志并暴露 `inspect_archived_log(blob_id, range)`）。
-   - 轨迹级“鬼打墙”堆栈指纹检测与三阶破局（复盘提醒 → 单轮借调旗舰模型 Spot Escalation → 挂起卡片呼叫人类）。
+- [x] **五大场景状态锁与极薄看板（`gw-workflow` + Thin Kanban + `@gateway/ui`）**
+  - 基于内嵌 `SQLite` 实现 `cards` 表（列状态 `Column`、防撞车租约 `Lease`、结构化阻塞提问 `Ask`）与 5 个内置看板 MCP 工具（`board_list_ready`、`board_claim`、`board_move`、`board_block`、`board_complete`），并基于 `@gateway/ui/agentic` 交付 Open WebUI 风格本地单页 `Thin Kanban` 可视化看板。
+  - 跑通 `ask` / `tutor` / `refactor` / `review` / `migration` 五大场景契约：只读场景下发 `lock_file_edit` 物理阻断写操作，`review` 场景强制跨模型家族异构审查。
+- [x] **面向模型能力的上下文编译器（`gw-compiler`）**
+  - 守护 Prefix Cache：静态固定 `(模型档位 × 工作流阶段)` 前缀桶，所有动态记忆与提示统一以 `<system-reminder>` 追加在最新 User 消息尾部。
+  - 旗舰档透传极简 `bash`/`edit`；轻量 Flash 档注入 SOP 检查单与强 Schema 虚拟工具，并在出站拦截器中安全转义、宏展开为本地 `dsh` 标准 `bash`/`pwsh` 命令（Tool Lowering）。
+- [x] **运行期护栏（`gw-guards`）**
+  - 入站万行构建/测试日志外科手术折叠（归档原始日志并暴露 `inspect_archived_log(blob_id, start_line, end_line)` 与 `GET /api/blobs/{blob_id}`）。
+  - 轨迹级“鬼打墙”堆栈指纹检测与三阶破局（复盘提醒 → 单轮借调旗舰模型 Spot Escalation → 挂起卡片呼叫人类）。
 
 ---
 
-## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付
+## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付（下一阶段）
 
 1. **双层记忆与密级单向水闸（`memory`）**
    - 抽象统一存储接口，同时适配本地 `SQLite (FTS5 + sqlite-vec)` 与企业级 `PostgreSQL (pgvector)` + `Redis`。
