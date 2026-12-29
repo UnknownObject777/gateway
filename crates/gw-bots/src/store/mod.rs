@@ -19,10 +19,9 @@ use crate::model::{
 use crate::policy::system_epoch_ms;
 use crate::sinks::{DiclPromotionSink, PseudonymRuleSink, RouteOverrideSink};
 
-pub use self::schema::BOTS_SCHEMA_SQL;
 use self::schema::{
     fetch_proposal_required, query_approved_pseudonym_rules, query_approved_route_overrides,
-    query_bot_runs, query_proposals,
+    query_bot_runs, query_proposals, BOTS_SCHEMA_SQL,
 };
 
 /// SQLite-backed store for `bot_proposals`, `bot_runs`, and deterministic 4-category approvals.

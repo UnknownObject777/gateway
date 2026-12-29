@@ -60,19 +60,23 @@ fn rejects_empty_and_control_char_rules_fail_closed_and_tracks_dynamic_counts() 
     for bad in ["", "line1\rline2", "tab\there", "nul\0byte", "bell\x07char"] {
         assert!(
             matches!(
-                p.register_rule(PseudonymRuleKind::Identifier, bad),
+                p.register_rule(PseudonymRuleKind::Literal, bad),
                 Err(EnterpriseError::PseudonymRuleRejected(_))
             ),
             "expected rejection for {bad:?}"
         );
     }
 
-    p.register_rule(PseudonymRuleKind::Identifier, "tbl_payroll_v2")
+    assert_eq!(
+        PseudonymRuleKind::parse_str("identifier").expect("identifier alias"),
+        PseudonymRuleKind::Literal
+    );
+    p.register_rule(PseudonymRuleKind::Literal, "tbl_payroll_v2")
         .expect("register dynamic rule");
     assert_eq!(p.pattern_count(), 3);
     assert_eq!(p.approved_dynamic_rules_count(), 1);
 
-    p.register_rule(PseudonymRuleKind::Identifier, "tbl_payroll_v2")
+    p.register_rule(PseudonymRuleKind::Literal, "tbl_payroll_v2")
         .expect("duplicate idempotent");
     assert_eq!(p.pattern_count(), 3);
     assert_eq!(p.approved_dynamic_rules_count(), 1);

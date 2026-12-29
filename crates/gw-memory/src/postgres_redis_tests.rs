@@ -1,198 +1,66 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+#[path = "postgres_redis_fake.rs"]
+mod fake;
 
 use gw_core::{ProjectClassification, RouteTrustLevel, WorkflowScene};
-use gw_vault::SecretRedactor;
 
+use self::fake::{build_fake_store, wrap_fake_store, FakePgAndRedis};
 use super::*;
 use crate::domain::{MemoryKind, SluiceWatermark};
-use crate::embedder::DeterministicHashEmbedder;
 
-#[derive(Default)]
-struct FakePgAndRedis {
-    memories: Mutex<Vec<(MemoryRecord, String)>>,
-    last_search: Mutex<Option<PgSearchParams>>,
-    blackboard: Mutex<Vec<BlackboardEntry>>,
-    pg_batch_reads: Mutex<u64>,
-    redis_kv: Mutex<HashMap<String, (String, u64)>>,
-    redis_del_log: Mutex<Vec<String>>,
-    fail_pg_error: Mutex<Option<String>>,
-    fail_redis_error: Mutex<Option<String>>,
-}
-
-impl PgBackendOps for FakePgAndRedis {
-    fn upsert_memory(
-        &self,
-        record: MemoryRecord,
-        vector_literal: String,
-    ) -> MemoryFuture<'_, MemoryRecord> {
-        Box::pin(async move {
-            if let Some(err) = self.fail_pg_error.lock().expect("lock").clone() {
-                return Err(MemoryError::Postgres(err));
-            }
-            self.memories
-                .lock()
-                .expect("lock")
-                .push((record.clone(), vector_literal));
-            Ok(record)
-        })
-    }
-
-    fn search_memories(&self, params: PgSearchParams) -> MemoryFuture<'_, Vec<ScoredMemory>> {
-        Box::pin(async move {
-            if let Some(err) = self.fail_pg_error.lock().expect("lock").clone() {
-                return Err(MemoryError::Postgres(err));
-            }
-            *self.last_search.lock().expect("lock") = Some(params.clone());
-            let guard = self.memories.lock().expect("lock");
-            let hits = guard
-                .iter()
-                .filter(|(m, _)| {
-                    params
-                        .allowed_classifications
-                        .iter()
-                        .any(|c| c == m.classification.as_header_value())
-                })
-                .map(|(m, _)| ScoredMemory {
-                    record: m.clone(),
-                    score: 0.9,
-                    lexical_score: 0.9,
-                    vector_score: 0.9,
-                })
-                .collect();
-            Ok(hits)
-        })
-    }
-
-    fn mark_stale<'a>(&'a self, _memory_ids: &'a [String], _now_ms: i64) -> MemoryFuture<'a, u64> {
-        Box::pin(async { Ok(0) })
-    }
-
-    fn list_anchors(&self) -> MemoryFuture<'_, Vec<MemoryAnchorCandidate>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn upsert_blackboard(&self, entry: BlackboardEntry) -> MemoryFuture<'_, BlackboardEntry> {
-        Box::pin(async move {
-            self.blackboard.lock().expect("lock").push(entry.clone());
-            Ok(entry)
-        })
-    }
-
-    fn fetch_active_batch_blackboard<'a>(
-        &'a self,
-        batch_id: &'a str,
-        now_ms: i64,
-    ) -> MemoryFuture<'a, Vec<BlackboardEntry>> {
-        Box::pin(async move {
-            *self.pg_batch_reads.lock().expect("lock") += 1;
-            let guard = self.blackboard.lock().expect("lock");
-            Ok(guard
-                .iter()
-                .filter(|e| e.batch_id == batch_id && !e.archived && e.expires_at_ms > now_ms)
-                .cloned()
-                .collect())
-        })
-    }
-
-    fn query_blackboard<'a>(
-        &'a self,
-        _query: &'a BlackboardQuery,
-        _allowed_classifications: Vec<String>,
-    ) -> MemoryFuture<'a, Vec<BlackboardEntry>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn prune_blackboard<'a>(
-        &'a self,
-        now_ms: i64,
-        completed_branches: &'a [String],
-    ) -> MemoryFuture<'a, (u64, Vec<String>)> {
-        let branches = completed_branches.to_vec();
-        Box::pin(async move {
-            let mut guard = self.blackboard.lock().expect("lock");
-            let mut count = 0_u64;
-            let mut batches = Vec::new();
-            for entry in guard.iter_mut() {
-                if !entry.archived
-                    && (entry.expires_at_ms <= now_ms
-                        || entry
-                            .branch_name
-                            .as_ref()
-                            .is_some_and(|b| branches.contains(b)))
-                {
-                    entry.archived = true;
-                    count += 1;
-                    batches.push(entry.batch_id.clone());
-                }
-            }
-            Ok((count, batches))
-        })
-    }
-
-    fn stats(&self, _now_ms: i64) -> MemoryFuture<'_, MemoryStats> {
-        Box::pin(async { Ok(MemoryStats::default()) })
+fn bb_input(
+    id: &str,
+    batch_id: &str,
+    branch: &str,
+    cls: ProjectClassification,
+    ttl_ms: i64,
+) -> PostBlackboardInput {
+    PostBlackboardInput {
+        id: Some(id.to_string()),
+        batch_id: batch_id.to_string(),
+        worktree_id: format!("wt_{id}"),
+        branch_name: Some(branch.to_string()),
+        classification: cls,
+        summary: format!("change {id}"),
+        affected_paths: vec![],
+        ttl_ms,
+        now_ms: 10_000,
     }
 }
 
-impl BlackboardRedisCache for FakePgAndRedis {
-    fn get_json<'a>(&'a self, key: &'a str) -> MemoryFuture<'a, Option<String>> {
-        Box::pin(async move {
-            if let Some(err) = self.fail_redis_error.lock().expect("lock").clone() {
-                return Err(MemoryError::Redis(err));
-            }
-            Ok(self
-                .redis_kv
-                .lock()
-                .expect("lock")
-                .get(key)
-                .map(|(v, _)| v.clone()))
-        })
-    }
-
-    fn psetex_json<'a>(
-        &'a self,
-        key: &'a str,
-        ttl_ms: u64,
-        payload: &'a str,
-    ) -> MemoryFuture<'a, ()> {
-        Box::pin(async move {
-            self.redis_kv
-                .lock()
-                .expect("lock")
-                .insert(key.to_string(), (payload.to_string(), ttl_ms));
-            Ok(())
-        })
-    }
-
-    fn del_keys<'a>(&'a self, keys: &'a [String]) -> MemoryFuture<'a, ()> {
-        let ks = keys.to_vec();
-        Box::pin(async move {
-            let mut kv = self.redis_kv.lock().expect("lock");
-            let mut log = self.redis_del_log.lock().expect("lock");
-            for k in ks {
-                kv.remove(&k);
-                log.push(k);
-            }
-            Ok(())
-        })
+fn mem_query(
+    cls: ProjectClassification,
+    trust: RouteTrustLevel,
+    query: &str,
+    project_id: Option<&str>,
+    kinds: Option<Vec<MemoryKind>>,
+    scene: Option<WorkflowScene>,
+) -> MemorySearchQuery {
+    MemorySearchQuery {
+        watermark: SluiceWatermark::new(cls, trust),
+        query: query.to_string(),
+        project_id: project_id.map(ToOwned::to_owned),
+        kinds,
+        scene,
+        include_stale: false,
+        limit: 3,
     }
 }
 
-fn build_fake_store() -> (Arc<FakePgAndRedis>, Arc<dyn MemoryBackend>) {
-    let fake = Arc::new(FakePgAndRedis::default());
-    let redactor = Arc::new(SecretRedactor::new());
-    redactor
-        .register_secret("dummy-pg-secret-999")
-        .expect("register secret");
-    let embedder: Arc<dyn EmbeddingProvider> = Arc::new(DeterministicHashEmbedder::default());
-    let store: Arc<dyn MemoryBackend> = Arc::new(PostgresRedisMemoryStore::with_backends(
-        Arc::clone(&fake) as Arc<dyn PgBackendOps>,
-        Some(Arc::clone(&fake) as Arc<dyn BlackboardRedisCache>),
-        redactor,
-        embedder,
-    ));
-    (fake, store)
+fn bb_query(
+    cls: ProjectClassification,
+    trust: RouteTrustLevel,
+    batch_id: &str,
+    now_ms: i64,
+) -> BlackboardQuery {
+    BlackboardQuery {
+        watermark: SluiceWatermark::new(cls, trust),
+        batch_id: Some(batch_id.to_string()),
+        exclude_worktree_id: None,
+        include_archived: false,
+        now_ms,
+    }
 }
 
 #[tokio::test]
@@ -219,29 +87,20 @@ async fn postgres_redis_store_pushes_sluice_sql_and_scrubs_memories() {
         .expect("record pg memory");
 
     let hits = store
-        .search_memories(MemorySearchQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::SecretL3,
-                RouteTrustLevel::Verified3rd,
-            ),
-            query: "pgvector classification".to_string(),
-            project_id: Some("ent_proj".to_string()),
-            kinds: Some(vec![MemoryKind::Pitfall]),
-            scene: Some(WorkflowScene::Review),
-            include_stale: false,
-            limit: 3,
-        })
+        .search_memories(mem_query(
+            ProjectClassification::SecretL3,
+            RouteTrustLevel::Verified3rd,
+            "pgvector classification",
+            Some("ent_proj"),
+            Some(vec![MemoryKind::Pitfall]),
+            Some(WorkflowScene::Review),
+        ))
         .await
         .expect("search pg memories");
     assert_eq!(hits.len(), 1);
     assert!(!hits[0].record.error_pattern.contains("dummy-pg-secret-999"));
 
-    let captured = fake
-        .last_search
-        .lock()
-        .expect("lock")
-        .clone()
-        .expect("captured search");
+    let captured = fake.last_search.lock().expect("lock").clone().expect("hit");
     assert_eq!(
         captured.allowed_classifications,
         vec!["public_L1".to_string(), "internal_L2".to_string()]
@@ -253,26 +112,17 @@ async fn postgres_redis_store_pushes_sluice_sql_and_scrubs_memories() {
         .is_some_and(|v| v.starts_with('[') && v.ends_with(']')));
 
     store
-        .search_memories(MemorySearchQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::SecretL3,
-                RouteTrustLevel::Verified3rd,
-            ),
-            query: " :: ** () ".to_string(),
-            project_id: Some("ent_proj".to_string()),
-            kinds: None,
-            scene: None,
-            include_stale: false,
-            limit: 3,
-        })
+        .search_memories(mem_query(
+            ProjectClassification::SecretL3,
+            RouteTrustLevel::Verified3rd,
+            " :: ** () ",
+            Some("ent_proj"),
+            None,
+            None,
+        ))
         .await
         .expect("punctuation-only pg query must succeed");
-    let punct_captured = fake
-        .last_search
-        .lock()
-        .expect("lock")
-        .clone()
-        .expect("captured punctuation search");
+    let punct_captured = fake.last_search.lock().expect("lock").clone().expect("hit");
     assert_eq!(punct_captured.tsquery, "");
     assert_eq!(punct_captured.query_dim, Some(64));
 }
@@ -287,17 +137,7 @@ async fn postgres_redis_store_enforces_redis_cache_ttl_invalidation_and_watermar
         ("bb_3", ProjectClassification::SecretL3, 500_000, "feat/c"),
     ] {
         store
-            .post_blackboard(PostBlackboardInput {
-                id: Some(id.to_string()),
-                batch_id: "batch_ent".to_string(),
-                worktree_id: format!("wt_{id}"),
-                branch_name: Some(branch.to_string()),
-                classification: cls,
-                summary: format!("change {id}"),
-                affected_paths: vec![],
-                ttl_ms,
-                now_ms: 10_000,
-            })
+            .post_blackboard(bb_input(id, "batch_ent", branch, cls, ttl_ms))
             .await
             .expect("post blackboard");
     }
@@ -305,16 +145,12 @@ async fn postgres_redis_store_enforces_redis_cache_ttl_invalidation_and_watermar
 
     // Miss -> PSETEX with min_remaining (120_000 - 5_000 = 115_000) and withhold L3 for Verified3rd
     let l2_list = store
-        .list_blackboard(BlackboardQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::SecretL3,
-                RouteTrustLevel::Verified3rd,
-            ),
-            batch_id: Some("batch_ent".to_string()),
-            exclude_worktree_id: None,
-            include_archived: false,
-            now_ms: 15_000,
-        })
+        .list_blackboard(bb_query(
+            ProjectClassification::SecretL3,
+            RouteTrustLevel::Verified3rd,
+            "batch_ent",
+            15_000,
+        ))
         .await
         .expect("list miss -> populate cache");
     assert_eq!(l2_list.len(), 2);
@@ -330,16 +166,12 @@ async fn postgres_redis_store_enforces_redis_cache_ttl_invalidation_and_watermar
 
     // Hit -> UntrustedRelay still sees ONLY PublicL1 without touching Postgres
     let relay_list = store
-        .list_blackboard(BlackboardQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::SecretL3,
-                RouteTrustLevel::UntrustedRelay,
-            ),
-            batch_id: Some("batch_ent".to_string()),
-            exclude_worktree_id: None,
-            include_archived: false,
-            now_ms: 15_000,
-        })
+        .list_blackboard(bb_query(
+            ProjectClassification::SecretL3,
+            RouteTrustLevel::UntrustedRelay,
+            "batch_ent",
+            15_000,
+        ))
         .await
         .expect("list hit with untrusted relay sluice");
     assert_eq!(*fake.pg_batch_reads.lock().expect("lock"), 1);
@@ -348,16 +180,12 @@ async fn postgres_redis_store_enforces_redis_cache_ttl_invalidation_and_watermar
 
     // Post-cache expiry check at t=135_000 filters out bb_2 (expires at 130_000)
     let after_bb2_expiry = store
-        .list_blackboard(BlackboardQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::SecretL3,
-                RouteTrustLevel::Verified3rd,
-            ),
-            batch_id: Some("batch_ent".to_string()),
-            exclude_worktree_id: None,
-            include_archived: false,
-            now_ms: 135_000,
-        })
+        .list_blackboard(bb_query(
+            ProjectClassification::SecretL3,
+            RouteTrustLevel::Verified3rd,
+            "batch_ent",
+            135_000,
+        ))
         .await
         .expect("list hit after bb_2 expiry");
     assert_eq!(after_bb2_expiry.len(), 1);
@@ -380,31 +208,23 @@ async fn postgres_redis_store_enforces_redis_cache_ttl_invalidation_and_watermar
 async fn postgres_redis_store_caps_blackboard_redis_cache_ttl_at_five_minutes() {
     let (fake, store) = build_fake_store();
     store
-        .post_blackboard(PostBlackboardInput {
-            id: Some("bb_long".to_string()),
-            batch_id: "batch_cap".to_string(),
-            worktree_id: "wt_long".to_string(),
-            branch_name: Some("feat/long".to_string()),
-            classification: ProjectClassification::PublicL1,
-            summary: "long-lived broadcast".to_string(),
-            affected_paths: vec![],
-            ttl_ms: 900_000,
-            now_ms: 10_000,
-        })
+        .post_blackboard(bb_input(
+            "bb_long",
+            "batch_cap",
+            "feat/long",
+            ProjectClassification::PublicL1,
+            900_000,
+        ))
         .await
         .expect("post long-lived blackboard");
 
     let hits = store
-        .list_blackboard(BlackboardQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::PublicL1,
-                RouteTrustLevel::UntrustedRelay,
-            ),
-            batch_id: Some("batch_cap".to_string()),
-            exclude_worktree_id: None,
-            include_archived: false,
-            now_ms: 15_000,
-        })
+        .list_blackboard(bb_query(
+            ProjectClassification::PublicL1,
+            RouteTrustLevel::UntrustedRelay,
+            "batch_cap",
+            15_000,
+        ))
         .await
         .expect("list blackboard");
     assert_eq!(hits.len(), 1);
@@ -435,29 +255,15 @@ async fn postgres_redis_store_scrubs_active_batch_before_writing_to_redis_cache(
         created_at_ms: 10_000,
     });
 
-    let redactor = Arc::new(SecretRedactor::new());
-    redactor
-        .register_secret(post_write_secret)
-        .expect("register post-write secret");
-    let embedder: Arc<dyn EmbeddingProvider> = Arc::new(DeterministicHashEmbedder::default());
-    let store: Arc<dyn MemoryBackend> = Arc::new(PostgresRedisMemoryStore::with_backends(
-        Arc::clone(&fake) as Arc<dyn PgBackendOps>,
-        Some(Arc::clone(&fake) as Arc<dyn BlackboardRedisCache>),
-        redactor,
-        embedder,
-    ));
+    let store = wrap_fake_store(Arc::clone(&fake), post_write_secret);
 
     let hits = store
-        .list_blackboard(BlackboardQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::InternalL2,
-                RouteTrustLevel::Verified3rd,
-            ),
-            batch_id: Some("batch_scrub".to_string()),
-            exclude_worktree_id: None,
-            include_archived: false,
-            now_ms: 15_000,
-        })
+        .list_blackboard(bb_query(
+            ProjectClassification::InternalL2,
+            RouteTrustLevel::Verified3rd,
+            "batch_scrub",
+            15_000,
+        ))
         .await
         .expect("populate redis cache from legacy pg row");
     assert_eq!(hits.len(), 1);
@@ -484,18 +290,14 @@ async fn postgres_redis_store_scrubs_runtime_postgres_and_redis_errors() {
         Some("auth error for password=dummy-pg-secret-999 on query".to_string());
 
     let pg_err = store
-        .search_memories(MemorySearchQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::PublicL1,
-                RouteTrustLevel::UntrustedRelay,
-            ),
-            query: "test".to_string(),
-            project_id: None,
-            kinds: None,
-            scene: None,
-            include_stale: false,
-            limit: 5,
-        })
+        .search_memories(mem_query(
+            ProjectClassification::PublicL1,
+            RouteTrustLevel::UntrustedRelay,
+            "test",
+            None,
+            None,
+            None,
+        ))
         .await
         .expect_err("expected pg failure");
     let pg_msg = pg_err.to_string();
@@ -507,16 +309,12 @@ async fn postgres_redis_store_scrubs_runtime_postgres_and_redis_errors() {
         Some("NOAUTH redis://:dummy-pg-secret-999@127.0.0.1:6379".to_string());
 
     let redis_err = store
-        .list_blackboard(BlackboardQuery {
-            watermark: SluiceWatermark::new(
-                ProjectClassification::InternalL2,
-                RouteTrustLevel::Verified3rd,
-            ),
-            batch_id: Some("batch_err".to_string()),
-            exclude_worktree_id: None,
-            include_archived: false,
-            now_ms: 1_000,
-        })
+        .list_blackboard(bb_query(
+            ProjectClassification::InternalL2,
+            RouteTrustLevel::Verified3rd,
+            "batch_err",
+            1_000,
+        ))
         .await
         .expect_err("expected redis failure");
     let redis_msg = redis_err.to_string();

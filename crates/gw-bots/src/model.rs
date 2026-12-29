@@ -1,6 +1,6 @@
 use std::fmt;
 
-use gw_core::{ProjectClassification, WorkflowScene};
+use gw_core::{ProjectClassification, PseudonymRuleKind, WorkflowScene};
 use serde::{Deserialize, Serialize};
 
 use crate::error::BotError;
@@ -202,34 +202,6 @@ pub struct DiclPromotionPayload {
 
 fn default_project_id() -> String {
     "default".to_string()
-}
-
-/// Rule kind for `Reversible Pseudonymization` dictionary expansion (`approved_pseudonym_rules`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PseudonymRuleKind {
-    Literal,
-    Domain,
-}
-
-impl PseudonymRuleKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Literal => "literal",
-            Self::Domain => "domain",
-        }
-    }
-
-    pub fn parse_str(raw: &str) -> Result<Self, BotError> {
-        match raw.trim() {
-            "literal" => Ok(Self::Literal),
-            "domain" => Ok(Self::Domain),
-            other => Err(BotError::InvalidInput(format!(
-                "unknown pseudonym rule_kind '{other}'"
-            ))),
-        }
-    }
 }
 
 /// Structured `pseudonym_rule` proposal payload.

@@ -109,7 +109,7 @@ X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 
 ---
 
-## 5. 技术栈、M1 集成契约面与项目目录蓝图
+## 5. 技术栈、已落地集成契约面与项目目录蓝图
 
 统一采用 **Rust**（`Axum` + `Tokio` + `Tower` + `rmcp` + `Rusqlite` + `keyring` + `aho-corasick` + `casbin-rs`，参见 [`ADR-0004`](../adr/0004-rust-axum-microkernel.md)）构建单二进制双平面微内核网关，伴侣桥接插件采用 TypeScript 编写：
 
@@ -117,31 +117,37 @@ X-Route-Trust-Level: verified_3rd | untrusted_relay | intranet_private
 gateway/
 ├── Cargo.toml                            # Rust workspace 根清单（unsafe_code = "forbid"）
 ├── crates/
-│   ├── gw-core/src/lib.rs                # 领域枚举、IR、Config（含 GuardConfig）、定价目录、健康注册表与遥测管道
+│   ├── gw-core/src/lib.rs                # 领域枚举（含 PseudonymRuleKind）、IR、Config、定价目录、健康注册表与遥测管道
 │   ├── gw-vault/src/lib.rs               # VaultUri、SecretProvider seam、CredentialBroker 与 StreamingRedactor
 │   ├── gw-workflow/src/lib.rs            # M2 Thin Kanban 状态机、Card Lease 校验与跨模型家族异构审查选择
 │   ├── gw-compiler/src/lib.rs            # M2 Capability-Adaptive Compiler、Prefix Cache 与 Tool Lowering
 │   ├── gw-guards/src/lib.rs              # M2 Tool Output Folding、LogArchiveStore 与 ThrashingTracker
+│   ├── gw-memory/src/lib.rs              # M3 双层分级记忆（SQLite FTS5 / pgvector+Redis）、Blackboard、SleepCycleWorker 与 SluiceWatermark
+│   ├── gw-bots/src/lib.rs                # M3 Scavenger Bot 5 角色运行时、非阻塞 BotEventBus、空闲退避与四分类 ProposalStore
+│   ├── gw-enterprise/src/lib.rs          # M3 企业治理接缝（OIDC/JWKS、Casbin 五元组、QuotaLedger、ReversiblePseudonymizer、OtelTracer）
 │   ├── gw-proxy/src/lib.rs               # Compute Plane（/v1/chat/completions、/v1/models、/healthz、/api/kanban/*、/api/blobs/*、SPA）
 │   ├── gw-mcp/src/lib.rs                 # Control Plane（Streamable HTTP /mcp 含 M1+M2 工具集与 stdio 桥接核心）
 │   └── gw-cli/src/main.rs                # 单二进制 gw CLI（serve / attach / secret / report / mcp-stdio）
-├── configs/                              # gateway.example.yaml、model_prices_trimmed.json 与 [M3] casbin_policy.csv
+├── configs/                              # gateway.example.yaml、model_prices_trimmed.json、casbin_model.conf 与 casbin_policy.csv
 ├── deploy/
-│   └── docker-compose.dev.yml            # M1 本地可复现一键开发栈（gateway + mock/sandbox profile）
+│   └── docker-compose.dev.yml            # 本地可复现一键开发栈（gateway + mock/sandbox/pgvector/redis profile）
 ├── companion/
 │   └── dsh-plugin-gateway-bridge/        # TypeScript Cordis 伴侣插件（Header 注入、Fetch 策略捕获与跨平台物理锁）
 └── web/                                  # M2 @gateway/ui 组件库与 @gateway/console SPA（编译嵌入 gw-proxy）
 ```
 
-### 5.1 M1–M2 已落地集成契约面（`HEAD`）
+### 5.1 M1–M3 Wave 1 已落地集成契约面（`HEAD`）
 
-Milestone 1 双平面最小闭环与 Milestone 2 能力自适应编译/极薄看板闭环已全量集成并同步至以下子系统专题契约：
+Milestone 1 双平面最小闭环、Milestone 2 能力自适应编译/极薄看板闭环及 Milestone 3 Wave 1 认知记忆/拾荒机器人/企业治理底层模块接缝已全量落地并同步至以下子系统专题契约：
 
-* **`gw-core`（[`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)）**：定义 `WorkflowScene`、`HarnessPolicy`、Fail-Closed `ProjectClassification`、`RouteTrustLevel`、`ActiveTier`、`GatewayConfig` / `TrackConfig` / `ModelAliasConfig`（含 `tier`/`model_family`）/ `GuardConfig`、`ChatRequestIr` / `StreamChunkIr`、4 级回退 `ModelPricingCatalog`、`TrackHealthRegistry`、`TelemetrySink`（`PRAGMA busy_timeout = 5000;` 先于 WAL）与预留 Tower 洋葱圈钩子。
+* **`gw-core`（[`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)）**：定义 `WorkflowScene`、`HarnessPolicy`、Fail-Closed `ProjectClassification`、`RouteTrustLevel`、`ActiveTier`、规范统一 `PseudonymRuleKind`（`Literal | Domain`）、`GatewayConfig` / `TrackConfig` / `ModelAliasConfig`（含 `tier`/`model_family`）/ `GuardConfig`、`ChatRequestIr` / `StreamChunkIr`、4 级回退 `ModelPricingCatalog`、`TrackHealthRegistry`、`TelemetrySink`（`PRAGMA busy_timeout = 5000;` 先于 WAL）与预留 Tower 洋葱圈钩子。
 * **`gw-vault`（[`credential-broker.md`](./credential-broker.md)）**：定义 `VaultUri::parse`、`SecretProvider`、`CredentialBroker` 以及无锁读 `SecretRedactor` / 原始待扫描 `pending` 缓冲 `StreamingRedactor`。
 * **`gw-workflow`（[`thin-kanban-workflow.md`](./thin-kanban-workflow.md)）**：定义 SQLite `cards` 极薄看板状态机、单次 SHA-256 哈希租约校验、场景/密级绑定及 `review` 跨模型家族异构候选选择。
 * **`gw-compiler`（[`capability-compiler.md`](./capability-compiler.md)）**：定义 `AdaptiveCompiler`（`FlagshipMinimal` vs `FlashGuided`）、Prefix Cache 静态前缀锁定、`VirtualToolAccumulator` 与流式/非流式 `bash`/`pwsh` 宏降级转义。
 * **`gw-guards`（[`runtime-guards.md`](./runtime-guards.md)）**：定义 `LogArchiveStore`（`blob://` 行区间查询）与 `Tool Output Folding`、`ThrashingTracker` 三阶评估（Stage 2 `Spot Escalation` / Stage 3 `suspend_thrashing`）。
+* **`gw-memory`（[`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md)）**：定义 `MemoryBackend`、`SluiceWatermark` 双水位防泄密上下文、个人版 `SqliteMemoryStore`（`FTS5` + 余弦混合重排）与企业版 `PostgresRedisMemoryStore`（`pgvector` + Redis `Blackboard` 缓存）、确定性/HTTP `EmbeddingProvider` 及异步 `SleepCycleWorker`。
+* **`gw-bots`（[`scavenger-bots-and-flywheel.md`](./scavenger-bots-and-flywheel.md)）**：定义非阻塞 `BotEventBus`、`ForegroundActivityTracker` / `ScavengerPolicy` 空闲退避、四分类确定性审批 `ProposalStore`、`ScavengerBotRuntime` 五大岗位编排以及 `ShadowReplayHook` / `CanaryTransport` 接缝。
+* **`gw-enterprise`（[`enterprise-governance-and-dlp.md`](./enterprise-governance-and-dlp.md)）**：定义纯 Rust `OidcAuthenticator`、五元组 `CasbinGovernor`（配 `configs/casbin_model.conf` 与 `configs/casbin_policy.csv`）、双后端三维滑动窗口 `QuotaLedger`、词法级 JSON 安全 `ReversiblePseudonymizer` / `StreamingPseudonymRestorer` 以及零明文 `OtelTracer`。
 * **`gw-proxy`（[`compute-plane-proxy.md`](./compute-plane-proxy.md)）**：暴露 `ProxyRuntime`、`ProxyState`、`router(ProxyState)`、`serve` / `serve_with_state`；实现 6 步 M2 `POST /v1/chat/completions` 流水线、`ToolLoweringStream`、`/api/kanban/cards*` 与 `/api/blobs/{blob_id}` 环回 REST、`/v1/models`、`/healthz` 以及 `build.rs` `HAS_EMBEDDED_SPA` 静态嵌入（`CONSOLE_HTML` 回退）。
 * **`gw-mcp` & `gw-cli`（[`control-plane-mcp.md`](./control-plane-mcp.md)）**：通过 `ControlPlane` 与 `mcp_router` 暴露 Streamable HTTP `ANY /mcp`（默认 M1 3 工具 + 按需挂载 M2 `board_*` 5 工具及 `inspect_archived_log`）与 `gw mcp-stdio`；`gw serve` 共享 `KanbanStore`、`LogArchiveStore`、`ThrashingTracker` 与 `AdaptiveCompiler`。
 * **`dsh-plugin-gateway-bridge` & `web/`（[`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)、[`ui-design-system.md`](./ui-design-system.md)）**：支持 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell` 与 `suspend_thrashing` 物理锁定恢复；`@gateway/ui` 与 `@gateway/console` 编译后随 `gw` 单二进制嵌入交付。
@@ -160,12 +166,17 @@ Milestone 1 双平面最小闭环与 Milestone 2 能力自适应编译/极薄看
 <!-- code-anchor: crates/gw-workflow/src/lib.rs -->
 <!-- code-anchor: crates/gw-compiler/src/lib.rs -->
 <!-- code-anchor: crates/gw-guards/src/lib.rs -->
+<!-- code-anchor: crates/gw-memory/src/lib.rs -->
+<!-- code-anchor: crates/gw-bots/src/lib.rs -->
+<!-- code-anchor: crates/gw-enterprise/src/lib.rs -->
 <!-- code-anchor: crates/gw-proxy/src/lib.rs -->
 <!-- code-anchor: crates/gw-mcp/src/lib.rs -->
 <!-- code-anchor: crates/gw-cli/src/main.rs -->
 <!-- code-anchor: crates/gw-cli/src/serve.rs -->
 <!-- code-anchor: configs/gateway.example.yaml -->
 <!-- code-anchor: configs/model_prices_trimmed.json -->
+<!-- code-anchor: configs/casbin_model.conf -->
+<!-- code-anchor: configs/casbin_policy.csv -->
 <!-- code-anchor: deploy/docker-compose.dev.yml -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/package.json -->
 <!-- code-anchor: companion/dsh-plugin-gateway-bridge/src/index.ts -->

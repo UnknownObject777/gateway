@@ -15,8 +15,8 @@ pub use config::{
     ServerConfig, StorageConfig, TrackConfig, VaultConfig,
 };
 pub use domain::{
-    ActiveTier, HarnessPolicy, HealthStatus, ProjectClassification, RouteTrustLevel,
-    StreamOptionsMode, WorkflowScene,
+    ActiveTier, HarnessPolicy, HealthStatus, ProjectClassification, PseudonymRuleKind,
+    RouteTrustLevel, StreamOptionsMode, WorkflowScene,
 };
 pub use error::CoreError;
 pub use health::{

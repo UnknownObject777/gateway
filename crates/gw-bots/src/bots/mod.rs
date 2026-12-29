@@ -1,6 +1,8 @@
+pub(crate) mod canary_transport;
 pub(crate) mod flywheel_eval;
 pub(crate) mod memory_gardener;
 pub(crate) mod secops_auditor;
+pub(crate) mod shadow_replay;
 pub(crate) mod skill_smith;
 pub(crate) mod sre_finops;
 
@@ -21,15 +23,13 @@ use crate::policy::{ForegroundActivityTracker, ScavengerPolicy};
 use crate::sinks::{InMemoryMaintenanceTarget, MemoryMaintenanceTarget};
 use crate::store::ProposalStore;
 
-use self::flywheel_eval::{
-    FlywheelEvalBot, ShadowReplayCase, ShadowReplayHook, ShadowReplaySummary,
-};
+use self::canary_transport::{CanaryProbeTarget, CanaryTransport, MockCanaryTransport};
+use self::flywheel_eval::FlywheelEvalBot;
 use self::memory_gardener::MemoryGardenerBot;
 use self::secops_auditor::{SecOpsAuditorBot, SecOpsAuditorConfig};
+use self::shadow_replay::{ShadowReplayCase, ShadowReplayHook, ShadowReplaySummary};
 use self::skill_smith::{SkillSmithBot, SkillSmithConfig};
-use self::sre_finops::{
-    CanaryProbeTarget, CanaryTransport, MockCanaryTransport, SreFinOpsBot, SreFinOpsConfig,
-};
+use self::sre_finops::{SreFinOpsBot, SreFinOpsConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BotStepStats {
@@ -224,11 +224,7 @@ impl ScavengerBotRuntime {
         force: bool,
         now_ms: i64,
     ) -> Result<BotCycleReport, BotError> {
-        let selected_bots: Vec<BotKind> = match filter {
-            Some(kind) => vec![kind],
-            None => BotKind::ALL.to_vec(),
-        };
-
+        let selected_bots = filter.map_or_else(|| BotKind::ALL.to_vec(), |kind| vec![kind]);
         let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
         if !force && !self.policy.can_scavenge(&self.activity_tracker, now_u64) {
             return self.record_deferred_runs(selected_bots, now_ms);

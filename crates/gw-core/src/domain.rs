@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
@@ -156,6 +158,43 @@ pub enum StreamOptionsMode {
     Never,
 }
 
+/// Rule kind for `Reversible Pseudonymization` dictionary entries and approved dynamic rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PseudonymRuleKind {
+    /// Business identifier, table name, or literal token (`gw_ident_0001`).
+    #[serde(alias = "identifier")]
+    Literal,
+    /// Internal domain or hostname (`gw_dom_0001.example`).
+    Domain,
+}
+
+impl PseudonymRuleKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Literal => "literal",
+            Self::Domain => "domain",
+        }
+    }
+
+    /// Parses `"literal"` / `"identifier"` -> [`Self::Literal`] and `"domain"` -> [`Self::Domain`],
+    /// failing closed with [`CoreError::InvalidPseudonymRuleKind`] on any unknown value.
+    pub fn parse_str(raw: &str) -> Result<Self, CoreError> {
+        match raw.trim() {
+            "literal" | "identifier" => Ok(Self::Literal),
+            "domain" => Ok(Self::Domain),
+            other => Err(CoreError::InvalidPseudonymRuleKind(other.to_string())),
+        }
+    }
+}
+
+impl fmt::Display for PseudonymRuleKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Health payload returned by `GET /healthz` and `gateway_health`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthStatus {
@@ -198,5 +237,46 @@ impl HealthStatus {
         status.tracks = tracks;
         status.telemetry = telemetry;
         status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pseudonym_rule_kind_unifies_literal_and_identifier_aliases_fail_closed() {
+        assert_eq!(PseudonymRuleKind::Literal.as_str(), "literal");
+        assert_eq!(PseudonymRuleKind::Domain.as_str(), "domain");
+        assert_eq!(PseudonymRuleKind::Literal.to_string(), "literal");
+        assert_eq!(PseudonymRuleKind::Domain.to_string(), "domain");
+
+        assert_eq!(
+            PseudonymRuleKind::parse_str("literal").expect("literal"),
+            PseudonymRuleKind::Literal
+        );
+        assert_eq!(
+            PseudonymRuleKind::parse_str("identifier").expect("identifier alias"),
+            PseudonymRuleKind::Literal
+        );
+        assert_eq!(
+            PseudonymRuleKind::parse_str("domain").expect("domain"),
+            PseudonymRuleKind::Domain
+        );
+        assert!(PseudonymRuleKind::parse_str("LITERAL").is_err());
+        assert!(PseudonymRuleKind::parse_str("regex").is_err());
+
+        assert_eq!(
+            serde_json::to_string(&PseudonymRuleKind::Literal).expect("ser literal"),
+            "\"literal\""
+        );
+        assert_eq!(
+            serde_json::from_str::<PseudonymRuleKind>("\"identifier\"").expect("de alias"),
+            PseudonymRuleKind::Literal
+        );
+        assert_eq!(
+            serde_json::from_str::<PseudonymRuleKind>("\"domain\"").expect("de domain"),
+            PseudonymRuleKind::Domain
+        );
     }
 }

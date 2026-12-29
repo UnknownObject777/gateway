@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use aho_corasick::{AhoCorasick, MatchKind};
+use gw_core::PseudonymRuleKind;
 
-use crate::pseudonym::{PseudonymRuleKind, RegisteredRule};
+use crate::pseudonym::RegisteredRule;
 
 #[derive(Default)]
 pub(crate) struct SessionBuilder {
@@ -34,7 +35,7 @@ impl SessionBuilder {
                         self.dom_seq += 1;
                         format!("gw_dom_{:04}.example", self.dom_seq)
                     }
-                    PseudonymRuleKind::Identifier => {
+                    PseudonymRuleKind::Literal => {
                         self.ident_seq += 1;
                         format!("gw_ident_{:04}", self.ident_seq)
                     }

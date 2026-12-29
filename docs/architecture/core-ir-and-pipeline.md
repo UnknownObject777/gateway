@@ -32,6 +32,7 @@
 | `ProjectClassification` | `PublicL1 = 1` (`public_L1`) `<` `InternalL2 = 2` (`internal_L2`) `<` `SecretL3 = 3` (`secret_L3`)；M1 新增 `parse_header(&str)` 严格失败关闭校验。 |
 | `RouteTrustLevel` | `UntrustedRelay` (`untrusted_relay`, `1`) \| `Verified3rd` (`verified_3rd`, `2`) \| `IntranetPrivate` (`intranet_private`, `3`)。**Classification Sluice** 判定（`allows`）：仅允许 `project_classification <= track.trust_level`（`PublicL1` 可路由至任意等级；`InternalL2` 禁止 `UntrustedRelay`；`SecretL3` 仅允许 `IntranetPrivate`）。 |
 | `ActiveTier` | `FlagshipMinimal` (`flagship_minimal`) \| `FlashGuided` (`flash_guided`)。 |
+| `PseudonymRuleKind` | `Literal` (`literal`，兼容反序列化别名 `identifier`，生成 `gw_ident_NNNN` 等语法占位符) \| `Domain` (`domain`，生成 `gw_dom_NNNN.example` 域名占位符)；提供 `as_str(self) -> &'static str`、`Display` 与 **Fail-Closed** `parse_str(&str) -> Result<Self, CoreError>`（未知输入返回 `CoreError::InvalidPseudonymRuleKind`），由 `gw-core` 统一定义并供 `gw-bots`（`approved_pseudonym_rules`）与 `gw-enterprise`（`ReversiblePseudonymizer`）共享重导出。 |
 | `HealthStatus` | `GET /healthz` 与 `gateway_health` 的基础状态快照（M1 扩展挂载 `tracks` 与 `telemetry` 快照字段）。 |
 
 ### 2.2 M1 配置、轨道注册表与 IR 公开结构

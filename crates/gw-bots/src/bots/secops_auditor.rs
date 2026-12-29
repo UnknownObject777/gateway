@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use gw_core::ProjectClassification;
+use gw_core::{ProjectClassification, PseudonymRuleKind};
 use gw_vault::REDACTION_MARKER;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,9 +8,7 @@ use sha2::{Digest, Sha256};
 use super::BotStepStats;
 use crate::error::BotError;
 use crate::events::GatewayRuntimeEvent;
-use crate::model::{
-    BotKind, CreateProposalInput, ProposalCategory, PseudonymRuleKind, PseudonymRulePayload,
-};
+use crate::model::{BotKind, CreateProposalInput, ProposalCategory, PseudonymRulePayload};
 use crate::store::ProposalStore;
 
 const DSN_SCHEMES: [&str; 10] = [

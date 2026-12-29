@@ -2,25 +2,14 @@ use std::sync::{Arc, Mutex};
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use arc_swap::ArcSwap;
-use gw_core::ChatMessageIr;
+use gw_core::{ChatMessageIr, PseudonymRuleKind};
 use gw_vault::{SecretRedactor, REDACTION_MARKER};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::EnterpriseError;
 use crate::pseudonym_session::{
     escape_json_string_content, floor_char_boundary, PseudonymSession, SessionBuilder,
 };
-
-/// Category of sensitive business token determining syntax-preserving placeholder shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PseudonymRuleKind {
-    /// Internal business identifier, table name, or symbol (`gw_ident_0001`).
-    Identifier,
-    /// Internal domain or hostname (`gw_dom_0001.example`).
-    Domain,
-}
 
 #[derive(Clone)]
 pub(crate) struct RegisteredRule {
@@ -90,11 +79,7 @@ impl ReversiblePseudonymizer {
         S2: Into<String>,
     {
         let mut rules: Vec<RegisteredRule> = Vec::new();
-        append_validated_rules(
-            &mut rules,
-            sensitive_literals,
-            PseudonymRuleKind::Identifier,
-        )?;
+        append_validated_rules(&mut rules, sensitive_literals, PseudonymRuleKind::Literal)?;
         append_validated_rules(&mut rules, sensitive_domains, PseudonymRuleKind::Domain)?;
         let state = build_pseudonymizer_state(rules)?;
         Ok(Self {

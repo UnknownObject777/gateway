@@ -1,15 +1,15 @@
-use gw_core::ProjectClassification;
+use gw_core::{ProjectClassification, PseudonymRuleKind};
 use gw_vault::SecretRedactor;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::error::BotError;
 use crate::model::{
     format_utc_iso8601_ms, ApprovedPseudonymRule, ApprovedRouteOverride, BotKind, BotProposal,
-    BotRunRecord, ProposalCategory, ProposalStatus, PseudonymRuleKind,
+    BotRunRecord, ProposalCategory, ProposalStatus,
 };
 
 /// Exact SQLite schema from `scavenger-bots-and-flywheel.md` §3.1.
-pub const BOTS_SCHEMA_SQL: &str = r"
+pub(crate) const BOTS_SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS bot_proposals (
     id               TEXT PRIMARY KEY,
     bot_kind         TEXT NOT NULL CHECK (bot_kind IN (
@@ -209,7 +209,8 @@ pub(super) fn query_approved_pseudonym_rules(
             let class_raw: String = row.get(4)?;
             let approved_at_ms: i64 = row.get(5)?;
             Ok((|| {
-                let rule_kind = PseudonymRuleKind::parse_str(&kind_raw)?;
+                let rule_kind = PseudonymRuleKind::parse_str(&kind_raw)
+                    .map_err(|err| BotError::InvalidInput(err.to_string()))?;
                 let classification = ProjectClassification::parse_header(&class_raw)
                     .map_err(|err| BotError::Storage(err.to_string()))?;
                 Ok(ApprovedPseudonymRule {
