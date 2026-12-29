@@ -28,6 +28,18 @@
     selectThemePreference,
     toggleHighContrast
   } from './lib/theme-state.js';
+  import {
+    buildSidebarShellLabels,
+    buildToasterLabels,
+    detectInitialLocale,
+    formatActiveTier,
+    formatKanbanColumn,
+    formatMessage,
+    getCatalog,
+    selectLocale,
+    syncLocaleToDom,
+    type ConsoleLocale
+  } from './lib/i18n/index.js';
   import CardDialogs from './components/CardDialogs.svelte';
   import KanbanTab from './components/KanbanTab.svelte';
   import ModelsMcpTab from './components/ModelsMcpTab.svelte';
@@ -46,6 +58,8 @@
   });
 
   let activeTab = $state<ConsoleTab>('kanban');
+  let locale = $state<ConsoleLocale>(detectInitialLocale());
+  const catalog = $derived(getCatalog(locale));
   let themePreference = $state<ThemePreference>('light');
   let highContrast = $state(false);
   let showDone = $state(false);
@@ -53,7 +67,8 @@
   let healthz = $state<HealthzResponse | null>(null);
   let healthError = $state<string | null>(null);
   let models = $state<ModelCatalogEntry[]>([]);
-  let mcpOutput = $state('Click "Probe initialize" or "Probe tools/list" to inspect /mcp JSON-RPC.');
+  let mcpRawOutput = $state<string | null>(null);
+  const mcpOutput = $derived(mcpRawOutput ?? catalog.models.mcpInitialOutput);
   let cards = $state<KanbanCardData[]>([]);
   let counts = $state<Partial<Record<KanbanColumnId, number>>>({});
   let kanbanError = $state<string | null>(null);
@@ -75,6 +90,10 @@
       ? healthz.tracks
       : (telemetry.tracks ?? [])
   );
+
+  function handleLocaleChange(next: string): void {
+    locale = selectLocale(next);
+  }
 
   function handleThemeChange(next: string): void {
     const state = selectThemePreference(next);
@@ -126,12 +145,12 @@
   async function handleCreateCard(payload: CreateKanbanCardPayload): Promise<boolean> {
     try {
       await createKanbanCard(payload);
-      toastController.push({ title: 'Card created', variant: 'success' });
+      toastController.push({ title: catalog.toasts.cardCreated, variant: 'success' });
       await loadKanban();
       return true;
     } catch (err) {
       toastController.push({
-        title: 'Failed to create card',
+        title: catalog.toasts.createCardFailed,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -142,11 +161,16 @@
   async function handleMoveCard(cardId: string, target: KanbanColumnId): Promise<void> {
     try {
       await transitionKanbanCard(cardId, { target_column: target });
-      toastController.push({ title: `Moved card to ${target}`, variant: 'info' });
+      toastController.push({
+        title: formatMessage(catalog.toasts.movedCardTemplate, {
+          target: formatKanbanColumn(locale, target)
+        }),
+        variant: 'info'
+      });
       await loadKanban();
     } catch (err) {
       toastController.push({
-        title: 'Transition failed',
+        title: catalog.toasts.transitionFailed,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -160,13 +184,13 @@
         reason: 'Approved at Human Gate'
       });
       toastController.push({
-        title: 'Card approved -> Done (lease revoked)',
+        title: catalog.toasts.approvedDone,
         variant: 'success'
       });
       await loadKanban();
     } catch (err) {
       toastController.push({
-        title: 'Approval failed',
+        title: catalog.toasts.approvalFailed,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -179,11 +203,11 @@
         target_column: 'in_progress',
         reason: 'Returned from Human Gate'
       });
-      toastController.push({ title: 'Card returned to In Progress', variant: 'warning' });
+      toastController.push({ title: catalog.toasts.returnedInProgress, variant: 'warning' });
       await loadKanban();
     } catch (err) {
       toastController.push({
-        title: 'Return failed',
+        title: catalog.toasts.returnFailed,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -201,12 +225,12 @@
   ): Promise<boolean> {
     try {
       await resolveKanbanBlock(cardId, payload);
-      toastController.push({ title: 'Ask blocker resolved', variant: 'success' });
+      toastController.push({ title: catalog.toasts.askResolved, variant: 'success' });
       await loadKanban();
       return true;
     } catch (err) {
       toastController.push({
-        title: 'Failed to resolve Ask blocker',
+        title: catalog.toasts.askResolveFailed,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -237,13 +261,20 @@
   async function runMcpProbe(method: 'initialize' | 'tools/list'): Promise<void> {
     try {
       const res = await probeMcp(method);
-      mcpOutput = `POST /mcp (${method}) -> HTTP ${res.status}\n${res.body}`;
+      const header = formatMessage(catalog.models.mcpResponseHeaderTemplate, {
+        method,
+        status: res.status
+      });
+      mcpRawOutput = `${header}\n${res.body}`;
     } catch (err) {
-      mcpOutput = `POST /mcp error: ${err instanceof Error ? err.message : String(err)}`;
+      mcpRawOutput = formatMessage(catalog.models.mcpErrorTemplate, {
+        error: err instanceof Error ? err.message : String(err)
+      });
     }
   }
 
   onMount(() => {
+    syncLocaleToDom(locale, false);
     const initial = loadSavedThemeState();
     themePreference = initial.preference;
     highContrast = initial.highContrast;
@@ -251,13 +282,13 @@
   });
 </script>
 
-<AppSidebarShell title="Agentic AI Gateway">
+<AppSidebarShell title={catalog.shell.appTitle} labels={buildSidebarShellLabels(locale)}>
   {#snippet sidebar({ collapsed })}
-    <nav class="space-y-1" aria-label="Console sections">
+    <nav class="space-y-1" aria-label={catalog.nav.sectionAriaLabel}>
       <button
         type="button"
-        aria-label="Thin Kanban"
-        title={collapsed ? 'Thin Kanban' : undefined}
+        aria-label={catalog.nav.kanban}
+        title={collapsed ? catalog.nav.kanban : undefined}
         aria-current={activeTab === 'kanban' ? 'page' : undefined}
         onclick={() => (activeTab = 'kanban')}
         class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
@@ -267,13 +298,13 @@
         }`}
       >
         <span aria-hidden="true">▤</span>
-        {#if !collapsed}<span>Thin Kanban</span>{/if}
+        {#if !collapsed}<span>{catalog.nav.kanban}</span>{/if}
       </button>
 
       <button
         type="button"
-        aria-label="Compute Tracks"
-        title={collapsed ? 'Compute Tracks' : undefined}
+        aria-label={catalog.nav.tracks}
+        title={collapsed ? catalog.nav.tracks : undefined}
         aria-current={activeTab === 'tracks' ? 'page' : undefined}
         onclick={() => (activeTab = 'tracks')}
         class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
@@ -283,13 +314,13 @@
         }`}
       >
         <span aria-hidden="true">◎</span>
-        {#if !collapsed}<span>Compute Tracks</span>{/if}
+        {#if !collapsed}<span>{catalog.nav.tracks}</span>{/if}
       </button>
 
       <button
         type="button"
-        aria-label="Models & MCP"
-        title={collapsed ? 'Models & MCP' : undefined}
+        aria-label={catalog.nav.models}
+        title={collapsed ? catalog.nav.models : undefined}
         aria-current={activeTab === 'models' ? 'page' : undefined}
         onclick={() => (activeTab = 'models')}
         class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
@@ -299,7 +330,7 @@
         }`}
       >
         <span aria-hidden="true">⌘</span>
-        {#if !collapsed}<span>Models &amp; MCP</span>{/if}
+        {#if !collapsed}<span>{catalog.nav.models}</span>{/if}
       </button>
     </nav>
   {/snippet}
@@ -307,17 +338,19 @@
   {#snippet topbar()}
     <div class="flex items-center gap-2 min-w-0">
       <h1 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0 truncate">
-        Gateway Console
+        {catalog.shell.consoleTitle}
       </h1>
       {#if healthz}
-        <Badge variant="success">status: {healthz.status}</Badge>
+        <Badge variant="success">{catalog.shell.statusPrefix}: {healthz.status}</Badge>
       {:else if healthError}
-        <Badge variant="error">offline</Badge>
+        <Badge variant="error">{catalog.shell.offline}</Badge>
       {:else}
-        <Badge variant="neutral">probing…</Badge>
+        <Badge variant="neutral">{catalog.shell.probing}</Badge>
       {/if}
       {#if healthz?.active_tier}
-        <Badge variant="info" pill={false}>{healthz.active_tier}</Badge>
+        <Badge variant="info" pill={false}>
+          {formatActiveTier(locale, healthz.active_tier)}
+        </Badge>
       {/if}
     </div>
 
@@ -329,39 +362,51 @@
           logDrawerOpen = true;
         }}
       >
-        Archived Logs
+        {catalog.shell.archivedLogs}
       </Button>
 
       <Select
+        id="locale-select"
         compact
-        ariaLabel="Theme"
+        ariaLabel={catalog.shell.languageAriaLabel}
+        value={locale}
+        onchange={handleLocaleChange}
+        options={[
+          { value: 'en', label: 'EN' },
+          { value: 'zh-CN', label: '中文' }
+        ]}
+      />
+
+      <Select
+        compact
+        ariaLabel={catalog.shell.themeAriaLabel}
         value={themePreference}
         onchange={handleThemeChange}
         options={[
-          { value: 'light', label: 'Light' },
-          { value: 'dark', label: 'Dark' },
-          { value: 'oled-dark', label: 'OLED Dark' },
-          { value: 'high-contrast', label: 'High Contrast' }
+          { value: 'light', label: catalog.themes.light },
+          { value: 'dark', label: catalog.themes.dark },
+          { value: 'oled-dark', label: catalog.themes.oledDark },
+          { value: 'high-contrast', label: catalog.themes.highContrast }
         ]}
       />
 
       <div class="flex items-center gap-1.5 text-[0.75rem] text-base-600 dark:text-base-300">
-        <span>HC</span>
+        <span>{catalog.shell.highContrastShort}</span>
         <Switch
-          label="High Contrast Mode"
+          label={catalog.shell.highContrastAriaLabel}
           checked={highContrast}
           onchange={handleHighContrastChange}
         />
       </div>
 
       <Button size="sm" variant="secondary" loading={refreshing} onclick={refreshAll}>
-        Refresh
+        {catalog.shell.refresh}
       </Button>
     </div>
   {/snippet}
 
   <div class="space-y-4">
-    <TelemetryGrid {telemetry} activeTier={healthz?.active_tier} />
+    <TelemetryGrid {telemetry} activeTier={healthz?.active_tier} {locale} />
 
     {#if activeTab === 'kanban'}
       <KanbanTab
@@ -404,4 +449,8 @@
   onfetchblobslice={loadBlobSlice}
 />
 
-<Toaster {toasts} ondismiss={(id) => toastController.dismiss(id)} />
+<Toaster
+  {toasts}
+  labels={buildToasterLabels(locale)}
+  ondismiss={(id) => toastController.dismiss(id)}
+/>

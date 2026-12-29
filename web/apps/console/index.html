@@ -8,6 +8,20 @@
       (function () {
         try {
           var root = document.documentElement;
+          var rawLocale = '';
+          try {
+            var storedLocale = localStorage.getItem('gw-console-locale');
+            if (/^(?:zh|en)(?:[-_]|$)/i.test(storedLocale || '')) {
+              rawLocale = storedLocale;
+            }
+          } catch (_locErr) {}
+          if (!rawLocale && typeof navigator !== 'undefined') {
+            rawLocale =
+              navigator.language ||
+              (navigator.languages && navigator.languages[0]) ||
+              '';
+          }
+          root.lang = /^zh(?:[-_]|$)/i.test(rawLocale) ? 'zh-CN' : 'en';
           var pref = localStorage.getItem('gw-console-theme') || 'light';
           var hc =
             localStorage.getItem('gw-console-high-contrast') === 'true' ||

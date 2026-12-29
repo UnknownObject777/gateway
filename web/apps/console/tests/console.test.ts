@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { KanbanCardData } from '@gateway/ui';
 import App from '../src/App.svelte';
+import { en } from '../src/lib/i18n/en.js';
+import { zhCN } from '../src/lib/i18n/zh-CN.js';
+import { LOCALE_STORAGE_KEY, formatActiveTier } from '../src/lib/i18n/index.js';
 
 const baseCards: KanbanCardData[] = [
   {
@@ -89,6 +92,10 @@ describe('@gateway/console SPA', () => {
     cardsState = structuredClone(baseCards);
     localStorage.clear();
     document.documentElement.className = 'light';
+    document.documentElement.lang = 'en';
+    document.title = '';
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['en-US']);
 
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -208,6 +215,7 @@ describe('@gateway/console SPA', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -346,5 +354,126 @@ describe('@gateway/console SPA', () => {
     expect(tracksBtn).toHaveAttribute('aria-current', 'page');
     expect(kanbanBtn).not.toHaveAttribute('aria-current');
     expect(screen.getByText('nvidia_nim')).toBeInTheDocument();
+  });
+
+  it('switches App shell, nav, status, toasts, and TelemetryGrid live between en and zh-CN via topbar locale switcher', async () => {
+    render(App);
+
+    await waitFor(() => {
+      expect(screen.getByText('status: ok')).toBeInTheDocument();
+    });
+
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.title).toBe(en.meta.pageTitle);
+    expect(screen.getByRole('region', { name: en.telemetry.sectionAriaLabel })).toBeInTheDocument();
+    expect(screen.getByText(en.telemetry.totalRequests)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.nav.kanban })).toBeInTheDocument();
+
+    const localeSelect = screen.getByRole('combobox', {
+      name: en.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+    expect(localeSelect).toHaveAttribute('id', 'locale-select');
+    expect(localeSelect.value).toBe('en');
+
+    // Live switch to zh-CN without reload
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toBe(zhCN.meta.pageTitle);
+    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('zh-CN');
+    expect(screen.getByRole('combobox', { name: zhCN.shell.languageAriaLabel })).toBe(localeSelect);
+
+    // App.svelte shell, nav, status & active_tier badge update live
+    expect(screen.getByText(zhCN.shell.consoleTitle)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (content) =>
+          content === `${zhCN.shell.statusPrefix}: ok` ||
+          content === `${zhCN.shell.statusPrefix}：ok`
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText(formatActiveTier('zh-CN', 'flash_guided'))).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.nav.kanban })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.nav.tracks })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.nav.models })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.shell.archivedLogs })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.shell.refresh })).toBeInTheDocument();
+
+    // TelemetryGrid updates live
+    expect(screen.getByRole('region', { name: zhCN.telemetry.sectionAriaLabel })).toBeInTheDocument();
+    expect(screen.getByText(zhCN.telemetry.totalRequests)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.telemetry.tokensHeading)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.telemetry.costHeading)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.telemetry.secretRedactions)).toBeInTheDocument();
+    expect(screen.queryByText('Total Requests')).not.toBeInTheDocument();
+
+    // Toasts produced by App.svelte handlers use the active zh-CN catalog
+    const approveBtn =
+      screen.queryByRole('button', { name: en.kanban.card.approveDone }) ??
+      screen.getByRole('button', { name: zhCN.kanban.card.approveDone });
+    await fireEvent.click(approveBtn);
+    await waitFor(() => {
+      expect(screen.getByText(zhCN.toasts.approvedDone)).toBeInTheDocument();
+    });
+
+    // Live switch back to en without reload
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.title).toBe(en.meta.pageTitle);
+    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en');
+    expect(screen.getByText('status: ok')).toBeInTheDocument();
+    expect(screen.getByText(en.telemetry.totalRequests)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.nav.kanban })).toBeInTheDocument();
+  });
+
+  it('respects persisted localStorage gw-console-locale on initial load', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+
+    render(App);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          (content) =>
+            content === `${zhCN.shell.statusPrefix}: ok` ||
+            content === `${zhCN.shell.statusPrefix}：ok`
+        )
+      ).toBeInTheDocument();
+    });
+
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toBe(zhCN.meta.pageTitle);
+    const localeSelect = screen.getByRole('combobox', {
+      name: zhCN.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+    expect(localeSelect.value).toBe('zh-CN');
+    expect(screen.getByText(zhCN.telemetry.totalRequests)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.nav.kanban })).toBeInTheDocument();
+  });
+
+  it('falls back to navigator.language when localStorage has no persisted locale', async () => {
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('zh-CN');
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['zh-CN']);
+
+    render(App);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          (content) =>
+            content === `${zhCN.shell.statusPrefix}: ok` ||
+            content === `${zhCN.shell.statusPrefix}：ok`
+        )
+      ).toBeInTheDocument();
+    });
+
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toBe(zhCN.meta.pageTitle);
+    const localeSelect = screen.getByRole('combobox', {
+      name: zhCN.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+    expect(localeSelect.value).toBe('zh-CN');
+    expect(screen.getByText(zhCN.shell.consoleTitle)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.telemetry.totalRequests)).toBeInTheDocument();
   });
 });
