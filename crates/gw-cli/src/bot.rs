@@ -59,25 +59,35 @@ pub(crate) async fn run_bot(args: &BotArgs, out: &mut (dyn Write + Send)) -> Res
                 None => None,
                 Some(raw) => Some(ProposalStatus::parse_str(raw)?),
             };
-            let proposals = proposal_store.list_proposals(parsed_status)?;
+            let store = proposal_store;
+            let proposals = run_store_blocking(move || store.list_proposals(parsed_status)).await?;
             write_proposals_output(out, args.json, &proposals, &redactor)
         }
         BotAction::Inspect { proposal_id } => {
-            let proposal = proposal_store.get_proposal(proposal_id)?;
+            let id = proposal_id.clone();
+            let store = proposal_store;
+            let proposal = run_store_blocking(move || store.get_proposal(&id)).await?;
             write_single_proposal_output(out, args.json, &proposal, true, &redactor)
         }
         BotAction::Approve { proposal_id } => {
+            let id = proposal_id.clone();
             let now_ms = ProposalStore::current_time_ms();
-            let proposal = proposal_store.approve_proposal(proposal_id, now_ms)?;
+            let store = proposal_store;
+            let proposal = run_store_blocking(move || store.approve_proposal(&id, now_ms)).await?;
             write_single_proposal_output(out, args.json, &proposal, false, &redactor)
         }
         BotAction::Reject {
             proposal_id,
             reason,
         } => {
+            let id = proposal_id.clone();
+            let reason_owned = reason.clone();
             let now_ms = ProposalStore::current_time_ms();
-            let proposal =
-                proposal_store.reject_proposal(proposal_id, reason.as_deref(), now_ms)?;
+            let store = proposal_store;
+            let proposal = run_store_blocking(move || {
+                store.reject_proposal(&id, reason_owned.as_deref(), now_ms)
+            })
+            .await?;
             write_single_proposal_output(out, args.json, &proposal, false, &redactor)
         }
         BotAction::Run { bot, force } => {
@@ -99,6 +109,17 @@ pub(crate) async fn run_bot(args: &BotArgs, out: &mut (dyn Write + Send)) -> Res
             write_cycle_output(out, args.json, &report, &redactor)
         }
     }
+}
+
+async fn run_store_blocking<T, F>(op: F) -> Result<T, CliError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, gw_bots::BotError> + Send + 'static,
+{
+    let res = tokio::task::spawn_blocking(op)
+        .await
+        .map_err(|err| std::io::Error::other(format!("bot store blocking task failed: {err}")))?;
+    Ok(res?)
 }
 
 fn parse_bot_filter(raw: Option<&str>) -> Result<Option<BotKind>, CliError> {
