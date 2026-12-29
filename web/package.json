@@ -1,0 +1,10 @@
+{
+  "name": "@gateway/web-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint:boundaries": "node scripts/lint-workspace.mjs",
+    "build": "pnpm --filter @gateway/ui run build && pnpm --filter @gateway/console run build"
+  }
+}
