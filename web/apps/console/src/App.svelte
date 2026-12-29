@@ -123,14 +123,15 @@
   function handleThemeChange(next: string): void {
     const pref = next as ThemePreference;
     themePreference = pref;
-    if (pref === 'high-contrast') {
-      highContrast = true;
-    }
+    highContrast = pref === 'high-contrast';
     syncThemeToDom(pref, highContrast);
   }
 
   function handleHighContrastChange(next: boolean): void {
     highContrast = next;
+    if (!next && themePreference === 'high-contrast') {
+      themePreference = 'light';
+    }
     syncThemeToDom(themePreference, next);
   }
 
@@ -337,6 +338,9 @@
     <nav class="space-y-1" aria-label="Console sections">
       <button
         type="button"
+        aria-label="Thin Kanban"
+        title={collapsed ? 'Thin Kanban' : undefined}
+        aria-current={activeTab === 'kanban' ? 'page' : undefined}
         onclick={() => (activeTab = 'kanban')}
         class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
           activeTab === 'kanban'
@@ -350,6 +354,9 @@
 
       <button
         type="button"
+        aria-label="Compute Tracks"
+        title={collapsed ? 'Compute Tracks' : undefined}
+        aria-current={activeTab === 'tracks' ? 'page' : undefined}
         onclick={() => (activeTab = 'tracks')}
         class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
           activeTab === 'tracks'
@@ -363,6 +370,9 @@
 
       <button
         type="button"
+        aria-label="Models & MCP"
+        title={collapsed ? 'Models & MCP' : undefined}
+        aria-current={activeTab === 'models' ? 'page' : undefined}
         onclick={() => (activeTab = 'models')}
         class={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer ${
           activeTab === 'models'

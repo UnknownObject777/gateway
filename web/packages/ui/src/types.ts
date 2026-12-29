@@ -42,7 +42,9 @@ export interface KanbanCardData {
   ask_blocker?: AskBlocker | null;
   ask_resolution?: AskResolution | null;
   origin_model_family?: string | null;
+  has_active_lease?: boolean;
   lease_active?: boolean;
+  is_unblocked?: boolean;
   lease_worktree_id?: string | null;
   lease_expires_at_ms?: number | null;
   lease_revoked_at_ms?: number | null;
@@ -80,7 +82,7 @@ export interface TrackStatusItem {
   consecutive_failures: number;
   total_requests: number;
   failed_requests: number;
-  last_error_code?: string | null;
+  last_error_code?: number | string | null;
 }
 
 export interface ProposalItem {

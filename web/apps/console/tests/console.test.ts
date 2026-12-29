@@ -35,10 +35,26 @@ const baseCards: KanbanCardData[] = [
     depends_on: [],
     review_rejections: 0,
     max_review_rejections: 3,
-    lease_active: true,
+    has_active_lease: true,
+    is_unblocked: true,
     lease_worktree_id: 'wt-m2-t3',
     lease_expires_at_ms: Date.now() + 600_000,
     archived_blob_ids: ['blob_99887766'],
+    created_at_ms: 1000,
+    updated_at_ms: 2000
+  },
+  {
+    id: 'card-ready-blocked',
+    title: 'Wire fallback router',
+    description: 'Depends on card-prog-02',
+    column_state: 'ready',
+    scene: 'refactor',
+    classification: 'internal_L2',
+    depends_on: ['card-prog-02'],
+    review_rejections: 0,
+    max_review_rejections: 3,
+    has_active_lease: false,
+    is_unblocked: false,
     created_at_ms: 1000,
     updated_at_ms: 2000
   },
@@ -90,7 +106,8 @@ describe('@gateway/console SPA', () => {
               configured: true,
               consecutive_failures: 0,
               total_requests: 14,
-              failed_requests: 0
+              failed_requests: 0,
+              last_error_code: 429
             }
           ],
           telemetry: {
@@ -163,7 +180,7 @@ describe('@gateway/console SPA', () => {
         const body = JSON.parse(String(init?.body ?? '{}'));
         cardsState = cardsState.map((c) =>
           c.id === 'card-gate-03'
-            ? { ...c, column_state: body.target_column, lease_active: false }
+            ? { ...c, column_state: body.target_column, has_active_lease: false }
             : c
         );
         return jsonResponse(cardsState.find((c) => c.id === 'card-gate-03'));
@@ -204,6 +221,7 @@ describe('@gateway/console SPA', () => {
     expect(screen.getByText('status: ok')).toBeInTheDocument();
     expect(screen.getByText('4200 / 850')).toBeInTheDocument();
     expect(screen.getByTestId('card-lease-badge')).toHaveTextContent('Lease: wt-m2-t3');
+    expect(screen.getByText('blocked by deps')).toBeInTheDocument();
     expect(container.querySelectorAll('[data-kanban-column]')).toHaveLength(5);
 
     const showDoneSwitch = screen.getByRole('switch', { name: 'Show Done Column' });
@@ -267,6 +285,22 @@ describe('@gateway/console SPA', () => {
 
     await fireEvent.change(themeSelect, { target: { value: 'high-contrast' } });
     expect(document.documentElement.classList.contains('high-contrast')).toBe(true);
+    expect(localStorage.getItem('gw-console-theme')).toBe('high-contrast');
+    expect(localStorage.getItem('gw-console-high-contrast')).toBe('true');
+
+    await fireEvent.change(themeSelect, { target: { value: 'light' } });
+    expect(document.documentElement.classList.contains('high-contrast')).toBe(false);
+    expect(document.documentElement.classList.contains('light')).toBe(true);
+    expect(localStorage.getItem('gw-console-theme')).toBe('light');
+    expect(localStorage.getItem('gw-console-high-contrast')).toBe('false');
+
+    await fireEvent.change(themeSelect, { target: { value: 'high-contrast' } });
+    expect(document.documentElement.classList.contains('high-contrast')).toBe(true);
+    const hcSwitch = screen.getByRole('switch', { name: 'High Contrast Mode' });
+    await fireEvent.click(hcSwitch);
+    expect(document.documentElement.classList.contains('high-contrast')).toBe(false);
+    expect(localStorage.getItem('gw-console-theme')).toBe('light');
+    expect(localStorage.getItem('gw-console-high-contrast')).toBe('false');
 
     await fireEvent.click(screen.getByRole('button', { name: /Log blob_9988776/ }));
     await waitFor(() => {
@@ -289,5 +323,28 @@ describe('@gateway/console SPA', () => {
     await waitFor(() => {
       expect(screen.getByText(/board_claim/)).toBeInTheDocument();
     });
+  });
+
+  it('retains accessible names and aria-current on collapsed sidebar navigation buttons', async () => {
+    render(App);
+    await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument();
+
+    const kanbanBtn = screen.getByRole('button', { name: 'Thin Kanban' });
+    const tracksBtn = screen.getByRole('button', { name: 'Compute Tracks' });
+    const modelsBtn = screen.getByRole('button', { name: 'Models & MCP' });
+
+    expect(kanbanBtn).toHaveAttribute('aria-current', 'page');
+    expect(kanbanBtn).toHaveAttribute('title', 'Thin Kanban');
+    expect(tracksBtn).not.toHaveAttribute('aria-current');
+    expect(tracksBtn).toHaveAttribute('title', 'Compute Tracks');
+    expect(modelsBtn).toHaveAttribute('title', 'Models & MCP');
+
+    await fireEvent.click(tracksBtn);
+    expect(tracksBtn).toHaveAttribute('aria-current', 'page');
+    expect(kanbanBtn).not.toHaveAttribute('aria-current');
+    expect(screen.getByText('nvidia_nim')).toBeInTheDocument();
   });
 });

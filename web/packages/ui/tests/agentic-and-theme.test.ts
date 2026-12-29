@@ -29,7 +29,8 @@ const sampleCard: KanbanCardData = {
   review_rejections: 1,
   max_review_rejections: 3,
   origin_model_family: 'deepseek',
-  lease_active: true,
+  has_active_lease: true,
+  is_unblocked: true,
   lease_worktree_id: 'wt-m2-t2',
   lease_expires_at_ms: 1_000_000 + 185_000,
   archived_blob_ids: ['blob_abc12345'],
@@ -144,6 +145,16 @@ describe('@gateway/ui agentic & theme engine', () => {
     render(KanbanCard, { props: { card: gateCard, onapprove: onApprove } });
     await fireEvent.click(screen.getByRole('button', { name: /Approve -> Done/ }));
     expect(onApprove).toHaveBeenCalledWith('card-gate');
+
+    const blockedReadyCard: KanbanCardData = {
+      ...sampleCard,
+      id: 'card-blocked-ready',
+      column_state: 'ready',
+      has_active_lease: false,
+      is_unblocked: false
+    };
+    render(KanbanCard, { props: { card: blockedReadyCard } });
+    expect(screen.getByText('blocked by deps')).toBeInTheDocument();
   });
 
   it('renders TrackStatusBadge, DiffBlock, and ProposalApprovalCard', async () => {
@@ -151,15 +162,16 @@ describe('@gateway/ui agentic & theme engine', () => {
       props: {
         track: {
           track_id: 'nvidia_nim',
-          state: 'healthy',
+          state: 'degraded',
           configured: true,
-          consecutive_failures: 0,
+          consecutive_failures: 1,
           total_requests: 12,
-          failed_requests: 0
+          failed_requests: 1,
+          last_error_code: 429
         }
       }
     });
-    expect(screen.getByText('healthy')).toBeInTheDocument();
+    expect(screen.getByText('degraded')).toBeInTheDocument();
 
     render(DiffBlock, {
       props: { filename: 'src/lib.rs', diff: '@@ -1,2 +1,2 @@\n-old line\n+new line' }

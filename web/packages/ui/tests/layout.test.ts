@@ -118,6 +118,31 @@ describe('@gateway/ui layout & A11y overlays', () => {
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'dark' }));
   });
 
+  it('restores focus to trigger element when DropdownMenu is closed with Escape', async () => {
+    render(DropdownMenu, {
+      props: {
+        label: 'Actions',
+        items: [
+          { id: 'one', label: 'One' },
+          { id: 'two', label: 'Two' }
+        ]
+      }
+    });
+
+    const trigger = screen.getByRole('button', { name: /Actions/ });
+    trigger.focus();
+    await fireEvent.click(trigger);
+
+    const menu = screen.getByRole('menu');
+    await waitFor(() => {
+      expect(menu.contains(document.activeElement)).toBe(true);
+    });
+
+    await fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('toggles Collapsible aria-expanded and resizes ResizableSidePanel with Arrow keys', async () => {
     render(Collapsible, {
       props: { title: 'Advanced options', children: textSnippet('Hidden content') }

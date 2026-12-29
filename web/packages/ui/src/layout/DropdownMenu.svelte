@@ -33,12 +33,41 @@
   }: DropdownMenuProps = $props();
 
   let menuEl = $state<HTMLDivElement | null>(null);
+  let defaultTriggerEl = $state<HTMLButtonElement | null>(null);
+  let triggerSlotEl = $state<HTMLSpanElement | null>(null);
+  let returnFocusEl: HTMLElement | null = null;
   let activeIndex = $state(-1);
+
+  function resolveTriggerElement(): HTMLElement | null {
+    if (defaultTriggerEl) return defaultTriggerEl;
+    if (!triggerSlotEl) return null;
+    return triggerSlotEl.querySelector<HTMLElement>(
+      'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    );
+  }
+
+  function closeFromEscape(): void {
+    const target = returnFocusEl;
+    open = false;
+    if (target?.isConnected) {
+      target.focus();
+    }
+  }
 
   $effect(() => {
     if (!open) return;
+    const activeEl =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const triggerEl = resolveTriggerElement();
+    returnFocusEl =
+      activeEl && triggerSlotEl?.contains(activeEl)
+        ? activeEl
+        : (triggerEl ?? (activeEl && activeEl !== document.body ? activeEl : null));
+
     const popEscape = pushEscapeHandler(() => {
-      open = false;
+      closeFromEscape();
     });
     const onOutsideClick = (event: MouseEvent) => {
       if (menuEl && !menuEl.parentElement?.contains(event.target as Node)) {
@@ -47,6 +76,7 @@
     };
     document.addEventListener('mousedown', onOutsideClick);
     queueMicrotask(() => {
+      if (!open) return;
       const buttons = getMenuItems();
       if (buttons.length > 0 && buttons[0]) {
         buttons[0].focus();
@@ -80,16 +110,25 @@
       getMenuItems(),
       activeIndex,
       (idx) => (activeIndex = idx),
-      () => (open = false)
+      () => {
+        if (event.key === 'Escape') {
+          closeFromEscape();
+        } else {
+          open = false;
+        }
+      }
     );
   }
 </script>
 
 <div class={`relative inline-block ${className}`}>
   {#if trigger}
-    {@render trigger({ open, toggle })}
+    <span bind:this={triggerSlotEl} class="inline-flex">
+      {@render trigger({ open, toggle })}
+    </span>
   {:else}
     <button
+      bind:this={defaultTriggerEl}
       type="button"
       aria-haspopup="menu"
       aria-expanded={open}

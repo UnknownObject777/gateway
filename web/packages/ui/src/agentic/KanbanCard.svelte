@@ -38,7 +38,8 @@
 
   const isLeaseActive = $derived(
     Boolean(
-      card.lease_active ??
+      card.has_active_lease ??
+        card.lease_active ??
         (card.lease_expires_at_ms &&
           !card.lease_revoked_at_ms &&
           card.lease_expires_at_ms > nowMs &&
@@ -84,6 +85,9 @@
       <Badge variant="warning" size="sm">
         rejects {card.review_rejections}/{card.max_review_rejections}
       </Badge>
+    {/if}
+    {#if card.is_unblocked === false && card.column_state === 'ready'}
+      <Badge variant="warning" size="sm">blocked by deps</Badge>
     {/if}
   </div>
 
