@@ -2,7 +2,12 @@
   import type { Snippet } from 'svelte';
   import { pushEscapeHandler } from '../internal/escape-stack.js';
   import { handleMenuKeyDown } from '../internal/keyboard-nav.js';
+  import { mergeLabels } from '../internal/merge-labels.js';
   import { flyAndScale } from '../internal/transitions.js';
+  import {
+    DEFAULT_DROPDOWN_MENU_LABELS,
+    type DropdownMenuLabels
+  } from '../labels.js';
 
   export interface DropdownMenuItem {
     id: string;
@@ -17,6 +22,7 @@
     label?: string;
     align?: 'left' | 'right';
     open?: boolean;
+    labels?: Partial<DropdownMenuLabels>;
     class?: string;
     onselect?: (item: DropdownMenuItem) => void;
     trigger?: Snippet<[{ open: boolean; toggle: () => void }]>;
@@ -24,13 +30,17 @@
 
   let {
     items,
-    label = 'Actions',
+    label,
     align = 'right',
     open = $bindable(false),
+    labels,
     class: className = '',
     onselect,
     trigger
   }: DropdownMenuProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_DROPDOWN_MENU_LABELS, labels));
+  const resolvedLabel = $derived(label ?? mergedLabels.defaultTriggerLabel);
 
   let menuEl = $state<HTMLDivElement | null>(null);
   let defaultTriggerEl = $state<HTMLButtonElement | null>(null);
@@ -135,7 +145,7 @@
       onclick={toggle}
       class="inline-flex h-8 items-center gap-1.5 rounded-xl border border-base-200 bg-base-0 px-3 text-[0.8125rem] font-medium text-base-800 hover:bg-base-50 dark:border-base-850 dark:bg-base-900 dark:text-base-100 dark:hover:bg-base-850 cursor-pointer"
     >
-      <span>{label}</span>
+      <span>{resolvedLabel}</span>
       <span class="text-[0.6875rem] text-base-400">▾</span>
     </button>
   {/if}

@@ -45,6 +45,21 @@
 
 ---
 
+## Milestone 2.5 (M2.5)：双语国际化与本地化（`zh-CN` / `en`）（进行中）
+
+规范详见 [`i18n-localization-spec.md`](./i18n-localization-spec.md) 与 [`docs/architecture/i18n-localization.md`](../architecture/i18n-localization.md)。
+
+- [ ] **PR 1（#29）：本地 i18n 规范、活体架构契约与 `@gateway/ui` `*Labels` 接缝**
+  - 持久化 `i18n-localization-spec.md` 与 `docs/architecture/i18n-localization.md`，保持 `@gateway/ui` 零全局状态、向后兼容英文默认与 `$derived` 实时响应。
+- [ ] **PR 2（#30）：`@gateway/console` 类型安全字典、`lint.mjs` 一致性门禁与壳层/遥测双语化**
+  - 落地 `en`/`zh-CN` 字典、`gw-console-locale` 持久化、`navigator.language` 回退、`<html lang>` 无闪烁初始化、`App.svelte` 顶栏 `中文 / EN` 切换器与 `TelemetryGrid`。
+- [ ] **PR 3（#31）：`@gateway/console` 全量页签/弹层、`gw-proxy` 回退控制台双语化与全页 E2E**
+  - 完成 `KanbanTab`、`CardDialogs`、`TracksTab`、`ModelsMcpTab` 与 `crates/gw-proxy/src/console.rs` 双语化，并通过 `gw serve` `/console` 真浏览器中英双语 E2E 验收。
+- [ ] **PR 4（#32）：`gw-cli` 双语终端战报（`--lang` / `GW_LANG`）与 `--json` 字节不变性**
+  - 支持 `gw report` 与 `gw serve` 停机战报中英切换，保持 `--json` 与 `SecretRedactor` 跨语言严格不变，完成 M2.5 全量收口。
+
+---
+
 ## Milestone 3 (M3)：双层密级记忆、常驻拾荒 Bot 飞轮与企业 Open-Core 交付（下一阶段）
 
 1. **双层记忆与密级单向水闸（`memory`）**

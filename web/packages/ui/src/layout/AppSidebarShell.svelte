@@ -1,9 +1,15 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { mergeLabels } from '../internal/merge-labels.js';
+  import {
+    DEFAULT_APP_SIDEBAR_SHELL_LABELS,
+    type AppSidebarShellLabels
+  } from '../labels.js';
 
   export interface AppSidebarShellProps {
     collapsed?: boolean;
     title?: string;
+    labels?: Partial<AppSidebarShellLabels>;
     sidebar?: Snippet<[{ collapsed: boolean }]>;
     topbar?: Snippet;
     children?: Snippet;
@@ -12,15 +18,18 @@
   let {
     collapsed = $bindable(false),
     title = 'Gateway',
+    labels,
     sidebar,
     topbar,
     children
   }: AppSidebarShellProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_APP_SIDEBAR_SHELL_LABELS, labels));
 </script>
 
 <div class="flex min-h-screen bg-base-0 text-base-900 dark:bg-base-900 dark:text-base-50">
   <aside
-    aria-label="Primary navigation"
+    aria-label={mergedLabels.primaryNavAriaLabel}
     class={`shrink-0 border-r border-base-100 bg-base-50/70 dark:border-base-850 dark:bg-base-950 transition-[width] duration-200 flex flex-col ${
       collapsed ? 'w-14' : 'w-60'
     }`}
@@ -33,7 +42,7 @@
       {/if}
       <button
         type="button"
-        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        aria-label={collapsed ? mergedLabels.expandSidebarAriaLabel : mergedLabels.collapseSidebarAriaLabel}
         aria-expanded={!collapsed}
         onclick={() => (collapsed = !collapsed)}
         class="size-7 inline-flex items-center justify-center rounded-lg text-base-500 hover:bg-base-100 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850 dark:hover:text-base-0 cursor-pointer"

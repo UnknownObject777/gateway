@@ -10,3 +10,7 @@ export { default as Select } from './Select.svelte';
 export { default as Textarea } from './Textarea.svelte';
 export { default as Tooltip } from './Tooltip.svelte';
 export { default as Skeleton } from './Skeleton.svelte';
+export {
+  DEFAULT_SENSITIVE_INPUT_LABELS,
+  type SensitiveInputLabels
+} from '../labels.js';
