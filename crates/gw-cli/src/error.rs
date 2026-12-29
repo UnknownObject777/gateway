@@ -24,6 +24,15 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Guards(#[from] gw_guards::GuardError),
 
+    #[error(transparent)]
+    Memory(#[from] gw_memory::MemoryError),
+
+    #[error(transparent)]
+    Bots(#[from] gw_bots::BotError),
+
+    #[error(transparent)]
+    Enterprise(#[from] gw_enterprise::EnterpriseError),
+
     #[error("YAML parse/serialize error: {0}")]
     Yaml(#[from] serde_yaml::Error),
 

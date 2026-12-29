@@ -201,9 +201,21 @@ impl ProposalStore {
     }
 
     /// Atomically validates `status == 'pending'` and executes the deterministic 4-category
-    /// approval side-effect inside an `Immediate` write transaction, rolling back cleanly on error.
+    /// approval side-effect, rolling back cleanly on error without nested SQLite write deadlocks
+    /// when `DiclPromotionSink` writes to the same WAL SQLite database file.
     pub fn approve_proposal(&self, id: &str, now_ms: i64) -> Result<BotProposal, BotError> {
         let mut conn = self.lock_conn()?;
+        let precheck = fetch_proposal_required(&conn, id.trim(), &self.redactor)?;
+        if precheck.status != ProposalStatus::Pending {
+            return Err(BotError::ProposalNotPending {
+                id: precheck.id,
+                status: precheck.status.as_str().to_string(),
+            });
+        }
+        if precheck.category == ProposalCategory::DiclPromotion {
+            apply_dicl_promotion(&precheck, self.dicl_sink.as_deref(), &self.redactor, now_ms)?;
+        }
+
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|err| BotError::Storage(err.to_string()))?;
@@ -220,9 +232,7 @@ impl ProposalStore {
             ProposalCategory::SkillPatch => {
                 apply_skill_patch(&proposal, &self.skills_dirs, &self.redactor)?;
             }
-            ProposalCategory::DiclPromotion => {
-                apply_dicl_promotion(&proposal, self.dicl_sink.as_deref(), &self.redactor, now_ms)?;
-            }
+            ProposalCategory::DiclPromotion => {}
             ProposalCategory::PseudonymRule => {
                 apply_pseudonym_rule(
                     &tx,

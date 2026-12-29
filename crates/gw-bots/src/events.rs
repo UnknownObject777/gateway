@@ -122,6 +122,14 @@ impl BotEventBus {
         self.dropped_events.load(Ordering::Relaxed)
     }
 
+    /// Approximate count of events currently buffered in the bounded channel.
+    #[must_use]
+    pub fn queued_events(&self) -> usize {
+        self.sender
+            .max_capacity()
+            .saturating_sub(self.sender.capacity())
+    }
+
     /// Drains up to `max_items` queued events in FIFO order without blocking.
     #[must_use]
     pub fn drain_batch(&self, max_items: usize) -> Vec<GatewayRuntimeEvent> {

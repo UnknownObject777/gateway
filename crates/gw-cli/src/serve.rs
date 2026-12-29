@@ -1,19 +1,27 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
+use gw_bots::{BotEventBus, ForegroundActivityTracker};
 use gw_compiler::AdaptiveCompiler;
 use gw_core::{GatewayConfig, ModelPricingCatalog, TelemetrySink, TrackHealthRegistry};
 use gw_guards::{FoldingPolicy, LogArchiveStore, ThrashingTracker};
-use gw_mcp::ControlPlane;
-use gw_proxy::{ProxyRuntime, ProxyState};
+use gw_mcp::{ControlPlane, MemoryMcpPolicy};
+use gw_memory::SleepCycleWorker;
+use gw_proxy::{BotsProxyHandle, ProxyRuntime, ProxyState};
 use gw_vault::{CredentialBroker, CredentialBrokerOptions, SecretRedactor};
 use gw_workflow::KanbanStore;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::cli::ServeArgs;
 use crate::error::CliError;
+use crate::m3_wiring::{
+    build_enterprise_handle, build_memory_backend, build_pseudonymizer_and_proposal_store,
+    build_scavenger_runtime,
+};
 use crate::report::{format_terminal_report, redact_report};
 
 const DEFAULT_EXAMPLE_CONFIG: &str = "configs/gateway.example.yaml";
@@ -53,12 +61,15 @@ pub(crate) fn broker_options_from_config(config: &GatewayConfig) -> CredentialBr
     }
 }
 
-/// Composes the unified Compute Plane (`gw_proxy`) and Control Plane (`gw_mcp`) Axum router.
+/// Composes the unified Compute Plane (`gw_proxy`) and Control Plane (`gw_mcp`) Axum router,
+/// applying the idempotent OIDC Bearer JWT enforcement layer across both planes.
 pub(crate) fn build_unified_router(
     proxy_state: ProxyState,
     control_plane: &ControlPlane,
 ) -> Router {
-    gw_proxy::router(proxy_state).merge(gw_mcp::mcp_router(control_plane))
+    let oidc_state = proxy_state.clone();
+    let merged = gw_proxy::router(proxy_state).merge(gw_mcp::mcp_router(control_plane));
+    gw_proxy::apply_oidc_layer(merged, &oidc_state)
 }
 
 /// Runs `gw serve` until `Ctrl+C`, draining `TelemetrySink` and printing the shutdown report.
@@ -70,6 +81,7 @@ pub(crate) async fn run_serve(args: &ServeArgs) -> Result<(), CliError> {
     .await
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn run_serve_with_shutdown<F>(
     args: &ServeArgs,
     shutdown: F,
@@ -117,6 +129,68 @@ where
         config.guards.thrashing_lru_capacity,
     ));
 
+    let http_client = reqwest::Client::new();
+    let memory = build_memory_backend(
+        &config,
+        &config.storage.sqlite_path,
+        &broker,
+        &redactor,
+        http_client.clone(),
+    )
+    .await?;
+    let sleep_worker = SleepCycleWorker::spawn_with_capacity(
+        Arc::clone(&memory),
+        Arc::clone(&redactor),
+        config.memory.sleep_queue_capacity,
+    );
+    let (pseudonymizer, proposal_store) = build_pseudonymizer_and_proposal_store(
+        &config,
+        &config.storage.sqlite_path,
+        &redactor,
+        Arc::clone(&memory),
+        Arc::clone(&health_registry),
+    )?;
+    let enterprise_handle = build_enterprise_handle(
+        &config,
+        &config.storage.sqlite_path,
+        &broker,
+        &redactor,
+        &http_client,
+        pseudonymizer,
+    )
+    .await?;
+
+    let (bot_shutdown_tx, bot_shutdown_rx) = watch::channel(false);
+    let (bots_handle, bot_loop_task) = if config.bots.enabled {
+        let event_bus = Arc::new(BotEventBus::with_capacity(config.bots.event_bus_capacity));
+        let activity_tracker = ForegroundActivityTracker::new();
+        let scavenger_rt = build_scavenger_runtime(
+            &config,
+            Arc::clone(&event_bus),
+            activity_tracker.clone(),
+            proposal_store.clone(),
+            Arc::clone(&redactor),
+            Arc::clone(&health_registry),
+            &broker,
+            Arc::clone(&memory),
+        );
+        let loop_interval =
+            Duration::from_millis(config.bots.idle_quiet_window_ms.clamp(10_000, 60_000));
+        let loop_handle =
+            Arc::clone(&scavenger_rt).spawn_background_loop(loop_interval, bot_shutdown_rx);
+        (
+            Some(BotsProxyHandle::new(
+                event_bus,
+                activity_tracker,
+                proposal_store,
+                scavenger_rt,
+            )),
+            Some(loop_handle),
+        )
+    } else {
+        (None, None)
+    };
+
     let listener =
         TcpListener::bind(&requested_bind)
             .await
@@ -128,22 +202,28 @@ where
         .local_addr()
         .map_or(requested_bind, |addr| addr.to_string());
 
-    let proxy_runtime = ProxyRuntime::new(
+    let mut proxy_runtime = ProxyRuntime::new(
         Arc::clone(&config),
         broker,
         Arc::clone(&redactor),
         Arc::clone(&health_registry),
         pricing_catalog,
         Some(telemetry.clone()),
-        reqwest::Client::new(),
+        http_client,
     )
     .with_bind_addr(actual_bind.clone())
     .with_kanban(Arc::clone(&kanban))
     .with_guards(Arc::clone(&log_archive), thrashing_tracker)
-    .with_compiler(AdaptiveCompiler::new());
+    .with_compiler(AdaptiveCompiler::new())
+    .with_memory(Arc::clone(&memory))
+    .with_sleep_worker(sleep_worker.clone())
+    .with_enterprise(enterprise_handle);
+    if let Some(ref bots) = bots_handle {
+        proxy_runtime = proxy_runtime.with_bots(bots.clone());
+    }
     let proxy_state = ProxyState::from_runtime(proxy_runtime);
 
-    let control_plane = ControlPlane::from_runtime(
+    let mut control_plane = ControlPlane::from_runtime(
         actual_bind.clone(),
         config.skills_dirs.clone(),
         Arc::clone(&health_registry),
@@ -151,7 +231,12 @@ where
         Arc::clone(&redactor),
     )
     .with_kanban(kanban)
-    .with_log_archive(log_archive);
+    .with_log_archive(log_archive)
+    .with_memory(memory, MemoryMcpPolicy::from(&config.memory))
+    .with_sleep_worker(sleep_worker.clone());
+    if let Some(ref bots) = bots_handle {
+        control_plane = control_plane.with_bot_events(Arc::clone(&bots.event_bus));
+    }
 
     if let Ok(health) = control_plane.gateway_health() {
         tracing::info!(
@@ -167,6 +252,14 @@ where
         .await
         .map_err(gw_proxy::ProxyError::Serve)?;
 
+    let _ = bot_shutdown_tx.send(true);
+    if let Some(task) = bot_loop_task {
+        let _ = task.await;
+    }
+    if let Err(err) = sleep_worker.shutdown().await {
+        tracing::warn!(error = %err, "failed to shut down sleep cycle worker cleanly");
+    }
+
     if let Err(err) = telemetry.flush().await {
         tracing::warn!(error = %err, "failed to flush telemetry on shutdown");
     }
@@ -177,245 +270,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use axum::body::Body;
-    use gw_core::{ActiveTier, RouteTrustLevel, StreamOptionsMode, TrackConfig};
-    use gw_vault::InMemorySecretProvider;
-    use http::{Request, StatusCode};
-    use serde_json::{json, Value};
-    use tempfile::TempDir;
-    use tower::ServiceExt;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    use super::*;
-
-    #[test]
-    fn load_gateway_config_fails_closed_on_missing_explicit_path() {
-        let missing = PathBuf::from("nonexistent-gateway-config-test.yaml");
-        assert!(load_gateway_config(Some(&missing)).is_err());
-    }
-
-    fn build_test_unified_router(upstream_uri: &str, tmp: &TempDir) -> Router {
-        let db_path = tmp.path().join("db").join("gateway.db");
-        let skills_dir = tmp.path().join("skills");
-        std::fs::create_dir_all(skills_dir.join("sample")).expect("mkdir skill");
-        std::fs::write(
-            skills_dir.join("sample").join("SKILL.md"),
-            "---\nname: sample\ndescription: sample skill\n---\nbody\n",
-        )
-        .expect("write skill");
-
-        let mut env_mappings = BTreeMap::new();
-        env_mappings.insert("mock".to_string(), "UNUSED_ENV".to_string());
-        let mut config = GatewayConfig::default();
-        config.storage.sqlite_path = db_path;
-        config.skills_dirs = vec![skills_dir.clone()];
-        config.tracks.push(TrackConfig {
-            id: "mock".to_string(),
-            provider: "nvidia_nim".to_string(),
-            base_url: format!("{upstream_uri}/v1"),
-            api_key_ref: "vault://mock".to_string(),
-            trust_level: RouteTrustLevel::Verified3rd,
-            tier: ActiveTier::FlagshipMinimal,
-            stream_options_mode: StreamOptionsMode::Never,
-            priority: 1,
-            baseline_track: None,
-        });
-        let config = Arc::new(config);
-
-        let provider = Arc::new(InMemorySecretProvider::new());
-        let redactor = Arc::new(SecretRedactor::new());
-        let broker = Arc::new(CredentialBroker::new(
-            provider,
-            Arc::clone(&redactor),
-            CredentialBrokerOptions {
-                allow_env_fallback: false,
-                env_mappings,
-                dotenv_path: None,
-            },
-        ));
-        broker
-            .set_secret("mock", "dummy-unified-secret-0001")
-            .expect("set secret");
-
-        let registry = Arc::new(TrackHealthRegistry::from_tracks(&config.tracks));
-        let catalog = Arc::new(ModelPricingCatalog::from_embedded().expect("catalog"));
-        let telemetry =
-            TelemetrySink::open(&config.storage.sqlite_path, Arc::clone(&registry)).expect("sink");
-        let kanban = Arc::new(KanbanStore::open(&config.storage.sqlite_path).expect("kanban"));
-        let log_archive =
-            Arc::new(LogArchiveStore::open(&config.storage.sqlite_path).expect("archive"));
-        let thrashing = Arc::new(ThrashingTracker::new());
-
-        let proxy_state = ProxyState::from_runtime(
-            ProxyRuntime::new(
-                Arc::clone(&config),
-                broker,
-                Arc::clone(&redactor),
-                Arc::clone(&registry),
-                catalog,
-                Some(telemetry.clone()),
-                reqwest::Client::new(),
-            )
-            .with_kanban(Arc::clone(&kanban))
-            .with_guards(Arc::clone(&log_archive), thrashing)
-            .with_compiler(AdaptiveCompiler::new()),
-        );
-        let control_plane = ControlPlane::from_runtime(
-            "127.0.0.1:8787",
-            vec![skills_dir],
-            registry,
-            Some(telemetry),
-            redactor,
-        )
-        .with_kanban(kanban)
-        .with_log_archive(log_archive);
-
-        build_unified_router(proxy_state, &control_plane)
-    }
-
-    #[tokio::test]
-    async fn unified_router_serves_v1_models_completions_mcp_healthz_and_console() {
-        let upstream = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "chatcmpl-unified-1",
-                "object": "chat.completion",
-                "model": "deepseek-ai/deepseek-v3.2",
-                "choices": [{
-                    "index": 0,
-                    "message": { "role": "assistant", "content": "unified-ok" },
-                    "finish_reason": "stop"
-                }],
-                "usage": { "prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13 }
-            })))
-            .mount(&upstream)
-            .await;
-
-        let tmp = TempDir::new().expect("tempdir");
-        let app = build_test_unified_router(&upstream.uri(), &tmp);
-
-        for uri in ["/healthz", "/console", "/v1/models"] {
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(uri)
-                        .body(Body::empty())
-                        .expect("req"),
-                )
-                .await
-                .expect("resp");
-            assert_eq!(resp.status(), StatusCode::OK, "GET {uri}");
-        }
-
-        let chat_req = json!({
-            "model": "deepseek-ai/deepseek-v3.2",
-            "messages": [{"role": "user", "content": "hi"}],
-            "stream": false
-        });
-        let chat_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/chat/completions")
-                    .header("content-type", "application/json")
-                    .body(Body::from(chat_req.to_string()))
-                    .expect("req"),
-            )
-            .await
-            .expect("resp");
-        assert_eq!(chat_resp.status(), StatusCode::OK);
-
-        assert_mcp_gateway_health(&app).await;
-    }
-
-    async fn assert_mcp_gateway_health(app: &Router) {
-        let init_body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": { "name": "test", "version": "0.1.0" }
-            }
-        });
-        let mcp_init = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header("content-type", "application/json")
-                    .header("accept", "application/json, text/event-stream")
-                    .body(Body::from(init_body.to_string()))
-                    .expect("req"),
-            )
-            .await
-            .expect("resp");
-        assert_eq!(mcp_init.status(), StatusCode::OK);
-        let session_id = mcp_init
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .expect("Mcp-Session-Id")
-            .to_string();
-
-        let notif_body = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        });
-        let mcp_notif = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header("content-type", "application/json")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("mcp-session-id", &session_id)
-                    .body(Body::from(notif_body.to_string()))
-                    .expect("req"),
-            )
-            .await
-            .expect("resp");
-        assert_eq!(mcp_notif.status(), StatusCode::ACCEPTED);
-
-        let call_body = json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": { "name": "gateway_health", "arguments": {} }
-        });
-        let mcp_call = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header("content-type", "application/json")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("mcp-session-id", session_id)
-                    .body(Body::from(call_body.to_string()))
-                    .expect("req"),
-            )
-            .await
-            .expect("resp");
-        assert_eq!(mcp_call.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(mcp_call.into_body(), 1024 * 64)
-            .await
-            .expect("bytes");
-        let text = String::from_utf8(bytes.to_vec()).expect("utf8");
-        assert!(
-            text.contains("agentic-ai-gateway"),
-            "unexpected mcp body: {text}"
-        );
-        let _: Value = Value::Null;
-    }
-}
+#[path = "serve_tests.rs"]
+mod tests;

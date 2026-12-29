@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use gw_vault::VaultUri;
 use serde::{Deserialize, Serialize};
 
+use crate::config_m3::{validate_m3_config, BotsConfig, EnterpriseConfig, MemoryConfig};
 use crate::domain::{ActiveTier, RouteTrustLevel, StreamOptionsMode};
 use crate::error::CoreError;
 
@@ -30,6 +31,12 @@ pub struct GatewayConfig {
     pub guards: GuardConfig,
     #[serde(default)]
     pub middleware: MiddlewareConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
+    #[serde(default)]
+    pub bots: BotsConfig,
+    #[serde(default)]
+    pub enterprise: EnterpriseConfig,
 }
 
 impl Default for GatewayConfig {
@@ -45,6 +52,9 @@ impl Default for GatewayConfig {
             models: BTreeMap::new(),
             guards: GuardConfig::default(),
             middleware: MiddlewareConfig::default(),
+            memory: MemoryConfig::default(),
+            bots: BotsConfig::default(),
+            enterprise: EnterpriseConfig::default(),
         }
     }
 }
@@ -84,6 +94,7 @@ impl GatewayConfig {
         validate_aliases(&self.model_aliases, &seen_ids)?;
         validate_model_overrides(&self.models)?;
         validate_guards(&self.guards)?;
+        validate_m3_config(&self.memory, &self.bots, &self.enterprise)?;
         Ok(())
     }
 }

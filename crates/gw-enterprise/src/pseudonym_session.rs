@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use gw_core::PseudonymRuleKind;
+use gw_vault::REDACTION_MARKER;
 
 use crate::pseudonym::RegisteredRule;
 
@@ -197,8 +198,9 @@ impl StreamingPseudonymRestorer {
         };
 
         let holdback = inner.max_placeholder_len.saturating_sub(1);
-        let safe_flush_limit =
+        let raw_limit =
             floor_char_boundary(&self.pending, self.pending.len().saturating_sub(holdback));
+        let safe_flush_limit = adjust_flush_limit_for_redaction_marker(&self.pending, raw_limit);
         let values = if self.json_escape_values {
             &inner.json_escaped_originals
         } else {
@@ -290,4 +292,26 @@ pub(crate) fn floor_char_boundary(buf: &str, mut idx: usize) -> usize {
         idx -= 1;
     }
     idx
+}
+
+/// Ensures `StreamingPseudonymRestorer` never bisects `[GATEWAY_REDACTED_SECRET]` across chunks.
+fn adjust_flush_limit_for_redaction_marker(buf: &str, mut limit: usize) -> usize {
+    let mut search_from = 0usize;
+    while let Some(rel) = buf[search_from..].find(REDACTION_MARKER) {
+        let start = search_from + rel;
+        let end = start + REDACTION_MARKER.len();
+        if limit > start && limit < end {
+            limit = end;
+            break;
+        }
+        search_from = end;
+    }
+    let min_tail = buf.len().saturating_sub(REDACTION_MARKER.len() - 1);
+    for idx in min_tail..buf.len() {
+        if buf.is_char_boundary(idx) && REDACTION_MARKER.starts_with(&buf[idx..]) {
+            limit = limit.min(idx);
+            break;
+        }
+    }
+    floor_char_boundary(buf, limit)
 }

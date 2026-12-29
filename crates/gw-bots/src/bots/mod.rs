@@ -348,6 +348,11 @@ impl ScavengerBotRuntime {
         }
     }
 
+    #[must_use]
+    pub fn staged_events_len(&self) -> usize {
+        self.staged_events.lock().map_or(0, |g| g.len())
+    }
+
     pub fn status_snapshot(&self, now_ms: i64) -> Result<BotStatusSnapshot, BotError> {
         let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
         let pending_proposals = self
@@ -374,7 +379,11 @@ impl ScavengerBotRuntime {
         mut shutdown: watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
+            let safe_interval = interval.max(Duration::from_millis(1));
+            let mut ticker = tokio::time::interval_at(
+                tokio::time::Instant::now() + safe_interval,
+                safe_interval,
+            );
             loop {
                 tokio::select! {
                     _ = shutdown.changed() => {
