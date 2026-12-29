@@ -143,7 +143,8 @@ describe('@gateway/console M3 Governance Tabs', () => {
     });
   });
 
-  it('supports rejecting a Scavenger Bot proposal and filtering by status', async () => {
+  it('accepts bare ProposalItem[] arrays from GET /api/bots/proposals, filters by status, and rejects proposals', async () => {
+    controller.setBareProposalsArray(true);
     render(App);
     await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
 
@@ -168,7 +169,7 @@ describe('@gateway/console M3 Governance Tabs', () => {
     });
   });
 
-  it('renders Governance & Bench switches, quotas, OTel spans, benchmark trigger, and handles 503 gracefully', async () => {
+  it('renders Governance & Bench switches, ARIA quota progressbar, OTel spans, and canonical exp-c benchmark trigger', async () => {
     render(App);
     await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
 
@@ -180,12 +181,13 @@ describe('@gateway/console M3 Governance Tabs', () => {
     expect(screen.getByText('Enterprise Master Switch')).toBeInTheDocument();
     expect(screen.getByText('Casbin 5-Tuple')).toBeInTheDocument();
     expect(screen.getByText(/Reversible Pseudonymization/)).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
     expect(screen.getByText('gw.proxy.chat_completions')).toBeInTheDocument();
     expect(screen.getByText(/pseudonymized_allow/)).toBeInTheDocument();
     expect(screen.getByText('gw.enterprise.sluice_gate')).toBeInTheDocument();
 
     await fireEvent.change(screen.getByLabelText('Select benchmark suite'), {
-      target: { value: 'dlp' }
+      target: { value: 'exp-c' }
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Run Benchmark' }));
 
@@ -194,18 +196,32 @@ describe('@gateway/console M3 Governance Tabs', () => {
         '/api/bench/run',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ suite: 'dlp' })
+          body: JSON.stringify({ suite: 'exp-c' })
         })
       );
     });
     await waitFor(() => {
       expect(screen.getByText(/hir_per_10_tasks/)).toBeInTheDocument();
     });
+  });
 
+  it('isolates GET /api/bench/latest HTTP 503 so governance status and OTel traces still render cleanly', async () => {
     controller.setBenchUnavailable(true);
+    render(App);
+    await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Governance & Bench' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('24500 / 100000')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Enterprise Master Switch')).toBeInTheDocument();
+    expect(screen.getByText('gw.proxy.chat_completions')).toBeInTheDocument();
+    expect(screen.getByText('Bench runner unavailable')).toBeInTheDocument();
+
     await fireEvent.click(screen.getByRole('button', { name: 'Run Benchmark' }));
     await waitFor(() => {
-      expect(screen.getByText('Bench runner unavailable')).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(/Bench runner unavailable \(HTTP 503\)/);
       expect(screen.getByText('Bench runner unavailable (503)')).toBeInTheDocument();
     });
   });

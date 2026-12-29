@@ -11,6 +11,7 @@
     type BotProposalDto,
     type BotsStatusResponse
   } from '../lib/api.js';
+  import { parseProposalFilterStatus, type ProposalFilterStatus } from '../lib/m3-ui-helpers.js';
 
   interface Props {
     refreshTick?: number;
@@ -22,7 +23,7 @@
   let status = $state<BotsStatusResponse | null>(null);
   let proposals = $state<BotProposalDto[]>([]);
   let selectedBot = $state('');
-  let statusFilter = $state<'pending' | 'approved' | 'rejected' | ''>('');
+  let statusFilter = $state<ProposalFilterStatus>('');
   let loading = $state(false);
   let runningCycle = $state(false);
   let loadError = $state<string | null>(null);
@@ -71,7 +72,7 @@
   });
 
   async function handleStatusFilterChange(next: string): Promise<void> {
-    statusFilter = next as 'pending' | 'approved' | 'rejected' | '';
+    statusFilter = parseProposalFilterStatus(next);
     try {
       await loadProposals();
     } catch (err) {
@@ -204,7 +205,10 @@
   </div>
 
   {#if loadError}
-    <div class="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-[0.8125rem] text-red-700 dark:text-red-200">
+    <div
+      role="alert"
+      class="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-[0.8125rem] text-red-700 dark:text-red-200"
+    >
       {loadError}
     </div>
   {/if}

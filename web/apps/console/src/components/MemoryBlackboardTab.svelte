@@ -13,6 +13,11 @@
     type MemoryStats,
     type ScoredMemoryEntry
   } from '../lib/api.js';
+  import {
+    CLASSIFICATION_FILTER_OPTIONS,
+    CLASSIFICATION_OPTIONS,
+    classificationVariant
+  } from '../lib/m3-ui-helpers.js';
   import BlackboardBroadcastPanel from './BlackboardBroadcastPanel.svelte';
 
   interface Props {
@@ -46,25 +51,12 @@
   let memClassification = $state<ProjectClassification>('internal_L2');
   let memSubmitting = $state(false);
 
-  const classificationOptions = [
-    { value: '', label: 'All Classifications' },
-    { value: 'public_L1', label: 'public_L1' },
-    { value: 'internal_L2', label: 'internal_L2' },
-    { value: 'secret_L3', label: 'secret_L3' }
-  ];
-
   const kindOptions = [
     { value: '', label: 'All Kinds' },
     { value: 'pitfall', label: 'pitfall' },
     { value: 'dicl_exemplar', label: 'dicl_exemplar' },
     { value: 'tutor_profile', label: 'tutor_profile' }
   ];
-
-  function classificationVariant(cls: ProjectClassification): 'info' | 'warning' | 'error' {
-    if (cls === 'secret_L3') return 'error';
-    if (cls === 'internal_L2') return 'warning';
-    return 'info';
-  }
 
   async function loadMemoryAndBlackboard(): Promise<void> {
     loading = true;
@@ -182,134 +174,135 @@
   </div>
 
   {#if loadError}
-    <div class="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-[0.8125rem] text-red-700 dark:text-red-200">
+    <div
+      role="alert"
+      class="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-[0.8125rem] text-red-700 dark:text-red-200"
+    >
       {loadError}
     </div>
   {/if}
 
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <Collapsible bind:open={recordOpen} title="Record Cognitive Memory">
-      <form class="space-y-2.5" onsubmit={handleRecordMemory}>
-        <Input
-          compact
-          aria-label="Memory Title"
-          bind:value={memTitle}
-          placeholder="Memory title (e.g., SQLite WAL busy_timeout ordering)"
-          required
-        />
-        <Input
-          compact
-          aria-label="Trigger Condition"
-          bind:value={memTrigger}
-          placeholder="Trigger condition"
-        />
-        <Textarea
-          rows={2}
-          aria-label="Recommended Fix"
-          bind:value={memFix}
-          placeholder="Recommended fix or DICL exemplar guidance"
-          required
-        />
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <Select
-              compact
-              ariaLabel="Memory Kind"
-              bind:value={memKind}
-              options={[
-                { value: 'pitfall', label: 'pitfall' },
-                { value: 'dicl_exemplar', label: 'dicl_exemplar' },
-                { value: 'tutor_profile', label: 'tutor_profile' }
-              ]}
-            />
-            <Select
-              compact
-              ariaLabel="Memory Classification"
-              bind:value={memClassification}
-              options={[
-                { value: 'public_L1', label: 'public_L1' },
-                { value: 'internal_L2', label: 'internal_L2' },
-                { value: 'secret_L3', label: 'secret_L3' }
-              ]}
-            />
-          </div>
-          <Button size="sm" type="submit" variant="primary" loading={memSubmitting}>
-            Record Memory
-          </Button>
-        </div>
-      </form>
-    </Collapsible>
-
-    <BlackboardBroadcastPanel entries={blackboard} onpost={handlePostBlackboard} />
-  </div>
-
-  <div class="rounded-2xl border border-base-100 bg-base-0 p-4 space-y-3 dark:border-base-850 dark:bg-base-900">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-        Classification Sluice Memory Entries
-      </h2>
-      <form class="flex flex-wrap items-center gap-2" onsubmit={handleSearchSubmit}>
-        <div class="w-48">
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+    <div class="space-y-4">
+      <Collapsible bind:open={recordOpen} title="Record Cognitive Memory">
+        <form class="space-y-2.5" onsubmit={handleRecordMemory}>
           <Input
             compact
-            aria-label="Search memories"
-            bind:value={searchQuery}
-            placeholder="Search keyword…"
+            aria-label="Memory Title"
+            bind:value={memTitle}
+            placeholder="Memory title (e.g., SQLite WAL busy_timeout ordering)"
+            required
           />
+          <Input
+            compact
+            aria-label="Trigger Condition"
+            bind:value={memTrigger}
+            placeholder="Trigger condition"
+          />
+          <Textarea
+            rows={2}
+            aria-label="Recommended Fix"
+            bind:value={memFix}
+            placeholder="Recommended fix or DICL exemplar guidance"
+            required
+          />
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Select
+                compact
+                ariaLabel="Memory Kind"
+                bind:value={memKind}
+                options={[
+                  { value: 'pitfall', label: 'pitfall' },
+                  { value: 'dicl_exemplar', label: 'dicl_exemplar' },
+                  { value: 'tutor_profile', label: 'tutor_profile' }
+                ]}
+              />
+              <Select
+                compact
+                ariaLabel="Memory Classification"
+                bind:value={memClassification}
+                options={CLASSIFICATION_OPTIONS}
+              />
+            </div>
+            <Button size="sm" type="submit" variant="primary" loading={memSubmitting}>
+              Record Memory
+            </Button>
+          </div>
+        </form>
+      </Collapsible>
+
+      <div class="rounded-2xl border border-base-100 bg-base-0 p-4 space-y-3 dark:border-base-850 dark:bg-base-900">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
+            Classification Sluice Memory Entries
+          </h2>
+          <form class="flex flex-wrap items-center gap-2" onsubmit={handleSearchSubmit}>
+            <div class="w-40">
+              <Input
+                compact
+                aria-label="Search memories"
+                bind:value={searchQuery}
+                placeholder="Search keyword…"
+              />
+            </div>
+            <Select
+              compact
+              ariaLabel="Filter classification"
+              bind:value={filterClassification}
+              options={CLASSIFICATION_FILTER_OPTIONS}
+            />
+            <Select
+              compact
+              ariaLabel="Filter memory kind"
+              bind:value={filterKind}
+              options={kindOptions}
+            />
+            <Button size="sm" type="submit" variant="secondary" loading={loading}>Search</Button>
+            <Button size="sm" type="button" variant="ghost" onclick={handleResetFilters}>Reset</Button>
+          </form>
         </div>
-        <Select
-          compact
-          ariaLabel="Filter classification"
-          bind:value={filterClassification}
-          options={classificationOptions}
-        />
-        <Select
-          compact
-          ariaLabel="Filter memory kind"
-          bind:value={filterKind}
-          options={kindOptions}
-        />
-        <Button size="sm" type="submit" variant="secondary" loading={loading}>Search</Button>
-        <Button size="sm" type="button" variant="ghost" onclick={handleResetFilters}>Reset</Button>
-      </form>
+
+        {#if entries.length === 0}
+          <p class="text-[0.8125rem] text-base-500 m-0 py-2">
+            No memory entries match the active Classification Sluice filter.
+          </p>
+        {:else}
+          <div class="space-y-2.5">
+            {#each entries as item (item.record.id)}
+              <article class="rounded-2xl border border-base-100 bg-base-50/50 p-3.5 space-y-1.5 dark:border-base-850 dark:bg-base-950/60">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-[0.875rem] font-medium text-base-950 dark:text-base-0 m-0">
+                    {item.record.title}
+                  </h3>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={classificationVariant(item.record.classification)} pill={false}>
+                      {item.record.classification}
+                    </Badge>
+                    <Badge variant="neutral" pill={false}>{item.record.kind}</Badge>
+                    <Badge variant="info">score: {item.score.toFixed(2)}</Badge>
+                    {#if item.record.stale}
+                      <Badge variant="warning">stale</Badge>
+                    {/if}
+                  </div>
+                </div>
+                {#if item.record.trigger_condition}
+                  <p class="text-[0.8125rem] text-base-600 dark:text-base-300 m-0">
+                    <span class="font-medium text-base-800 dark:text-base-200">Trigger:</span>
+                    {item.record.trigger_condition}
+                  </p>
+                {/if}
+                <p class="text-[0.8125rem] text-base-700 dark:text-base-200 m-0">
+                  <span class="font-medium text-base-900 dark:text-base-0">Fix:</span>
+                  {item.record.recommended_fix}
+                </p>
+              </article>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
 
-    {#if entries.length === 0}
-      <p class="text-[0.8125rem] text-base-500 m-0 py-2">
-        No memory entries match the active Classification Sluice filter.
-      </p>
-    {:else}
-      <div class="space-y-2.5">
-        {#each entries as item (item.record.id)}
-          <article class="rounded-2xl border border-base-100 bg-base-50/50 p-3.5 space-y-1.5 dark:border-base-850 dark:bg-base-950/60">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="text-[0.875rem] font-medium text-base-950 dark:text-base-0 m-0">
-                {item.record.title}
-              </h3>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge variant={classificationVariant(item.record.classification)} pill={false}>
-                  {item.record.classification}
-                </Badge>
-                <Badge variant="neutral" pill={false}>{item.record.kind}</Badge>
-                <Badge variant="info">score: {item.score.toFixed(2)}</Badge>
-                {#if item.record.stale}
-                  <Badge variant="warning">stale</Badge>
-                {/if}
-              </div>
-            </div>
-            {#if item.record.trigger_condition}
-              <p class="text-[0.8125rem] text-base-600 dark:text-base-300 m-0">
-                <span class="font-medium text-base-800 dark:text-base-200">Trigger:</span>
-                {item.record.trigger_condition}
-              </p>
-            {/if}
-            <p class="text-[0.8125rem] text-base-700 dark:text-base-200 m-0">
-              <span class="font-medium text-base-900 dark:text-base-0">Fix:</span>
-              {item.record.recommended_fix}
-            </p>
-          </article>
-        {/each}
-      </div>
-    {/if}
+    <BlackboardBroadcastPanel entries={blackboard} onpost={handlePostBlackboard} />
   </div>
 </section>

@@ -24,6 +24,10 @@ export async function readJsonOrThrow<T>(res: Response, label: string): Promise<
   return (await res.json()) as T;
 }
 
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export interface QuotaUsageStatus {
   role: string;
   classification: ProjectClassification;
@@ -71,7 +75,7 @@ export interface GovernanceTracesResponse {
   dropped_spans: number;
 }
 
-export type BenchSuiteId = 'all' | 'triage' | 'exoskeleton' | 'hir' | 'dlp';
+export type BenchSuiteId = 'all' | 'triage' | 'exp-a' | 'exp-b' | 'exp-c';
 
 export interface BenchReportSummary {
   suite?: string;
@@ -118,7 +122,7 @@ export async function fetchGovernanceTraces(): Promise<GovernanceTracesResponse>
 
 export async function fetchBenchLatest(): Promise<BenchLatestResponse> {
   const res = await fetch('/api/bench/latest');
-  if (res.status === 503) {
+  if (res.status === 503 || res.status === 404) {
     return { available: false, report: null };
   }
   return readJsonOrThrow<BenchLatestResponse>(res, 'GET /api/bench/latest');
@@ -132,12 +136,9 @@ export async function triggerBenchRun(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ suite })
   });
-  const data = await readJsonOrThrow<{ report: BenchReportSummary } | BenchReportSummary>(
-    res,
-    'POST /api/bench/run'
-  );
-  if ('report' in data && data.report && typeof data.report === 'object') {
-    return { report: data.report as BenchReportSummary };
+  const data = await readJsonOrThrow<Record<string, unknown>>(res, 'POST /api/bench/run');
+  if (isPlainRecord(data.report)) {
+    return { report: data.report };
   }
-  return { report: data as BenchReportSummary };
+  return { report: data };
 }

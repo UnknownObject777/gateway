@@ -1,4 +1,10 @@
 import { vi } from 'vitest';
+import type {
+  BlackboardEntry,
+  BotProposalDto,
+  MemoryRecord,
+  ScoredMemoryEntry
+} from '../src/lib/api.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -10,12 +16,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 export interface M3MockController {
   fetchMock: ReturnType<typeof vi.fn>;
   setBenchUnavailable: (unavailable: boolean) => void;
+  setBareProposalsArray: (bare: boolean) => void;
 }
 
 export function createM3FetchMock(): M3MockController {
   let benchUnavailable = false;
+  let bareProposalsArray = false;
 
-  let memoryEntries = [
+  let memoryEntries: ScoredMemoryEntry[] = [
     {
       record: {
         id: 'mem_01',
@@ -39,7 +47,7 @@ export function createM3FetchMock(): M3MockController {
     }
   ];
 
-  let blackboardEntries = [
+  let blackboardEntries: BlackboardEntry[] = [
     {
       id: 'bb_01',
       batch_id: 'm3-wave2',
@@ -54,7 +62,7 @@ export function createM3FetchMock(): M3MockController {
     }
   ];
 
-  let proposals = [
+  let proposals: BotProposalDto[] = [
     {
       id: 'prop_01',
       bot_kind: 'secops_auditor',
@@ -64,7 +72,7 @@ export function createM3FetchMock(): M3MockController {
       classification: 'internal_L2',
       target_path: 'configs/enterprise.toml',
       diff: '--- a/configs/enterprise.toml\n+++ b/configs/enterprise.toml\n@@ -1,2 +1,3 @@\n+pattern = "BILL-[0-9]{6}"',
-      status: 'pending' as 'pending' | 'approved' | 'rejected',
+      status: 'pending',
       created_at: '2026-12-29T19:00:00.000Z',
       created_at_ms: 2000
     }
@@ -105,7 +113,7 @@ export function createM3FetchMock(): M3MockController {
 
     if (url === '/api/memory/entries' && method === 'POST') {
       const body = JSON.parse(String(init?.body ?? '{}'));
-      const record = {
+      const record: MemoryRecord = {
         id: 'mem_02',
         project_id: 'gateway',
         classification: body.classification ?? 'internal_L2',
@@ -131,7 +139,7 @@ export function createM3FetchMock(): M3MockController {
 
     if (url === '/api/blackboard/entries' && method === 'POST') {
       const body = JSON.parse(String(init?.body ?? '{}'));
-      const created = {
+      const created: BlackboardEntry = {
         id: 'bb_02',
         batch_id: body.batch_id ?? 'default',
         worktree_id: body.worktree_id,
@@ -184,9 +192,8 @@ export function createM3FetchMock(): M3MockController {
     if (url.startsWith('/api/bots/proposals') && method === 'GET') {
       const parsed = new URL(url, 'http://127.0.0.1:8787');
       const status = parsed.searchParams.get('status') ?? '';
-      return jsonResponse({
-        proposals: status ? proposals.filter((p) => p.status === status) : proposals
-      });
+      const filtered = status ? proposals.filter((p) => p.status === status) : proposals;
+      return jsonResponse(bareProposalsArray ? filtered : { proposals: filtered });
     }
 
     if (url === '/api/bots/proposals/prop_01/approve' && method === 'POST') {
@@ -277,17 +284,18 @@ export function createM3FetchMock(): M3MockController {
     }
 
     if (url === '/api/bench/latest' && method === 'GET') {
+      if (benchUnavailable) {
+        return jsonResponse({ error: 'Bench runner not attached' }, 503);
+      }
       return jsonResponse({
-        available: !benchUnavailable,
-        report: benchUnavailable
-          ? null
-          : {
-              suite: 'all',
-              passed: true,
-              generated_at_ms: 5000,
-              triage_replay: { total_samples: 100, scene_agreement_rate: 0.94 },
-              experiment_c: { untrusted_relay_block_rate: 1.0, p95_overhead_ms: 1.8 }
-            }
+        available: true,
+        report: {
+          suite: 'all',
+          passed: true,
+          generated_at_ms: 5000,
+          triage_replay: { total_samples: 100, scene_agreement_rate: 0.94 },
+          experiment_c: { untrusted_relay_block_rate: 1.0, p95_overhead_ms: 1.8 }
+        }
       });
     }
 
@@ -313,6 +321,9 @@ export function createM3FetchMock(): M3MockController {
     fetchMock,
     setBenchUnavailable: (unavailable: boolean) => {
       benchUnavailable = unavailable;
+    },
+    setBareProposalsArray: (bare: boolean) => {
+      bareProposalsArray = bare;
     }
   };
 }

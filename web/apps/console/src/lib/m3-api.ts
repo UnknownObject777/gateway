@@ -4,6 +4,7 @@ import type {
   WorkflowScene
 } from '@gateway/ui';
 import { readJsonOrThrow } from './m3-governance-api.js';
+import type { ProposalFilterStatus } from './m3-ui-helpers.js';
 
 export * from './m3-governance-api.js';
 
@@ -215,11 +216,20 @@ export interface BotCycleReport {
   morning_brief?: MorningBrief | null;
 }
 
+function isWrappedProposal(
+  raw: BotProposalDto | { proposal: BotProposalDto }
+): raw is { proposal: BotProposalDto } {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    'proposal' in raw &&
+    typeof raw.proposal === 'object' &&
+    raw.proposal !== null
+  );
+}
+
 function unwrapProposal(raw: BotProposalDto | { proposal: BotProposalDto }): BotProposalDto {
-  if (raw && typeof raw === 'object' && 'proposal' in raw && raw.proposal) {
-    return raw.proposal;
-  }
-  return raw as BotProposalDto;
+  return isWrappedProposal(raw) ? raw.proposal : raw;
 }
 
 export async function fetchBotsStatus(): Promise<BotsStatusResponse> {
@@ -228,11 +238,18 @@ export async function fetchBotsStatus(): Promise<BotsStatusResponse> {
 }
 
 export async function fetchBotProposals(
-  status?: 'pending' | 'approved' | 'rejected' | ''
+  status?: ProposalFilterStatus
 ): Promise<{ proposals: BotProposalDto[] }> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
   const res = await fetch(`/api/bots/proposals${qs}`);
-  return readJsonOrThrow<{ proposals: BotProposalDto[] }>(res, 'GET /api/bots/proposals');
+  const data = await readJsonOrThrow<BotProposalDto[] | { proposals: BotProposalDto[] }>(
+    res,
+    'GET /api/bots/proposals'
+  );
+  if (Array.isArray(data)) {
+    return { proposals: data };
+  }
+  return { proposals: Array.isArray(data.proposals) ? data.proposals : [] };
 }
 
 export async function approveBotProposal(id: string): Promise<BotProposalDto> {

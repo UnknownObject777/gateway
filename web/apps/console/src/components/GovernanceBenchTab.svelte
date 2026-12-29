@@ -10,10 +10,10 @@
     triggerBenchRun,
     type BenchReportSummary,
     type BenchSuiteId,
-    type GatewaySpanDto,
     type GovernanceStatusResponse,
     type GovernanceTracesResponse
   } from '../lib/api.js';
+  import { extractBenchMetricGroups, isSpanOk, ratioPct } from '../lib/m3-ui-helpers.js';
 
   interface Props {
     refreshTick?: number;
@@ -36,59 +36,85 @@
   let loadError = $state<string | null>(null);
 
   const suiteOptions: Array<{ value: BenchSuiteId; label: string }> = [
-    { value: 'all', label: 'all (Full Suite)' },
-    { value: 'triage', label: 'triage (L3 Shadow Replay)' },
-    { value: 'exoskeleton', label: 'exoskeleton (Exp A)' },
-    { value: 'hir', label: 'hir (Exp B Chaos)' },
-    { value: 'dlp', label: 'dlp (Exp C Sluice & Pseudonym)' }
+    { value: 'all', label: 'All Suites (all)' },
+    { value: 'triage', label: 'L3 Shadow Replay (triage)' },
+    { value: 'exp-a', label: 'Experiment A — Exoskeleton (exp-a)' },
+    { value: 'exp-b', label: 'Experiment B — Chaos HIR (exp-b)' },
+    { value: 'exp-c', label: 'Experiment C — 64x SSE DLP (exp-c)' }
   ];
 
-  function extractBenchMetricGroups(
-    report: BenchReportSummary
-  ): Array<{ group: string; entries: Array<[string, string]> }> {
-    const groups: Array<{ group: string; entries: Array<[string, string]> }> = [];
-    const scalarEntries: Array<[string, string]> = [];
-
-    for (const [key, val] of Object.entries(report)) {
-      if (val == null || key === 'samples' || key === 'triage_samples') continue;
-      if (typeof val === 'object' && !Array.isArray(val)) {
-        const sub = Object.entries(val as Record<string, unknown>)
-          .filter(([, v]) => v != null && typeof v !== 'object')
-          .map(([k, v]): [string, string] => [k, String(v)]);
-        if (sub.length > 0) {
-          groups.push({ group: key, entries: sub });
-        }
-      } else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-        scalarEntries.push([key, String(val)]);
-      }
+  const governanceSwitches = $derived([
+    {
+      label: 'Enterprise Master Switch',
+      active: Boolean(govStatus?.enterprise_enabled),
+      badge: govStatus?.enterprise_enabled ? 'enabled' : 'disabled',
+      meta: null
+    },
+    {
+      label: 'OIDC',
+      active: Boolean(govStatus?.oidc_enabled),
+      badge: govStatus?.oidc_enabled ? 'enabled' : 'disabled',
+      meta: null
+    },
+    {
+      label: 'Casbin 5-Tuple',
+      active: Boolean(govStatus?.casbin_enabled),
+      badge: govStatus?.casbin_enabled ? 'enforcing' : 'disabled',
+      meta: null
+    },
+    {
+      label: 'Reversible Pseudonymization',
+      active: Boolean(govStatus?.pseudonymization_enabled),
+      badge: govStatus?.pseudonymization_enabled ? 'active' : 'disabled',
+      meta: `patterns: ${govStatus?.pseudonym_pattern_count ?? 0} (+${govStatus?.approved_dynamic_rules_count ?? 0})`
+    },
+    {
+      label: 'OTLP Tracer',
+      active: Boolean(govStatus?.otel_enabled),
+      badge: govStatus?.otel_enabled ? 'exporting' : 'ring-only',
+      meta: `${traces.exported_spans} / ${traces.dropped_spans}`
     }
-
-    if (scalarEntries.length > 0) {
-      groups.unshift({ group: 'summary', entries: scalarEntries });
-    }
-    return groups;
-  }
+  ]);
 
   const benchGroups = $derived(benchReport ? extractBenchMetricGroups(benchReport) : []);
+  const normalizedQuotas = $derived(
+    (govStatus?.quotas ?? []).map((q) => {
+      const sceneLabel = q.workflow_scene ?? q.scene ?? '*';
+      return {
+        q,
+        sceneLabel,
+        pct: ratioPct(q.used_tokens, q.max_tokens),
+        key: `${q.role}:${q.classification}:${sceneLabel}`
+      };
+    })
+  );
+  const normalizedSpans = $derived(
+    traces.spans.map((span) => ({
+      span,
+      ok: isSpanOk(span),
+      attrs: normalizeSpanAttributes(span.attributes)
+    }))
+  );
 
-  function isSpanOk(span: GatewaySpanDto): boolean {
-    if (typeof span.status_ok === 'boolean') return span.status_ok;
-    if (typeof span.status_code === 'number') return span.status_code < 400;
-    return true;
-  }
-
-  function ratioPct(used: number, max?: number | null): number {
-    if (!max || max <= 0) return 0;
-    return Math.min(100, Math.max(0, Math.round((used / max) * 100)));
-  }
-
-  async function loadGovernanceTab(): Promise<void> {
-    loadError = null;
+  async function loadBenchLatestSafe(): Promise<void> {
     try {
-      const [govRes, tracesRes, benchRes] = await Promise.all([
+      const benchRes = await fetchBenchLatest();
+      benchAvailable = benchRes.available !== false;
+      benchReport = benchRes.report ?? null;
+    } catch (err) {
+      benchAvailable = false;
+      benchReport = null;
+      if (!(err instanceof ApiHttpError && (err.status === 503 || err.status === 404))) {
+        benchErrorNote = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  async function loadGovernanceCore(): Promise<void> {
+    try {
+      const [govRes, tracesRes] = await Promise.all([
         fetchGovernanceStatus(),
-        fetchGovernanceTraces(),
-        fetchBenchLatest()
+        fetchGovernanceTraces()
       ]);
       govStatus = govRes;
       traces = {
@@ -96,15 +122,14 @@
         exported_spans: tracesRes.exported_spans ?? 0,
         dropped_spans: tracesRes.dropped_spans ?? 0
       };
-      if (benchRes.available === false) {
-        benchAvailable = false;
-      } else {
-        benchAvailable = true;
-      }
-      benchReport = benchRes.report ?? null;
     } catch (err) {
       loadError = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  async function loadGovernanceTab(): Promise<void> {
+    loadError = null;
+    await Promise.all([loadGovernanceCore(), loadBenchLatestSafe()]);
   }
 
   let lastTick = -1;
@@ -128,11 +153,11 @@
         variant: res.report.passed === false ? 'warning' : 'success'
       });
     } catch (err) {
-      if (err instanceof ApiHttpError && err.status === 503) {
+      if (err instanceof ApiHttpError && (err.status === 503 || err.status === 404)) {
         benchAvailable = false;
-        benchErrorNote = 'Bench runner unavailable (HTTP 503): start gateway with bench runner attached or run gw bench.';
+        benchErrorNote = `Bench runner unavailable (HTTP ${err.status}): start gateway with bench runner attached or run gw bench.`;
         ontoast?.({
-          title: 'Bench runner unavailable (503)',
+          title: `Bench runner unavailable (${err.status})`,
           description: 'Run `gw bench` via CLI or attach an in-process benchmark runner.',
           variant: 'warning'
         });
@@ -162,55 +187,25 @@
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-[0.8125rem]">
-      <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
-        <div class="text-base-600 dark:text-base-300">Enterprise Master Switch</div>
-        <Badge variant={govStatus?.enterprise_enabled ? 'success' : 'neutral'}>
-          {govStatus?.enterprise_enabled ? 'enabled' : 'disabled'}
-        </Badge>
-      </div>
-
-      <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
-        <div class="text-base-600 dark:text-base-300">OIDC</div>
-        <Badge variant={govStatus?.oidc_enabled ? 'success' : 'neutral'}>
-          {govStatus?.oidc_enabled ? 'enabled' : 'disabled'}
-        </Badge>
-      </div>
-
-      <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
-        <div class="text-base-600 dark:text-base-300">Casbin 5-Tuple</div>
-        <Badge variant={govStatus?.casbin_enabled ? 'success' : 'neutral'}>
-          {govStatus?.casbin_enabled ? 'enforcing' : 'disabled'}
-        </Badge>
-      </div>
-
-      <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
-        <div class="text-base-600 dark:text-base-300">Reversible Pseudonymization</div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Badge variant={govStatus?.pseudonymization_enabled ? 'success' : 'neutral'}>
-            {govStatus?.pseudonymization_enabled ? 'active' : 'disabled'}
-          </Badge>
-          <span class="font-mono text-[0.75rem] text-base-500">
-            patterns: {govStatus?.pseudonym_pattern_count ?? 0} (+{govStatus?.approved_dynamic_rules_count ?? 0})
-          </span>
+      {#each governanceSwitches as sw (sw.label)}
+        <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
+          <div class="text-base-600 dark:text-base-300">{sw.label}</div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Badge variant={sw.active ? 'success' : 'neutral'}>{sw.badge}</Badge>
+            {#if sw.meta}
+              <span class="font-mono text-[0.75rem] text-base-500">{sw.meta}</span>
+            {/if}
+          </div>
         </div>
-      </div>
-
-      <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
-        <div class="text-base-600 dark:text-base-300">OTLP Tracer</div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Badge variant={govStatus?.otel_enabled ? 'success' : 'neutral'}>
-            {govStatus?.otel_enabled ? 'exporting' : 'ring-only'}
-          </Badge>
-          <span class="font-mono text-[0.75rem] text-base-500">
-            {traces.exported_spans} / {traces.dropped_spans}
-          </span>
-        </div>
-      </div>
+      {/each}
     </div>
   </div>
 
   {#if loadError}
-    <div class="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-[0.8125rem] text-red-700 dark:text-red-200">
+    <div
+      role="alert"
+      class="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-[0.8125rem] text-red-700 dark:text-red-200"
+    >
       {loadError}
     </div>
   {/if}
@@ -219,32 +214,39 @@
     <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0 mb-3">
       3D QuotaLedger Budgets (role × classification × scene)
     </h2>
-    {#if !govStatus || govStatus.quotas.length === 0}
+    {#if normalizedQuotas.length === 0}
       <p class="text-[0.8125rem] text-base-500 m-0">No 3D quota rules configured.</p>
     {:else}
       <div class="space-y-2.5">
-        {#each govStatus.quotas as q (`${q.role}:${q.classification}:${q.workflow_scene ?? q.scene ?? '*'}`)}
+        {#each normalizedQuotas as item (item.key)}
           <div class="rounded-xl border border-base-100 bg-base-50/50 p-3 space-y-2 dark:border-base-850 dark:bg-base-950/60">
             <div class="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem]">
               <div class="flex flex-wrap items-center gap-1.5 font-mono">
-                <span class="font-medium text-base-950 dark:text-base-0">{q.role}</span>
+                <span class="font-medium text-base-950 dark:text-base-0">{item.q.role}</span>
                 <span class="text-base-400">×</span>
-                <Badge variant="info" pill={false}>{q.classification}</Badge>
+                <Badge variant="info" pill={false}>{item.q.classification}</Badge>
                 <span class="text-base-400">×</span>
-                <Badge variant="neutral" pill={false}>{q.workflow_scene ?? q.scene ?? '*'}</Badge>
-                <span class="text-[0.75rem] text-base-500">({q.window_seconds}s)</span>
+                <Badge variant="neutral" pill={false}>{item.sceneLabel}</Badge>
+                <span class="text-[0.75rem] text-base-500">({item.q.window_seconds}s)</span>
               </div>
               <div class="flex flex-wrap items-center gap-3 font-mono text-[0.75rem] text-base-700 dark:text-base-200">
-                <span>{q.used_tokens} / {q.max_tokens ?? '∞'}</span>
+                <span>{item.q.used_tokens} / {item.q.max_tokens ?? '∞'}</span>
                 <span>
-                  ${q.used_cost_usd.toFixed(4)} / {q.max_cost_usd != null ? `$${q.max_cost_usd.toFixed(4)}` : '∞'}
+                  ${item.q.used_cost_usd.toFixed(4)} / {item.q.max_cost_usd != null ? `$${item.q.max_cost_usd.toFixed(4)}` : '∞'}
                 </span>
               </div>
             </div>
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-base-200 dark:bg-base-800">
+            <div
+              role="progressbar"
+              aria-label={`Token quota usage for ${item.q.role} ${item.q.classification} ${item.sceneLabel}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={item.pct}
+              class="h-1.5 w-full overflow-hidden rounded-full bg-base-200 dark:bg-base-800"
+            >
               <div
                 class="h-full rounded-full bg-base-900 dark:bg-base-0"
-                style={`width: ${ratioPct(q.used_tokens, q.max_tokens)}%`}
+                style={`width: ${item.pct}%`}
               ></div>
             </div>
           </div>
@@ -282,7 +284,10 @@
     </div>
 
     {#if benchErrorNote}
-      <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[0.8125rem] text-amber-800 dark:text-amber-200">
+      <div
+        role="alert"
+        class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[0.8125rem] text-amber-800 dark:text-amber-200"
+      >
         {benchErrorNote}
       </div>
     {/if}
@@ -322,26 +327,26 @@
       </span>
     </div>
 
-    {#if traces.spans.length === 0}
+    {#if normalizedSpans.length === 0}
       <p class="text-[0.8125rem] text-base-500 m-0">No recent OpenTelemetry audit spans.</p>
     {:else}
       <div class="space-y-2">
-        {#each traces.spans as span (`${span.trace_id}:${span.span_id}`)}
+        {#each normalizedSpans as item (`${item.span.trace_id}:${item.span.span_id}`)}
           <div class="rounded-xl border border-base-100 bg-base-50/50 p-3 space-y-1.5 dark:border-base-850 dark:bg-base-950/60">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <span class="font-mono text-[0.8125rem] font-medium text-base-950 dark:text-base-0">
-                  {span.name}
+                  {item.span.name}
                 </span>
-                <Badge variant={isSpanOk(span) ? 'success' : 'error'}>
-                  {isSpanOk(span) ? 'ok' : 'error'}
+                <Badge variant={item.ok ? 'success' : 'error'}>
+                  {item.ok ? 'ok' : 'error'}
                 </Badge>
               </div>
-              <span class="font-mono text-[0.75rem] text-base-500">trace: {span.trace_id}</span>
+              <span class="font-mono text-[0.75rem] text-base-500">trace: {item.span.trace_id}</span>
             </div>
-            {#if normalizeSpanAttributes(span.attributes).length > 0}
+            {#if item.attrs.length > 0}
               <div class="flex flex-wrap gap-1.5">
-                {#each normalizeSpanAttributes(span.attributes) as [k, v] (k)}
+                {#each item.attrs as [k, v] (k)}
                   <Badge variant="neutral" pill={false}>{k}={v}</Badge>
                 {/each}
               </div>
