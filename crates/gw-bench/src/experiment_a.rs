@@ -4,19 +4,18 @@ use axum::routing::post;
 use axum::Router;
 use gw_core::{HarnessPolicy, WorkflowScene};
 use gw_memory::{DeterministicHashEmbedder, SqliteMemoryStore};
-use gw_vault::SecretRedactor;
 use http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
+use crate::bench_helpers::{isolated_bench_broker, round_ratio};
 use crate::error::BenchError;
 use crate::experiment_a_fixtures::{
     build_exp_a_gateway, scripted_flash_handler, seed_exoskeleton_memories, ScriptedFlashUpstream,
     EXOSKELETON_TASKS, FLASH_CACHED_INPUT_COST_PER_TOKEN, FLASH_INPUT_COST_PER_TOKEN,
     FLASH_OUTPUT_COST_PER_TOKEN,
 };
-use crate::triage_replay::round4;
 use crate::types::ExperimentAReport;
 
 fn validate_harness_tool_call(scene: WorkflowScene, tool_call: &Value) -> bool {
@@ -108,9 +107,7 @@ fn raw_harness_tools() -> Value {
 
 /// Runs Experiment A (Exoskeleton Gain Control) comparing Direct Raw `bash` vs Gateway Exoskeleton.
 #[allow(clippy::too_many_lines)]
-pub async fn run_experiment_a(
-    redactor: &Arc<SecretRedactor>,
-) -> Result<ExperimentAReport, BenchError> {
+pub(crate) async fn run_experiment_a() -> Result<ExperimentAReport, BenchError> {
     let upstream_state = Arc::new(ScriptedFlashUpstream::default());
     let upstream_app = Router::new()
         .route("/v1/chat/completions", post(scripted_flash_handler))
@@ -125,13 +122,20 @@ pub async fn run_experiment_a(
         let _ = axum::serve(listener, upstream_app).await;
     });
 
+    let (bench_redactor, broker) =
+        isolated_bench_broker(&[("exp_a_flash", "dummy-exp-a-flash-token-0001")], &[])?;
     let embedder = Arc::new(DeterministicHashEmbedder::default());
-    let memory_store = SqliteMemoryStore::open_in_memory(Arc::clone(redactor), embedder)
+    let memory_store = SqliteMemoryStore::open_in_memory(Arc::clone(&bench_redactor), embedder)
         .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
     seed_exoskeleton_memories(&memory_store).await?;
 
     let upstream_base = format!("http://{addr}");
-    let gateway_app = build_exp_a_gateway(&upstream_base, redactor, Arc::new(memory_store))?;
+    let gateway_app = build_exp_a_gateway(
+        &upstream_base,
+        bench_redactor,
+        broker,
+        Arc::new(memory_store),
+    );
     let client = reqwest::Client::new();
     let direct_url = format!("{upstream_base}/v1/chat/completions");
 
@@ -289,27 +293,16 @@ pub async fn run_experiment_a(
     server_task.abort();
 
     let total = EXOSKELETON_TASKS.len();
-    let ratio = |num: usize, den: usize| {
-        if den == 0 {
-            0.0
-        } else {
-            round4(
-                f64::from(u32::try_from(num).unwrap_or(u32::MAX))
-                    / f64::from(u32::try_from(den).unwrap_or(u32::MAX)),
-            )
-        }
-    };
-
     let direct_cost_rounded = (direct_cost_usd * 1_000_000.0).round() / 1_000_000.0;
     let gateway_cost_rounded = (gateway_cost_usd * 1_000_000.0).round() / 1_000_000.0;
     let delta_rounded = ((gateway_cost_usd - direct_cost_usd) * 1_000_000.0).round() / 1_000_000.0;
 
     Ok(ExperimentAReport {
         tasks_total: total,
-        direct_completion_rate: ratio(direct_completed, total),
-        gateway_completion_rate: ratio(gateway_completed, total),
-        valid_tool_call_rate: ratio(gw_tool_calls_valid, gw_tool_calls_total.max(1)),
-        prefix_cache_hit_rate: ratio(gw_prefix_hits, gw_requests_total.max(1)),
+        direct_completion_rate: round_ratio(direct_completed, total),
+        gateway_completion_rate: round_ratio(gateway_completed, total),
+        valid_tool_call_rate: round_ratio(gw_tool_calls_valid, gw_tool_calls_total.max(1)),
+        prefix_cache_hit_rate: round_ratio(gw_prefix_hits, gw_requests_total.max(1)),
         direct_cost_usd: direct_cost_rounded,
         gateway_cost_usd: gateway_cost_rounded,
         total_cost_usd_delta: delta_rounded,

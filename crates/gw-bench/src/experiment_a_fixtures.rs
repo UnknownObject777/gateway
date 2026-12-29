@@ -9,7 +9,7 @@ use gw_core::{
 };
 use gw_memory::{MemoryBackend, MemoryKind, RecordMemoryInput, SqliteMemoryStore};
 use gw_proxy::{ProxyRuntime, ProxyState};
-use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
+use gw_vault::{CredentialBroker, SecretRedactor};
 use serde_json::{json, Value};
 
 use crate::error::BenchError;
@@ -344,23 +344,10 @@ pub(super) async fn seed_exoskeleton_memories(store: &SqliteMemoryStore) -> Resu
 
 pub(super) fn build_exp_a_gateway(
     upstream_base_url: &str,
-    redactor: &Arc<SecretRedactor>,
+    bench_redactor: Arc<SecretRedactor>,
+    broker: Arc<CredentialBroker>,
     memory: Arc<dyn MemoryBackend>,
-) -> Result<Router, BenchError> {
-    let provider = Arc::new(InMemorySecretProvider::new());
-    let broker = Arc::new(CredentialBroker::new(
-        provider,
-        Arc::clone(redactor),
-        CredentialBrokerOptions {
-            allow_env_fallback: false,
-            env_mappings: BTreeMap::new(),
-            dotenv_path: None,
-        },
-    ));
-    broker
-        .set_secret("exp_a_flash", "dummy-exp-a-flash-token-0001")
-        .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
-
+) -> Router {
     let mut aliases = BTreeMap::new();
     aliases.insert(
         "flash-default".to_string(),
@@ -405,7 +392,7 @@ pub(super) fn build_exp_a_gateway(
     let runtime = ProxyRuntime::new(
         config,
         broker,
-        Arc::clone(redactor),
+        bench_redactor,
         health,
         pricing,
         None,
@@ -413,5 +400,5 @@ pub(super) fn build_exp_a_gateway(
     )
     .with_memory(memory);
 
-    Ok(gw_proxy::router(ProxyState::from_runtime(runtime)))
+    gw_proxy::router(ProxyState::from_runtime(runtime))
 }

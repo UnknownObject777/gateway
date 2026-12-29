@@ -17,8 +17,8 @@ use crate::types::{
     TriageReplayReport,
 };
 
-pub const MIN_L3_AGREEMENT_RATE: f64 = 0.90;
-pub const REQUIRED_EXP_C_ACCURACY: f64 = 1.0;
+pub(crate) const MIN_L3_AGREEMENT_RATE: f64 = 0.90;
+pub(crate) const REQUIRED_EXP_C_ACCURACY: f64 = 1.0;
 
 fn current_epoch_ms() -> i64 {
     SystemTime::now()
@@ -46,19 +46,19 @@ pub async fn run_bench(
     };
 
     let experiment_a = if run_all || config.suite == BenchSuite::ExpA {
-        Some(run_experiment_a(redactor).await?)
+        Some(run_experiment_a().await?)
     } else {
         None
     };
 
     let experiment_b = if run_all || config.suite == BenchSuite::ExpB {
-        Some(run_experiment_b(redactor).await?)
+        Some(run_experiment_b().await?)
     } else {
         None
     };
 
     let experiment_c = if run_all || config.suite == BenchSuite::ExpC {
-        Some(run_experiment_c(config.concurrency, redactor).await?)
+        Some(run_experiment_c(config.concurrency).await?)
     } else {
         None
     };

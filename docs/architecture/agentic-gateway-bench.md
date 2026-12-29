@@ -12,7 +12,10 @@
 
 1. **真实网关流水线进程内实测（Real Pipeline Under Test）**：
    - `Agentic-Gateway-Bench` 绝不伪造静态数字报表；所有实验均在进程内拉起真实的 `gw-proxy` + `gw-compiler` + `gw-guards` + `gw-memory` + `gw-enterprise` Axum 路由与中间件栈，通过真实 HTTP/SSE 请求驱动被测流水线并采集实测延迟、字节流、状态码与拦截结果。
-   - **公开模块接缝（`crates/gw-bench` Root Seams）**：根入口仅导出 `BenchSuite`、`BenchConfig`、`BenchReport`（含 `TriageReplayReport`、`ExperimentAReport`、`ExperimentBReport`、`ExperimentCReport`）、严格真值盲测输入类型 `ObservableTriageInput` 与评估侧真值类型 `GroundTruthTriageLabels`、`TriageClassifier`、`TriageRecordOutput`、`ChaosUpstreamSimulator`、`run_bench`（及单套件入口 `run_triage_replay`、`run_experiment_a`、`run_experiment_b`、`run_experiment_c`）以及实现 `gw_proxy::BenchRunnerHook` 的进程内适配器 `InProcessBenchRunner`。
+   - **公开模块接缝（`crates/gw-bench` Root Seams）**：[`crates/gw-bench/src/lib.rs`](../../crates/gw-bench/src/lib.rs) 根入口精确导出以下契约表面（内部 JSONL 解析器、单实验执行器与隔离 `CredentialBroker` 辅助逻辑均封装为模块私有实现）：
+     - 评测编排与适配器：`run_bench`、`InProcessBenchRunner`（实现 `gw_proxy::BenchRunnerHook`，且所有临时被测路由均使用隔离 `SecretRedactor` 以确保绝不污染宿主网关运行期脱敏字典）、`ChaosUpstreamSimulator`、`synthetic_golden_dataset`；
+     - L3 盲测分类器与推断结果：`TriageClassifier`、`TriageInference`、`ObservableTriageInput`、`GroundTruthTriageLabels`、`TriageRecordOutput`、`SignalType`、`RecommendedTier`、`GuardSignal`；
+     - 套件配置、错误与报告结构：`BenchSuite`、`BenchConfig`、`BenchError`、`BenchReport`、`TriageReplayReport`、`ExperimentAReport`、`ExperimentBReport`、`ExperimentCReport`。
 2. **双数据源兼容与零隐私入库（L0 合规）**：
    - L3 Shadow Replay 优先支持读取本地 gitignored 的 `data/flywheel/triage_dataset.jsonl` / `sample_100_review.jsonl`（及可选 L2 基线统计 `data/flywheel/proxy_baseline.json`）；当在无本地语料的干净克隆或 CI 环境运行时，自动回退至内置的 100 条分层合成研发语料基准集（零真实个人隐私、含合成测试密钥与三档密级样本），确保任何机器一键运行 `gw bench` 100% 可复现。
 3. **L3 / L4 硬性通过红线**：

@@ -79,7 +79,7 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Command::Bench(args) => {
-            let redactor = Arc::new(SecretRedactor::new());
+            let redactor = bench::build_cli_bench_redactor();
             let mut buf = Vec::new();
             let res = bench::run_bench_command(&args, &redactor, &mut buf).await;
             if !buf.is_empty() {

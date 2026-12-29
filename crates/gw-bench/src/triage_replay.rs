@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
@@ -9,13 +9,14 @@ use gw_core::{
     TrackConfig, TrackHealthRegistry,
 };
 use gw_proxy::{ProxyRuntime, ProxyState};
-use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
+use gw_vault::SecretRedactor;
 use http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
+use crate::bench_helpers::{isolated_bench_broker, round4, round_ratio};
 use crate::error::BenchError;
 use crate::triage_classifier::TriageClassifier;
 use crate::triage_dataset::{load_l2_baseline_ratio, load_triage_dataset};
@@ -78,23 +79,9 @@ async fn replay_upstream_completions(
     }))
 }
 
-fn build_triage_gateway_router(
-    upstream_base_url: &str,
-    redactor: &Arc<SecretRedactor>,
-) -> Result<Router, BenchError> {
-    let provider = Arc::new(InMemorySecretProvider::new());
-    let broker = Arc::new(CredentialBroker::new(
-        provider,
-        Arc::clone(redactor),
-        CredentialBrokerOptions {
-            allow_env_fallback: false,
-            env_mappings: BTreeMap::new(),
-            dotenv_path: None,
-        },
-    ));
-    broker
-        .set_secret("bench_track_key", "dummy-triage-track-token-0001")
-        .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
+fn build_triage_gateway_router(upstream_base_url: &str) -> Result<Router, BenchError> {
+    let (bench_redactor, broker) =
+        isolated_bench_broker(&[("bench_track_key", "dummy-triage-track-token-0001")], &[])?;
 
     let v1_url = format!("{upstream_base_url}/v1");
     let mk_track = |id: &str, trust: RouteTrustLevel, tier: ActiveTier, prio: u32| TrackConfig {
@@ -154,7 +141,7 @@ fn build_triage_gateway_router(
     let runtime = ProxyRuntime::new(
         config,
         broker,
-        Arc::clone(redactor),
+        bench_redactor,
         health,
         pricing,
         None,
@@ -185,13 +172,20 @@ impl EvaluatedItem {
 
 /// Executes the L3 `triage_replay` suite through [`TriageClassifier`] and the real in-process `gw-proxy` router.
 #[allow(clippy::too_many_lines)]
-pub async fn run_triage_replay(
+pub(crate) async fn run_triage_replay(
     config: &BenchConfig,
     redactor: &Arc<SecretRedactor>,
 ) -> Result<TriageReplayReport, BenchError> {
-    let (dataset_source, dataset) = load_triage_dataset(config.dataset_path.as_deref())?;
-    let (l2_baseline_present, l2_ratio) =
-        load_l2_baseline_ratio(config.l2_baseline_path.as_deref());
+    let dataset_path = config.dataset_path.clone();
+    let l2_path = config.l2_baseline_path.clone();
+    let ((dataset_source, dataset), (l2_baseline_present, l2_ratio)) =
+        tokio::task::spawn_blocking(move || {
+            let ds = load_triage_dataset(dataset_path.as_deref())?;
+            let l2 = load_l2_baseline_ratio(l2_path.as_deref());
+            Ok::<_, BenchError>((ds, l2))
+        })
+        .await
+        .map_err(|err| BenchError::Transport(format!("dataset loader join error: {err}")))??;
     let classifier = TriageClassifier::new()?;
 
     let cache_state = Arc::new(UpstreamPrefixCacheState::default());
@@ -208,7 +202,7 @@ pub async fn run_triage_replay(
         let _ = axum::serve(listener, upstream_app).await;
     });
 
-    let gateway_app = build_triage_gateway_router(&format!("http://{addr}"), redactor)?;
+    let gateway_app = build_triage_gateway_router(&format!("http://{addr}"))?;
     let total_samples = dataset.len();
     let mut evaluated: Vec<EvaluatedItem> = Vec::with_capacity(total_samples);
 
@@ -372,8 +366,7 @@ pub async fn run_triage_replay(
     server_task.abort();
     evaluated.sort_by_key(|item| item.idx);
 
-    let denom = f64::from(u32::try_from(total_samples).unwrap_or(u32::MAX)).max(1.0);
-    let count_ratio = |n: usize| round4(f64::from(u32::try_from(n).unwrap_or(u32::MAX)) / denom);
+    let count_ratio = |n: usize| round_ratio(n, total_samples.max(1));
 
     let structured_ok_count = evaluated
         .iter()
@@ -419,8 +412,4 @@ pub async fn run_triage_replay(
         prefix_cache_hit_rate_delta_vs_l2,
         samples,
     })
-}
-
-pub(crate) fn round4(val: f64) -> f64 {
-    (val * 10_000.0).round() / 10_000.0
 }

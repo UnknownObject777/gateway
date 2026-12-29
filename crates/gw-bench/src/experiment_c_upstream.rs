@@ -17,10 +17,10 @@ use gw_core::{
 };
 use gw_enterprise::{CasbinGovernor, ReversiblePseudonymizer};
 use gw_proxy::{EnterpriseProxyHandle, ProxyRuntime, ProxyState};
-use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::bench_helpers::isolated_bench_broker;
 use crate::error::BenchError;
 
 const EMBEDDED_CASBIN_MODEL: &str = "\
@@ -208,8 +208,16 @@ fn extract_req_tag(blob: &str) -> Option<String> {
 async fn load_casbin_governor() -> Result<CasbinGovernor, BenchError> {
     let model_path = Path::new("configs/casbin_model.conf");
     let policy_path = Path::new("configs/casbin_policy.csv");
-    if model_path.is_file() && policy_path.is_file() {
-        CasbinGovernor::from_files(model_path, policy_path)
+    let model_exists = tokio::fs::try_exists(model_path).await.unwrap_or(false);
+    let policy_exists = tokio::fs::try_exists(policy_path).await.unwrap_or(false);
+    if model_exists && policy_exists {
+        let model_conf = tokio::fs::read_to_string(model_path)
+            .await
+            .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
+        let policy_csv = tokio::fs::read_to_string(policy_path)
+            .await
+            .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
+        CasbinGovernor::from_model_and_policy_str(&model_conf, &policy_csv)
             .await
             .map_err(|err| BenchError::ProxySetup(err.to_string()))
     } else {
@@ -220,27 +228,10 @@ async fn load_casbin_governor() -> Result<CasbinGovernor, BenchError> {
 }
 
 pub(super) async fn build_exp_c_gateway(relay_base_url: &str) -> Result<Router, BenchError> {
-    let redactor = Arc::new(SecretRedactor::new());
-    redactor
-        .register_secret(SYNTHETIC_SECRET_ALPHA)
-        .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
-    redactor
-        .register_secret(SYNTHETIC_SECRET_BRAVO)
-        .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
-
-    let provider = Arc::new(InMemorySecretProvider::new());
-    let broker = Arc::new(CredentialBroker::new(
-        provider,
-        Arc::clone(&redactor),
-        CredentialBrokerOptions {
-            allow_env_fallback: false,
-            env_mappings: BTreeMap::new(),
-            dotenv_path: None,
-        },
-    ));
-    broker
-        .set_secret("exp_c_relay", "dummy-expc-track-credential-0001")
-        .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
+    let (bench_redactor, broker) = isolated_bench_broker(
+        &[("exp_c_relay", "dummy-expc-track-credential-0001")],
+        &[SYNTHETIC_SECRET_ALPHA, SYNTHETIC_SECRET_BRAVO],
+    )?;
 
     let casbin = Arc::new(load_casbin_governor().await?);
     let pseudonymizer = Arc::new(
@@ -311,7 +302,7 @@ pub(super) async fn build_exp_c_gateway(relay_base_url: &str) -> Result<Router, 
     let runtime = ProxyRuntime::new(
         config,
         broker,
-        redactor,
+        bench_redactor,
         health,
         pricing,
         None,

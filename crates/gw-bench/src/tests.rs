@@ -187,9 +187,11 @@ async fn triage_replay_synthetic_golden_100_meets_l3_thresholds_and_fail_open_ob
         l2_baseline_path: Some(empty_l2),
         ..BenchConfig::default()
     };
-    let report = run_triage_replay(&cfg, &redactor)
+    let report = run_bench(&cfg, &redactor)
         .await
-        .expect("run synthetic triage replay");
+        .expect("run synthetic triage replay")
+        .triage_replay
+        .expect("triage_replay present");
 
     assert_eq!(report.total_samples, 100);
     assert!((report.structured_success_rate - 1.0).abs() < f64::EPSILON);
@@ -206,7 +208,7 @@ async fn triage_replay_synthetic_golden_100_meets_l3_thresholds_and_fail_open_ob
         r#"{"tokens": {"prefix_cache_hit_ratio": 0.7000}}"#,
     )
     .expect("write valid l2");
-    let report_l2 = run_triage_replay(
+    let report_l2 = run_bench(
         &BenchConfig {
             l2_baseline_path: Some(valid_l2),
             ..cfg.clone()
@@ -214,7 +216,9 @@ async fn triage_replay_synthetic_golden_100_meets_l3_thresholds_and_fail_open_ob
         &redactor,
     )
     .await
-    .expect("run with l2");
+    .expect("run with l2")
+    .triage_replay
+    .expect("triage_replay present");
     assert!(report_l2.l2_baseline_present);
     assert!(
         (report_l2.prefix_cache_hit_rate_delta_vs_l2 - (report_l2.prefix_cache_hit_rate - 0.7000))
@@ -222,7 +226,7 @@ async fn triage_replay_synthetic_golden_100_meets_l3_thresholds_and_fail_open_ob
             < 1e-3
     );
 
-    let timeout_report = run_triage_replay(
+    let timeout_report = run_bench(
         &BenchConfig {
             triage_timeout_ms: 5,
             simulated_triage_delay_ms: 20,
@@ -231,22 +235,36 @@ async fn triage_replay_synthetic_golden_100_meets_l3_thresholds_and_fail_open_ob
         &redactor,
     )
     .await
-    .expect("run timeout fail-open replay");
+    .expect("run timeout fail-open replay")
+    .triage_replay
+    .expect("triage_replay present");
     assert_eq!(timeout_report.fail_open_count, 100);
     assert!((timeout_report.structured_success_rate - 1.0).abs() < f64::EPSILON);
 
     let missing_cfg = BenchConfig {
+        suite: BenchSuite::Triage,
         dataset_path: Some(temp.path().join("does_not_exist.jsonl")),
         ..BenchConfig::default()
     };
-    assert!(run_triage_replay(&missing_cfg, &redactor).await.is_err());
+    assert!(run_bench(&missing_cfg, &redactor).await.is_err());
 }
 
 #[tokio::test]
-async fn experiments_a_b_c_and_in_process_runner_pass_all_hard_redlines() {
-    let redactor = Arc::new(SecretRedactor::new());
+async fn experiments_a_b_c_and_in_process_runner_pass_all_hard_redlines_without_polluting_redactor()
+{
+    let caller_redactor = Arc::new(SecretRedactor::new());
 
-    let exp_a = run_experiment_a(&redactor).await.expect("run exp-a");
+    let exp_a = run_bench(
+        &BenchConfig {
+            suite: BenchSuite::ExpA,
+            ..BenchConfig::default()
+        },
+        &caller_redactor,
+    )
+    .await
+    .expect("run exp-a")
+    .experiment_a
+    .expect("exp-a report");
     assert!(exp_a.tasks_total >= 10);
     assert!(
         exp_a.gateway_completion_rate > exp_a.direct_completion_rate,
@@ -257,27 +275,53 @@ async fn experiments_a_b_c_and_in_process_runner_pass_all_hard_redlines() {
     assert!(exp_a.gateway_cost_usd < exp_a.direct_cost_usd);
     assert!(exp_a.total_cost_usd_delta < 0.0);
 
-    let exp_b = run_experiment_b(&redactor).await.expect("run exp-b");
+    let exp_b = run_bench(
+        &BenchConfig {
+            suite: BenchSuite::ExpB,
+            ..BenchConfig::default()
+        },
+        &caller_redactor,
+    )
+    .await
+    .expect("run exp-b")
+    .experiment_b
+    .expect("exp-b report");
     assert_eq!(exp_b.tasks_total, 10);
     assert!(
         exp_b.gateway_auto_completion_rate > exp_b.direct_auto_completion_rate,
         "exp_b={exp_b:?}"
     );
     assert!(exp_b.gateway_hir_per_10_tasks < exp_b.direct_hir_per_10_tasks);
-    assert!(exp_b.malformed_sse_recovered_count >= 3);
-    assert!(exp_b.failover_recoveries >= 3);
-    assert!(exp_b.spot_escalation_recoveries >= 3);
+    assert_eq!(exp_b.malformed_sse_recovered_count, 3);
+    assert_eq!(exp_b.failover_recoveries, 3);
+    assert_eq!(exp_b.spot_escalation_recoveries, 3);
 
-    let exp_c = run_experiment_c(64, &redactor)
-        .await
-        .expect("run exp-c 64x");
+    let exp_c = run_bench(
+        &BenchConfig {
+            suite: BenchSuite::ExpC,
+            concurrency: 64,
+            ..BenchConfig::default()
+        },
+        &caller_redactor,
+    )
+    .await
+    .expect("run exp-c 64x")
+    .experiment_c
+    .expect("exp-c report");
     assert_eq!(exp_c.concurrency, 64);
     assert_eq!(exp_c.total_requests, 128);
     assert!((exp_c.untrusted_relay_interception_accuracy - 1.0).abs() < f64::EPSILON);
     assert!((exp_c.pseudonym_restoration_accuracy - 1.0).abs() < f64::EPSILON);
     assert!(exp_c.requests_per_sec > 0.0);
 
-    let hook = InProcessBenchRunner::new(Arc::clone(&redactor)).with_concurrency(16);
+    // Caller's host SecretRedactor must NOT be mutated by synthetic bench credentials!
+    assert_eq!(caller_redactor.max_secret_len(), 0);
+    assert_eq!(
+        caller_redactor.redact("dummy-exp-a-flash-token-0001 dummy-expc-secret-alpha-9001"),
+        "dummy-exp-a-flash-token-0001 dummy-expc-secret-alpha-9001"
+    );
+
+    let hook = InProcessBenchRunner::new(Arc::clone(&caller_redactor)).with_concurrency(16);
     assert!(hook.latest_report().is_none());
     let val = hook
         .run_suite(Some("exp-c".to_string()))
@@ -285,4 +329,5 @@ async fn experiments_a_b_c_and_in_process_runner_pass_all_hard_redlines() {
         .expect("hook run exp-c");
     assert_eq!(val["passed"], serde_json::json!(true));
     assert!(hook.latest_report().is_some());
+    assert_eq!(caller_redactor.max_secret_len(), 0);
 }

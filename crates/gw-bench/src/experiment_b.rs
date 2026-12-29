@@ -6,14 +6,13 @@ use gw_core::{
     StreamOptionsMode, TrackConfig, TrackHealthRegistry,
 };
 use gw_proxy::{ProxyRuntime, ProxyState};
-use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
 use http::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+use crate::bench_helpers::{isolated_bench_broker, round4, round_ratio};
 use crate::chaos_simulator::ChaosUpstreamSimulator;
 use crate::error::BenchError;
-use crate::triage_replay::round4;
 use crate::types::ExperimentBReport;
 
 const CHAOS_TASKS_TOTAL: usize = 10;
@@ -133,23 +132,9 @@ fn is_strict_sse_frame_valid(parsed: &ParsedSseOutcome) -> bool {
     true
 }
 
-fn build_exp_b_gateway(
-    sim: &ChaosUpstreamSimulator,
-    redactor: &Arc<SecretRedactor>,
-) -> Result<axum::Router, BenchError> {
-    let provider = Arc::new(InMemorySecretProvider::new());
-    let broker = Arc::new(CredentialBroker::new(
-        provider,
-        Arc::clone(redactor),
-        CredentialBrokerOptions {
-            allow_env_fallback: false,
-            env_mappings: BTreeMap::new(),
-            dotenv_path: None,
-        },
-    ));
-    broker
-        .set_secret("exp_b_key", "dummy-exp-b-track-token-0001")
-        .map_err(|err| BenchError::ProxySetup(err.to_string()))?;
+fn build_exp_b_gateway(sim: &ChaosUpstreamSimulator) -> Result<axum::Router, BenchError> {
+    let (bench_redactor, broker) =
+        isolated_bench_broker(&[("exp_b_key", "dummy-exp-b-track-token-0001")], &[])?;
 
     let mut aliases = BTreeMap::new();
     aliases.insert(
@@ -218,7 +203,7 @@ fn build_exp_b_gateway(
     let runtime = ProxyRuntime::new(
         config,
         broker,
-        Arc::clone(redactor),
+        bench_redactor,
         health,
         pricing,
         None,
@@ -231,6 +216,7 @@ struct WorkloadStats {
     completed_tasks: usize,
     human_interventions: usize,
     malformed_sse_recovered: u64,
+    failover_recoveries: u64,
     spot_escalations_observed: u64,
 }
 
@@ -238,11 +224,12 @@ async fn run_chaos_workload(
     client: &reqwest::Client,
     endpoint_url: &str,
     via_gateway: bool,
-) -> Result<WorkloadStats, BenchError> {
+) -> WorkloadStats {
     let mut stats = WorkloadStats {
         completed_tasks: 0,
         human_interventions: 0,
         malformed_sse_recovered: 0,
+        failover_recoveries: 0,
         spot_escalations_observed: 0,
     };
     let raw_tools = json!([{
@@ -270,7 +257,7 @@ async fn run_chaos_workload(
         .await;
     }
 
-    Ok(stats)
+    stats
 }
 
 async fn run_single_chaos_task(
@@ -288,6 +275,7 @@ async fn run_single_chaos_task(
     let run_id = format!("exp-b-run-{task_idx:02}");
     let mut completed = false;
     let mut saw_flagship_tier = false;
+    let mut saw_backup_completion = false;
 
     for turn in 0..MAX_TASK_TURNS {
         let body = json!({
@@ -344,6 +332,9 @@ async fn run_single_chaos_task(
                 "content": tool_output
             }));
         } else if parsed.content.contains("TASK_COMPLETE") {
+            if parsed.content.contains("TASK_COMPLETE_VIA_BACKUP") {
+                saw_backup_completion = true;
+            }
             completed = true;
             break;
         } else {
@@ -353,6 +344,9 @@ async fn run_single_chaos_task(
 
     if completed {
         stats.completed_tasks += 1;
+        if via_gateway && saw_backup_completion {
+            stats.failover_recoveries += 1;
+        }
         if via_gateway && saw_flagship_tier {
             stats.spot_escalations_observed += 1;
         }
@@ -362,20 +356,18 @@ async fn run_single_chaos_task(
 }
 
 /// Runs Experiment B (Multi-Track Chaos Resilience & HIR) against [`ChaosUpstreamSimulator`].
-pub async fn run_experiment_b(
-    redactor: &Arc<SecretRedactor>,
-) -> Result<ExperimentBReport, BenchError> {
+pub(crate) async fn run_experiment_b() -> Result<ExperimentBReport, BenchError> {
     let client = reqwest::Client::new();
 
     // 1. Direct Client baseline (no multi-track failover, no Stream IR repair, no Spot Escalation)
     let direct_sim = ChaosUpstreamSimulator::start().await?;
     let direct_url = format!("{}/chat/completions", direct_sim.primary_flash_base_url());
-    let direct_stats = run_chaos_workload(&client, &direct_url, false).await?;
+    let direct_stats = run_chaos_workload(&client, &direct_url, false).await;
     direct_sim.shutdown();
 
     // 2. Gateway Escort mode (real in-process gw-proxy bound over loopback TCP)
     let gw_sim = ChaosUpstreamSimulator::start().await?;
-    let gw_app = build_exp_b_gateway(&gw_sim, redactor)?;
+    let gw_app = build_exp_b_gateway(&gw_sim)?;
     let gw_listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|err| BenchError::Transport(err.to_string()))?;
@@ -387,26 +379,16 @@ pub async fn run_experiment_b(
     });
 
     let gw_url = format!("http://{gw_addr}/v1/chat/completions");
-    let gw_stats = run_chaos_workload(&client, &gw_url, true).await?;
-
-    let failover_recoveries = u64::from(gw_sim.backup_hits() > 0) * 3_u64.min(gw_sim.backup_hits());
-    let spot_recoveries = gw_stats
-        .spot_escalations_observed
-        .max(gw_sim.flagship_spot_hits());
+    let gw_stats = run_chaos_workload(&client, &gw_url, true).await;
 
     gw_server.abort();
     gw_sim.shutdown();
 
-    let total_f = f64::from(u32::try_from(CHAOS_TASKS_TOTAL).unwrap_or(10));
-    let direct_rate =
-        round4(f64::from(u32::try_from(direct_stats.completed_tasks).unwrap_or(0)) / total_f);
-    let gw_rate = round4(f64::from(u32::try_from(gw_stats.completed_tasks).unwrap_or(0)) / total_f);
-    let direct_hir = round4(
-        (f64::from(u32::try_from(direct_stats.human_interventions).unwrap_or(0)) / total_f) * 10.0,
-    );
-    let gw_hir = round4(
-        (f64::from(u32::try_from(gw_stats.human_interventions).unwrap_or(0)) / total_f) * 10.0,
-    );
+    let direct_rate = round_ratio(direct_stats.completed_tasks, CHAOS_TASKS_TOTAL);
+    let gw_rate = round_ratio(gw_stats.completed_tasks, CHAOS_TASKS_TOTAL);
+    let direct_hir =
+        round4(round_ratio(direct_stats.human_interventions, CHAOS_TASKS_TOTAL) * 10.0);
+    let gw_hir = round4(round_ratio(gw_stats.human_interventions, CHAOS_TASKS_TOTAL) * 10.0);
 
     Ok(ExperimentBReport {
         tasks_total: CHAOS_TASKS_TOTAL,
@@ -415,7 +397,7 @@ pub async fn run_experiment_b(
         direct_hir_per_10_tasks: direct_hir,
         gateway_hir_per_10_tasks: gw_hir,
         malformed_sse_recovered_count: gw_stats.malformed_sse_recovered,
-        failover_recoveries,
-        spot_escalation_recoveries: spot_recoveries,
+        failover_recoveries: gw_stats.failover_recoveries,
+        spot_escalation_recoveries: gw_stats.spot_escalations_observed,
     })
 }

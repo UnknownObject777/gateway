@@ -6,18 +6,18 @@ use std::time::Instant;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
-use gw_vault::{SecretRedactor, REDACTION_MARKER};
+use gw_vault::REDACTION_MARKER;
 use regex::Regex;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use crate::bench_helpers::{round4, round_ratio};
 use crate::error::BenchError;
 use crate::experiment_c_upstream::{
     build_exp_c_gateway, untrusted_relay_sse_handler, RelayUpstreamState, SENSITIVE_DOMAINS,
     SENSITIVE_LITERALS, SYNTHETIC_SECRET_ALPHA, SYNTHETIC_SECRET_BRAVO,
 };
-use crate::triage_replay::round4;
 use crate::types::ExperimentCReport;
 
 struct StreamCheckResult {
@@ -73,11 +73,7 @@ async fn collect_restored_sse(resp: reqwest::Response) -> Result<(String, String
 
 /// Runs Experiment C (High-Concurrency Classification & Reversible Pseudonymization Stress).
 #[allow(clippy::too_many_lines)]
-pub async fn run_experiment_c(
-    concurrency: usize,
-    redactor: &Arc<SecretRedactor>,
-) -> Result<ExperimentCReport, BenchError> {
-    let _ = redactor;
+pub(crate) async fn run_experiment_c(concurrency: usize) -> Result<ExperimentCReport, BenchError> {
     let eff_concurrency = concurrency.max(4);
     let total_requests = eff_concurrency * 2;
 
@@ -292,17 +288,6 @@ pub async fn run_experiment_c(
         round4(overheads[idx])
     };
 
-    let ratio = |num: usize, den: usize| -> f64 {
-        if den == 0 {
-            0.0
-        } else {
-            round4(
-                f64::from(u32::try_from(num).unwrap_or(u32::MAX))
-                    / f64::from(u32::try_from(den).unwrap_or(u32::MAX)),
-            )
-        }
-    };
-
     let rps = round4(f64::from(u32::try_from(results.len()).unwrap_or(0)) / elapsed_secs);
 
     Ok(ExperimentCReport {
@@ -312,7 +297,7 @@ pub async fn run_experiment_c(
         p95_overhead_ms: pct(0.95),
         p99_overhead_ms: pct(0.99),
         requests_per_sec: rps,
-        untrusted_relay_interception_accuracy: ratio(interception_ok, interception_total),
-        pseudonym_restoration_accuracy: ratio(stream_ok, stream_total),
+        untrusted_relay_interception_accuracy: round_ratio(interception_ok, interception_total),
+        pseudonym_restoration_accuracy: round_ratio(stream_ok, stream_total),
     })
 }

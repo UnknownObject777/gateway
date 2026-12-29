@@ -3,19 +3,40 @@ use std::io::Write;
 use std::sync::Arc;
 
 use gw_bench::{run_bench, BenchConfig, BenchReport, BenchSuite, TriageReplayReport};
-use gw_vault::SecretRedactor;
+use gw_vault::{CredentialBroker, SecretRedactor};
 
 use crate::cli::BenchArgs;
 use crate::error::CliError;
+use crate::serve::{broker_options_from_config, load_gateway_config};
 
-/// Executes `gw bench`, writes optional `--output` JSON, prints terminal or `--json` output,
-/// and fails closed with [`CliError::BenchGateFailed`] whenever `!report.passed`.
+/// Builds a `SecretRedactor` pre-seeded on a best-effort basis with any locally configured
+/// `vault://` / `.env` / process-env track credentials so `gw bench --dataset ...` scrubs
+/// accidental local secrets from outputs and error messages while remaining infallible on clean CI hosts.
+#[must_use]
+pub(crate) fn build_cli_bench_redactor() -> Arc<SecretRedactor> {
+    let redactor = Arc::new(SecretRedactor::new());
+    let config = load_gateway_config(None).unwrap_or_default();
+    let broker =
+        CredentialBroker::with_keyring(Arc::clone(&redactor), broker_options_from_config(&config));
+    let track_refs: Vec<(&str, &str)> = config
+        .tracks
+        .iter()
+        .map(|track| (track.id.as_str(), track.api_key_ref.as_str()))
+        .collect();
+    let _ = broker.register_tracks(track_refs);
+    redactor
+}
+
+/// Executes `gw bench`, writes optional `--output` JSON via async I/O, prints terminal or `--json`
+/// output, scrubs any errors through `redactor`, and fails closed with [`CliError::BenchGateFailed`]
+/// whenever `!report.passed`.
 pub(crate) async fn run_bench_command(
     args: &BenchArgs,
     redactor: &Arc<SecretRedactor>,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
-    let suite = BenchSuite::parse_str(&args.suite)?;
+    let suite = BenchSuite::parse_str(&args.suite)
+        .map_err(|err| CliError::InvalidArgument(redactor.redact(&err.to_string())))?;
     let cfg = BenchConfig {
         suite,
         concurrency: args.concurrency,
@@ -25,17 +46,19 @@ pub(crate) async fn run_bench_command(
         l2_baseline_path: None,
     };
 
-    let report = run_bench(&cfg, redactor).await?;
+    let report = run_bench(&cfg, redactor)
+        .await
+        .map_err(|err| CliError::InvalidArgument(redactor.redact(&err.to_string())))?;
     let raw_json = serde_json::to_string_pretty(&report)?;
     let scrubbed_json = redactor.redact(&raw_json);
 
     if let Some(ref output_path) = args.output {
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+                tokio::fs::create_dir_all(parent).await?;
             }
         }
-        std::fs::write(output_path, format!("{scrubbed_json}\n"))?;
+        tokio::fs::write(output_path, format!("{scrubbed_json}\n")).await?;
     }
 
     if args.json {
@@ -46,7 +69,9 @@ pub(crate) async fn run_bench_command(
     }
 
     if !report.passed {
-        return Err(CliError::BenchGateFailed(report.failures.join("; ")));
+        return Err(CliError::BenchGateFailed(
+            redactor.redact(&report.failures.join("; ")),
+        ));
     }
     Ok(())
 }

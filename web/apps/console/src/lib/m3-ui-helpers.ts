@@ -18,7 +18,7 @@ export const CLASSIFICATION_FILTER_OPTIONS: Array<{ value: string; label: string
 ];
 
 export function classificationVariant(
-  cls: ProjectClassification
+  cls: ProjectClassification | string
 ): 'info' | 'warning' | 'error' {
   if (cls === 'secret_L3') return 'error';
   if (cls === 'internal_L2') return 'warning';

@@ -1,18 +1,13 @@
 <script lang="ts">
   import { Badge } from '@gateway/ui/primitives';
   import type { TriageSampleRecord } from '../lib/api.js';
+  import { classificationVariant } from '../lib/m3-ui-helpers.js';
 
   interface Props {
     samples: TriageSampleRecord[];
   }
 
   let { samples }: Props = $props();
-
-  function classBadgeVariant(cls: string): 'info' | 'warning' | 'error' {
-    if (cls === 'secret_L3') return 'error';
-    if (cls === 'internal_L2') return 'warning';
-    return 'info';
-  }
 </script>
 
 {#if samples.length > 0}
@@ -33,12 +28,12 @@
       >
         <thead>
           <tr class="border-b border-base-200 text-base-500 dark:border-base-800">
-            <th class="py-1.5 pr-3 font-medium">signal_type</th>
-            <th class="py-1.5 pr-3 font-medium">classification</th>
-            <th class="py-1.5 pr-3 font-medium">workflow_scene</th>
-            <th class="py-1.5 pr-3 font-medium">harness_lock</th>
-            <th class="py-1.5 pr-3 font-medium">recommended_tier</th>
-            <th class="py-1.5 font-medium">guard_signals</th>
+            <th scope="col" class="py-1.5 pr-3 font-medium">signal_type</th>
+            <th scope="col" class="py-1.5 pr-3 font-medium">classification</th>
+            <th scope="col" class="py-1.5 pr-3 font-medium">workflow_scene</th>
+            <th scope="col" class="py-1.5 pr-3 font-medium">harness_lock</th>
+            <th scope="col" class="py-1.5 pr-3 font-medium">recommended_tier</th>
+            <th scope="col" class="py-1.5 font-medium">guard_signals</th>
           </tr>
         </thead>
         <tbody>
@@ -46,7 +41,7 @@
             <tr class="border-b border-base-100/80 last:border-b-0 dark:border-base-850/80">
               <td class="py-1.5 pr-3 text-base-900 dark:text-base-100">{row.signal_type}</td>
               <td class="py-1.5 pr-3">
-                <Badge variant={classBadgeVariant(row.classification)} pill={false}>
+                <Badge variant={classificationVariant(row.classification)} pill={false}>
                   {row.classification}
                 </Badge>
               </td>

@@ -42,7 +42,7 @@ struct RawJsonlRow {
 }
 
 /// Parses JSONL triage records into type-separated `(ObservableTriageInput, GroundTruthTriageLabels)`.
-pub fn parse_triage_jsonl_str(
+pub(crate) fn parse_triage_jsonl_str(
     raw_jsonl: &str,
     source_label: &str,
 ) -> Result<Vec<(ObservableTriageInput, GroundTruthTriageLabels)>, BenchError> {
@@ -168,7 +168,7 @@ pub(crate) fn load_triage_dataset(
 
 /// Loads optional L2 `tokens.prefix_cache_hit_ratio` from `proxy_baseline.json` (`agentic-gateway-bench.md` §2.4).
 #[must_use]
-pub fn load_l2_baseline_ratio(explicit_path: Option<&Path>) -> (bool, f64) {
+pub(crate) fn load_l2_baseline_ratio(explicit_path: Option<&Path>) -> (bool, f64) {
     let default_path = PathBuf::from(DEFAULT_L2_BASELINE);
     let target = explicit_path.unwrap_or(&default_path);
     let Ok(raw) = std::fs::read_to_string(target) else {
