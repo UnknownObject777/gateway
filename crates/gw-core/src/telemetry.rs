@@ -337,7 +337,8 @@ impl TelemetrySink {
 }
 
 fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
+    // busy_timeout MUST precede journal_mode = WAL on shared SQLite DBs to avoid SQLITE_BUSY.
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;")
         .map_err(|err| CoreError::Telemetry(format!("sqlite pragma setup failed: {err}")))?;
     conn.execute_batch(TELEMETRY_SCHEMA_SQL)
         .map_err(|err| CoreError::Telemetry(format!("sqlite schema setup failed: {err}")))?;

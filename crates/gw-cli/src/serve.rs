@@ -3,10 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
+use gw_compiler::AdaptiveCompiler;
 use gw_core::{GatewayConfig, ModelPricingCatalog, TelemetrySink, TrackHealthRegistry};
+use gw_guards::{FoldingPolicy, LogArchiveStore, ThrashingTracker};
 use gw_mcp::ControlPlane;
 use gw_proxy::{ProxyRuntime, ProxyState};
 use gw_vault::{CredentialBroker, CredentialBrokerOptions, SecretRedactor};
+use gw_workflow::KanbanStore;
 use tokio::net::TcpListener;
 
 use crate::cli::ServeArgs;
@@ -100,6 +103,19 @@ where
         config.pricing_catalog_path.as_deref(),
     )?);
     let telemetry = TelemetrySink::open(&config.storage.sqlite_path, Arc::clone(&health_registry))?;
+    let kanban = Arc::new(KanbanStore::open(&config.storage.sqlite_path)?);
+    let log_archive = Arc::new(LogArchiveStore::open_with_policy(
+        &config.storage.sqlite_path,
+        FoldingPolicy {
+            fold_max_lines: config.guards.fold_max_lines,
+            fold_max_bytes: config.guards.fold_max_bytes,
+            max_archived_blobs: config.guards.max_archived_blobs,
+            max_archived_bytes: config.guards.max_archived_bytes,
+        },
+    )?);
+    let thrashing_tracker = Arc::new(ThrashingTracker::with_capacity(
+        config.guards.thrashing_lru_capacity,
+    ));
 
     let listener =
         TcpListener::bind(&requested_bind)
@@ -121,7 +137,10 @@ where
         Some(telemetry.clone()),
         reqwest::Client::new(),
     )
-    .with_bind_addr(actual_bind.clone());
+    .with_bind_addr(actual_bind.clone())
+    .with_kanban(Arc::clone(&kanban))
+    .with_guards(Arc::clone(&log_archive), thrashing_tracker)
+    .with_compiler(AdaptiveCompiler::new());
     let proxy_state = ProxyState::from_runtime(proxy_runtime);
 
     let control_plane = ControlPlane::from_runtime(
@@ -130,7 +149,9 @@ where
         Arc::clone(&health_registry),
         Some(telemetry.clone()),
         Arc::clone(&redactor),
-    );
+    )
+    .with_kanban(kanban)
+    .with_log_archive(log_archive);
 
     if let Ok(health) = control_plane.gateway_health() {
         tracing::info!(
@@ -224,23 +245,34 @@ mod tests {
         let catalog = Arc::new(ModelPricingCatalog::from_embedded().expect("catalog"));
         let telemetry =
             TelemetrySink::open(&config.storage.sqlite_path, Arc::clone(&registry)).expect("sink");
+        let kanban = Arc::new(KanbanStore::open(&config.storage.sqlite_path).expect("kanban"));
+        let log_archive =
+            Arc::new(LogArchiveStore::open(&config.storage.sqlite_path).expect("archive"));
+        let thrashing = Arc::new(ThrashingTracker::new());
 
-        let proxy_state = ProxyState::from_runtime(ProxyRuntime::new(
-            Arc::clone(&config),
-            broker,
-            Arc::clone(&redactor),
-            Arc::clone(&registry),
-            catalog,
-            Some(telemetry.clone()),
-            reqwest::Client::new(),
-        ));
+        let proxy_state = ProxyState::from_runtime(
+            ProxyRuntime::new(
+                Arc::clone(&config),
+                broker,
+                Arc::clone(&redactor),
+                Arc::clone(&registry),
+                catalog,
+                Some(telemetry.clone()),
+                reqwest::Client::new(),
+            )
+            .with_kanban(Arc::clone(&kanban))
+            .with_guards(Arc::clone(&log_archive), thrashing)
+            .with_compiler(AdaptiveCompiler::new()),
+        );
         let control_plane = ControlPlane::from_runtime(
             "127.0.0.1:8787",
             vec![skills_dir],
             registry,
             Some(telemetry),
             redactor,
-        );
+        )
+        .with_kanban(kanban)
+        .with_log_archive(log_archive);
 
         build_unified_router(proxy_state, &control_plane)
     }

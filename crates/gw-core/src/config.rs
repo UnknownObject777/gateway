@@ -27,6 +27,8 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub models: BTreeMap<String, ModelOverrideConfig>,
     #[serde(default)]
+    pub guards: GuardConfig,
+    #[serde(default)]
     pub middleware: MiddlewareConfig,
 }
 
@@ -41,6 +43,7 @@ impl Default for GatewayConfig {
             tracks: Vec::new(),
             model_aliases: BTreeMap::new(),
             models: BTreeMap::new(),
+            guards: GuardConfig::default(),
             middleware: MiddlewareConfig::default(),
         }
     }
@@ -80,6 +83,7 @@ impl GatewayConfig {
         let seen_ids = validate_tracks(&self.tracks)?;
         validate_aliases(&self.model_aliases, &seen_ids)?;
         validate_model_overrides(&self.models)?;
+        validate_guards(&self.guards)?;
         Ok(())
     }
 }
@@ -209,6 +213,25 @@ fn validate_optional_rate(label: &str, value: Option<f64>) -> Result<(), CoreErr
     Ok(())
 }
 
+fn validate_guards(guards: &GuardConfig) -> Result<(), CoreError> {
+    if guards.max_archived_blobs == 0 {
+        return Err(CoreError::InvalidConfig(
+            "guards.max_archived_blobs must be >= 1".to_string(),
+        ));
+    }
+    if guards.max_archived_bytes == 0 {
+        return Err(CoreError::InvalidConfig(
+            "guards.max_archived_bytes must be >= 1".to_string(),
+        ));
+    }
+    if guards.thrashing_lru_capacity == 0 {
+        return Err(CoreError::InvalidConfig(
+            "guards.thrashing_lru_capacity must be >= 1".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// HTTP server bind settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -280,6 +303,10 @@ pub struct ModelAliasConfig {
     pub track: String,
     pub upstream_model: String,
     #[serde(default)]
+    pub tier: Option<ActiveTier>,
+    #[serde(default)]
+    pub model_family: Option<String>,
+    #[serde(default)]
     pub context_window: Option<u64>,
     #[serde(default)]
     pub max_input_tokens: Option<u64>,
@@ -293,6 +320,33 @@ pub struct ModelAliasConfig {
     pub cache_read_input_token_cost: Option<f64>,
     #[serde(default)]
     pub output_cost_per_reasoning_token: Option<f64>,
+}
+
+/// Runtime guard configuration for `Tool Output Folding` and `Spot Escalation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardConfig {
+    #[serde(default = "default_fold_max_lines")]
+    pub fold_max_lines: usize,
+    #[serde(default = "default_fold_max_bytes")]
+    pub fold_max_bytes: usize,
+    #[serde(default = "default_max_archived_blobs")]
+    pub max_archived_blobs: usize,
+    #[serde(default = "default_max_archived_bytes")]
+    pub max_archived_bytes: u64,
+    #[serde(default = "default_thrashing_lru_capacity")]
+    pub thrashing_lru_capacity: usize,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            fold_max_lines: default_fold_max_lines(),
+            fold_max_bytes: default_fold_max_bytes(),
+            max_archived_blobs: default_max_archived_blobs(),
+            max_archived_bytes: default_max_archived_bytes(),
+            thrashing_lru_capacity: default_thrashing_lru_capacity(),
+        }
+    }
 }
 
 /// Per-model Tier 1 pricing and capability overrides in `gateway.yaml`.
@@ -352,4 +406,24 @@ const fn default_true() -> bool {
 
 const fn default_priority() -> u32 {
     100
+}
+
+const fn default_fold_max_lines() -> usize {
+    200
+}
+
+const fn default_fold_max_bytes() -> usize {
+    16_384
+}
+
+const fn default_max_archived_blobs() -> usize {
+    500
+}
+
+const fn default_max_archived_bytes() -> u64 {
+    64 * 1024 * 1024
+}
+
+const fn default_thrashing_lru_capacity() -> usize {
+    512
 }

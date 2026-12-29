@@ -17,6 +17,7 @@ import {
   type PluginConfig,
   type PreToolDecision,
   type ProjectClassification,
+  type TargetShell,
   type ToolCallInput,
   type ToolExecutionContext,
   type ToolGuardDecision,
@@ -191,6 +192,33 @@ function attachStoreToContext(
     fallbackDisposers,
   );
 
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-card-lease',
+    (cardLease: unknown) => {
+      store.setCardLease(typeof cardLease === 'string' ? cardLease : undefined);
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-origin-model',
+    (originModel: unknown) => {
+      store.setOriginModel(typeof originModel === 'string' ? originModel : undefined);
+    },
+    fallbackDisposers,
+  );
+
+  subscribeEvent(
+    ctx,
+    'gateway-bridge/set-target-shell',
+    (targetShell: unknown) => {
+      store.setTargetShell(targetShell === 'bash' || targetShell === 'pwsh' ? targetShell : undefined);
+    },
+    fallbackDisposers,
+  );
+
   return () => {
     for (const fn of [...fallbackDisposers].reverse()) {
       void fn();
@@ -222,6 +250,15 @@ function buildBridgeFacade(store: BridgeStateStore, registerMcp: boolean): Gatew
     },
     setWorktreeId(worktreeId: string | undefined): void {
       store.setWorktreeId(worktreeId);
+    },
+    setCardLease(cardLease: string | undefined): void {
+      store.setCardLease(cardLease);
+    },
+    setOriginModel(originModel: string | undefined): void {
+      store.setOriginModel(originModel);
+    },
+    setTargetShell(targetShell: TargetShell | undefined): void {
+      store.setTargetShell(targetShell);
     },
     getState(): BridgeStateSnapshot {
       return store.getState();

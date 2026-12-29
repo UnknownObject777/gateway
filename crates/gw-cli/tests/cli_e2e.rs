@@ -53,7 +53,12 @@ async fn verify_gateway_http_endpoints(client: &reqwest::Client, base_url: &str)
         .expect("console");
     assert!(console_resp.status().is_success());
     let console_html = console_resp.text().await.expect("console text");
-    assert!(console_html.contains("Observability Console"));
+    if gw_proxy::has_embedded_spa() {
+        assert!(console_html.contains("<div id=\"app\"></div>"));
+        assert!(console_html.contains("Agentic AI Gateway"));
+    } else {
+        assert!(console_html.contains("Observability Console"));
+    }
 
     let chat_resp = client
         .post(format!("{base_url}/v1/chat/completions"))

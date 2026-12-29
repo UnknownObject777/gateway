@@ -63,11 +63,33 @@ async fn tracer_bullet_ephemeral_healthz_and_console() {
         .expect("GET /console");
     assert_eq!(console_resp.status(), reqwest::StatusCode::OK);
     let html = console_resp.text().await.expect("console html");
-    assert!(html.contains("--color-base-0"));
-    assert!(html.contains("--color-base-1000"));
-    assert!(html.contains("Probe /healthz"));
-    assert!(html.contains("id=\"healthz-output\""));
     assert!(html.contains("<html lang=\"en\" class=\"light\">"));
-    assert!(html.contains("const isDark = document.documentElement.classList.toggle('dark');"));
-    assert!(html.contains("document.documentElement.classList.toggle('light', !isDark);"));
+    assert!(html.contains("classList.toggle('light', !isDark)"));
+    if gw_proxy::has_embedded_spa() {
+        assert!(html.contains("<div id=\"app\"></div>"));
+        for marker in ["src=\"/assets/", "href=\"/assets/"] {
+            if let Some(start) = html.find(marker) {
+                let path_start = start + marker.find('/').expect("slash");
+                let rest = &html[path_start..];
+                let end = rest.find('"').expect("closing quote");
+                let asset_path = &rest[..end];
+                let asset_resp = client
+                    .get(format!("http://{addr}{asset_path}"))
+                    .send()
+                    .await
+                    .expect("GET embedded asset");
+                assert_eq!(
+                    asset_resp.status(),
+                    reqwest::StatusCode::OK,
+                    "asset {asset_path}"
+                );
+            }
+        }
+    } else {
+        assert!(html.contains("--color-base-0"));
+        assert!(html.contains("--color-base-1000"));
+        assert!(html.contains("Probe /healthz"));
+        assert!(html.contains("id=\"healthz-output\""));
+        assert!(html.contains("const isDark = document.documentElement.classList.toggle('dark');"));
+    }
 }

@@ -1,5 +1,6 @@
 //! `Compute Plane` HTTP router (`POST /v1/chat/completions`, `GET /v1/models`, `GET /healthz`, `GET /`, `GET /console`).
 
+mod api;
 mod completions;
 mod console;
 mod error;
@@ -12,16 +13,20 @@ mod sse;
 use std::sync::Arc;
 
 use axum::Router;
+use gw_compiler::AdaptiveCompiler;
 use gw_core::{
     GatewayConfig, GatewayMiddlewareHook, InboundRequestHook, ModelPricingCatalog,
     OutboundStreamHook, TelemetrySink, TrackHealthRegistry,
 };
+use gw_guards::{LogArchiveStore, ThrashingTracker};
 use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
+use gw_workflow::KanbanStore;
 use tokio::net::TcpListener;
 
+pub use console::has_embedded_spa;
 pub use error::ProxyError;
 
-/// Explicit runtime dependencies required to construct a full M1 [`ProxyState`].
+/// Explicit runtime dependencies required to construct a full [`ProxyState`].
 #[derive(Clone)]
 pub struct ProxyRuntime {
     pub bind_addr: String,
@@ -32,6 +37,10 @@ pub struct ProxyRuntime {
     pub pricing_catalog: Arc<ModelPricingCatalog>,
     pub telemetry: Option<TelemetrySink>,
     pub http_client: reqwest::Client,
+    pub kanban: Option<Arc<KanbanStore>>,
+    pub log_archive: Option<Arc<LogArchiveStore>>,
+    pub thrashing_tracker: Arc<ThrashingTracker>,
+    pub compiler: AdaptiveCompiler,
 }
 
 impl std::fmt::Debug for ProxyRuntime {
@@ -40,6 +49,8 @@ impl std::fmt::Debug for ProxyRuntime {
             .field("bind_addr", &self.bind_addr)
             .field("tracks_count", &self.config.tracks.len())
             .field("has_telemetry", &self.telemetry.is_some())
+            .field("has_kanban", &self.kanban.is_some())
+            .field("has_log_archive", &self.log_archive.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -57,6 +68,9 @@ impl ProxyRuntime {
         http_client: reqwest::Client,
     ) -> Self {
         let bind_addr = config.server.bind_addr.clone();
+        let thrashing_tracker = Arc::new(ThrashingTracker::with_capacity(
+            config.guards.thrashing_lru_capacity,
+        ));
         Self {
             bind_addr,
             config,
@@ -66,6 +80,10 @@ impl ProxyRuntime {
             pricing_catalog,
             telemetry,
             http_client,
+            kanban: None,
+            log_archive: None,
+            thrashing_tracker,
+            compiler: AdaptiveCompiler::new(),
         }
     }
 
@@ -73,6 +91,32 @@ impl ProxyRuntime {
     #[must_use]
     pub fn with_bind_addr(mut self, bind_addr: impl Into<String>) -> Self {
         self.bind_addr = bind_addr.into();
+        self
+    }
+
+    /// Attaches a shared [`KanbanStore`] for `X-Card-Lease` enforcement and `/api/kanban/cards*`.
+    #[must_use]
+    pub fn with_kanban(mut self, kanban: Arc<KanbanStore>) -> Self {
+        self.kanban = Some(kanban);
+        self
+    }
+
+    /// Attaches runtime guards (`LogArchiveStore` + `ThrashingTracker`).
+    #[must_use]
+    pub fn with_guards(
+        mut self,
+        log_archive: Arc<LogArchiveStore>,
+        thrashing_tracker: Arc<ThrashingTracker>,
+    ) -> Self {
+        self.log_archive = Some(log_archive);
+        self.thrashing_tracker = thrashing_tracker;
+        self
+    }
+
+    /// Attaches an explicit [`AdaptiveCompiler`] instance.
+    #[must_use]
+    pub fn with_compiler(mut self, compiler: AdaptiveCompiler) -> Self {
+        self.compiler = compiler;
         self
     }
 }
@@ -90,6 +134,10 @@ pub struct ProxyState {
     pub(crate) http_client: reqwest::Client,
     pub(crate) inbound_hooks: Vec<Arc<dyn InboundRequestHook>>,
     pub(crate) outbound_hooks: Vec<Arc<dyn OutboundStreamHook>>,
+    pub(crate) kanban: Option<Arc<KanbanStore>>,
+    pub(crate) log_archive: Option<Arc<LogArchiveStore>>,
+    pub(crate) thrashing_tracker: Arc<ThrashingTracker>,
+    pub(crate) compiler: AdaptiveCompiler,
 }
 
 impl std::fmt::Debug for ProxyState {
@@ -98,6 +146,8 @@ impl std::fmt::Debug for ProxyState {
             .field("bind_addr", &self.bind_addr)
             .field("tracks_count", &self.config.tracks.len())
             .field("has_telemetry", &self.telemetry.is_some())
+            .field("has_kanban", &self.kanban.is_some())
+            .field("has_log_archive", &self.log_archive.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -117,6 +167,9 @@ impl ProxyState {
         let pricing_catalog = Arc::new(ModelPricingCatalog::from_embedded().unwrap_or_else(|_| {
             ModelPricingCatalog::from_json_str("{}").expect("empty pricing catalog")
         }));
+        let thrashing_tracker = Arc::new(ThrashingTracker::with_capacity(
+            config.guards.thrashing_lru_capacity,
+        ));
         Self {
             bind_addr,
             redactor,
@@ -128,10 +181,14 @@ impl ProxyState {
             http_client: reqwest::Client::new(),
             inbound_hooks: Vec::new(),
             outbound_hooks: Vec::new(),
+            kanban: None,
+            log_archive: None,
+            thrashing_tracker,
+            compiler: AdaptiveCompiler::new(),
         }
     }
 
-    /// Constructs a full M1 [`ProxyState`] from explicit [`ProxyRuntime`] dependencies.
+    /// Constructs a full [`ProxyState`] from explicit [`ProxyRuntime`] dependencies.
     #[must_use]
     pub fn from_runtime(runtime: ProxyRuntime) -> Self {
         for track in &runtime.config.tracks {
@@ -150,7 +207,37 @@ impl ProxyState {
             http_client: runtime.http_client,
             inbound_hooks: Vec::new(),
             outbound_hooks: Vec::new(),
+            kanban: runtime.kanban,
+            log_archive: runtime.log_archive,
+            thrashing_tracker: runtime.thrashing_tracker,
+            compiler: runtime.compiler,
         }
+    }
+
+    /// Attaches a shared [`KanbanStore`] for `X-Card-Lease` enforcement and `/api/kanban/cards*`.
+    #[must_use]
+    pub fn with_kanban(mut self, kanban: Arc<KanbanStore>) -> Self {
+        self.kanban = Some(kanban);
+        self
+    }
+
+    /// Attaches runtime guards (`LogArchiveStore` + `ThrashingTracker`).
+    #[must_use]
+    pub fn with_guards(
+        mut self,
+        log_archive: Arc<LogArchiveStore>,
+        thrashing_tracker: Arc<ThrashingTracker>,
+    ) -> Self {
+        self.log_archive = Some(log_archive);
+        self.thrashing_tracker = thrashing_tracker;
+        self
+    }
+
+    /// Attaches an explicit [`AdaptiveCompiler`] instance.
+    #[must_use]
+    pub fn with_compiler(mut self, compiler: AdaptiveCompiler) -> Self {
+        self.compiler = compiler;
+        self
     }
 
     /// Registers a reserved Tower onion middleware hook (`GatewayMiddlewareHook`).
@@ -301,10 +388,24 @@ mod tests {
             .await
             .expect("body bytes");
         let html = String::from_utf8(body.to_vec()).expect("utf8");
-        assert!(html.contains("--color-base-900"));
-        assert!(html.contains("--cta-bg: var(--color-base-0)"));
-        assert!(html.contains("--cta-fg: var(--color-base-1000)"));
-        assert!(html.contains("/healthz"));
-        assert!(html.contains("classList.toggle('light', !isDark)"));
+        if html_has_embedded_or_fallback(&html) {
+            assert!(html.contains("/healthz") || html.contains("<div id=\"app\">"));
+        } else {
+            panic!("unexpected console html: {html}");
+        }
+    }
+
+    fn html_has_embedded_or_fallback(html: &str) -> bool {
+        if has_embedded_spa() {
+            html.contains("<div id=\"app\">")
+                && html.contains("classList.toggle('light', !isDark)")
+                && html.contains("Agentic AI Gateway")
+        } else {
+            html.contains("--color-base-900")
+                && html.contains("--cta-bg: var(--color-base-0)")
+                && html.contains("--cta-fg: var(--color-base-1000)")
+                && html.contains("/healthz")
+                && html.contains("classList.toggle('light', !isDark)")
+        }
     }
 }

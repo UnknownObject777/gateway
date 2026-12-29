@@ -133,3 +133,71 @@ test('bridge allows read-only fd-duplication while blocking file redirections an
     true,
   );
 });
+
+test('bridge injects optional M2 X-Card-Lease, X-Origin-Model, and X-Target-Shell headers and permits all lowered gw-compiler read-only commands in ask/tutor', () => {
+  const bridge = createGatewayBridge({
+    gatewayUrl: 'http://127.0.0.1:8787',
+    scene: 'ask',
+    classification: 'internal_L2',
+    runId: 'wf_m2_bridge',
+    cardLease: 'gw_lease_test_token_1234',
+    originModel: 'qwen/qwen4-35b-a3b',
+    targetShell: 'pwsh',
+  });
+
+  const headers = bridge.buildRequestHeaders({ lspErrors: 0, gitDirty: false });
+  assert.equal(headers['X-Card-Lease'], 'gw_lease_test_token_1234');
+  assert.equal(headers['X-Origin-Model'], 'qwen/qwen4-35b-a3b');
+  assert.equal(headers['X-Target-Shell'], 'pwsh');
+
+  // Every read-only command emitted by gw-compiler Tool Lowering must pass ask/tutor shell-classifier
+  const bashLowered = [
+    "rg -n --fixed-strings --max-count 50 --glob '*.rs' -- 'foo' '.'",
+    "cargo test --package 'gw-proxy' 'foo'",
+    "cargo check --package 'gw-proxy'",
+    "npm test -- 'foo'",
+    "pnpm test -- 'foo'",
+    "pytest -k 'foo'",
+    "git status --short -- 'src/lib.rs' | head -n 120",
+    "git diff -- 'src/lib.rs' | head -n 120",
+    "git diff --stat | head -n 120",
+    "git log --oneline -n 120 -- 'src'",
+    "curl -fsS 'http://127.0.0.1:8787/api/blobs/blob_12345678?start_line=1&end_line=200'",
+  ];
+
+  for (const scene of ['ask', 'tutor'] as const) {
+    bridge.setScene(scene);
+    for (const command of bashLowered) {
+      assert.equal(
+        bridge.evaluateToolGuard('bash', 'lock_file_edit', { command }).allowed,
+        true,
+        `expected lowered bash command to pass in ${scene}: ${command}`,
+      );
+    }
+  }
+
+  const pwshLowered = [
+    "rg -n --fixed-strings --max-count 50 --glob '*.rs' -- 'foo' '.'",
+    "cargo test --package 'gw-proxy' 'foo'",
+    "cargo check --package 'gw-proxy'",
+    "npm test '--' 'foo'",
+    "pnpm test '--' 'foo'",
+    "pytest -k 'foo'",
+    "git status --short -- 'src/lib.rs' | Select-Object -First 120",
+    "git diff -- 'src/lib.rs' | Select-Object -First 120",
+    "git diff --stat | Select-Object -First 120",
+    "git log --oneline -n 120 -- 'src'",
+    "Invoke-RestMethod -Uri 'http://127.0.0.1:8787/api/blobs/blob_12345678?start_line=1&end_line=200'",
+  ];
+
+  for (const scene of ['ask', 'tutor'] as const) {
+    bridge.setScene(scene);
+    for (const command of pwshLowered) {
+      assert.equal(
+        bridge.evaluateToolGuard('pwsh', 'lock_file_edit', { command }).allowed,
+        true,
+        `expected lowered pwsh command to pass in ${scene}: ${command}`,
+      );
+    }
+  }
+});

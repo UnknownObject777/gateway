@@ -29,6 +29,7 @@ export type {
   StandardSchemaIssue,
   StandardSchemaResult,
   StandardSchemaV1,
+  TargetShell,
   ToolCallInput,
   ToolErrorInfo,
   ToolExecutionContext,

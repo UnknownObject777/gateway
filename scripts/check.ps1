@@ -80,16 +80,34 @@ try {
         return $null
     }
 
+    function Resolve-PnpmCommand {
+        if ($null -ne (Get-Command pnpm -ErrorAction SilentlyContinue)) {
+            return "pnpm"
+        }
+        if ($null -ne (Get-Command corepack -ErrorAction SilentlyContinue)) {
+            return "corepack-pnpm"
+        }
+        Fail-Check "pnpm lockfile/workspace present, but neither pnpm nor corepack is installed."
+    }
+
+    function Invoke-PackageManager([string]$PackageManager, [string[]]$PmArgs) {
+        if ($PackageManager -eq "corepack-pnpm") {
+            & corepack pnpm @PmArgs
+        } else {
+            & $PackageManager @PmArgs
+        }
+    }
+
     function Install-NodeDependencies([string]$PackageDir) {
         Push-Location $PackageDir
         try {
             $pm = "npm"
             if (Test-Path "pnpm-lock.yaml" -PathType Leaf) {
-                $pm = "pnpm"
-                Invoke-NativeChecked "pnpm install" { pnpm install --frozen-lockfile }
+                $pm = Resolve-PnpmCommand
+                Invoke-NativeChecked "pnpm install" { Invoke-PackageManager $pm @("install", "--frozen-lockfile") }
             } elseif (Test-Path "pnpm-workspace.yaml" -PathType Leaf) {
-                $pm = "pnpm"
-                Invoke-NativeChecked "pnpm install" { pnpm install }
+                $pm = Resolve-PnpmCommand
+                Invoke-NativeChecked "pnpm install" { Invoke-PackageManager $pm @("install") }
             } elseif (Test-Path "package-lock.json" -PathType Leaf) {
                 Invoke-NativeChecked "npm ci" { npm ci }
             } else {
@@ -101,15 +119,19 @@ try {
         }
     }
 
-    function Invoke-NodePackageScripts([string]$PackageDir, [string]$PackageManager) {
+    function Invoke-NodePackageScripts([string]$PackageDir, [string]$PackageManager, [bool]$IncludeBuild = $false) {
         Push-Location $PackageDir
         try {
             $pkgJson = Get-Content -Path "package.json" -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($null -ne $pkgJson.PSObject.Properties["scripts"]) {
-                foreach ($scriptName in @("lint:boundaries", "typecheck", "lint", "test")) {
+                $scriptNames = @("lint:boundaries", "typecheck", "lint", "test")
+                if ($IncludeBuild) {
+                    $scriptNames += "build"
+                }
+                foreach ($scriptName in $scriptNames) {
                     if ($null -ne $pkgJson.scripts.PSObject.Properties[$scriptName]) {
                         Write-Host "Running $PackageManager run $scriptName in $PackageDir..."
-                        Invoke-NativeChecked "$PackageManager run $scriptName ($PackageDir)" { & $PackageManager run $scriptName }
+                        Invoke-NativeChecked "$PackageManager run $scriptName ($PackageDir)" { Invoke-PackageManager $PackageManager @("run", $scriptName) }
                     }
                 }
             }
@@ -180,7 +202,7 @@ try {
             if (Test-Path "web/package.json" -PathType Leaf) {
                 Write-Step "Checking Web UI workspace: web"
                 $webPm = Install-NodeDependencies "web"
-                Invoke-NodePackageScripts "web" $webPm
+                Invoke-NodePackageScripts "web" $webPm $true
                 foreach ($childPkg in $webChildPkgs) {
                     Write-Step "Checking Web UI workspace package scripts: $($childPkg.DirectoryName)"
                     Invoke-NodePackageScripts $childPkg.DirectoryName $webPm
@@ -647,8 +669,8 @@ end
     }
 
     function Invoke-StackChecks {
-        Invoke-RustChecks
         Invoke-AllNodeChecks
+        Invoke-RustChecks
     }
 
     if ($OnlyGovernance) {
