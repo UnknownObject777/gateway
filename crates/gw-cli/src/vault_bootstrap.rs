@@ -26,20 +26,50 @@ pub(crate) fn bootstrap_cli_vault(
     config: &GatewayConfig,
     health_registry: Option<&TrackHealthRegistry>,
 ) -> (Arc<SecretRedactor>, Arc<CredentialBroker>) {
-    bootstrap_cli_vault_with_provider(
+    bootstrap_cli_vault_with_extra_keys(config, health_registry, std::iter::empty())
+}
+
+/// Same as [`bootstrap_cli_vault`], also best-effort resolving additional `vault://<key>` names
+/// (e.g., historical track IDs surfaced by `gw report` or `gw attach`).
+#[must_use]
+pub(crate) fn bootstrap_cli_vault_with_extra_keys<'a>(
+    config: &GatewayConfig,
+    health_registry: Option<&TrackHealthRegistry>,
+    extra_keys: impl IntoIterator<Item = &'a str>,
+) -> (Arc<SecretRedactor>, Arc<CredentialBroker>) {
+    bootstrap_cli_vault_with_provider_and_extra_keys(
         config,
         Arc::new(KeyringSecretProvider::new()),
         Some(PathBuf::from(".env")),
         health_registry,
+        extra_keys,
     )
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn bootstrap_cli_vault_with_provider(
     config: &GatewayConfig,
     provider: Arc<dyn SecretProvider>,
     dotenv_path: Option<PathBuf>,
     health_registry: Option<&TrackHealthRegistry>,
+) -> (Arc<SecretRedactor>, Arc<CredentialBroker>) {
+    bootstrap_cli_vault_with_provider_and_extra_keys(
+        config,
+        provider,
+        dotenv_path,
+        health_registry,
+        std::iter::empty(),
+    )
+}
+
+#[must_use]
+pub(crate) fn bootstrap_cli_vault_with_provider_and_extra_keys<'a>(
+    config: &GatewayConfig,
+    provider: Arc<dyn SecretProvider>,
+    dotenv_path: Option<PathBuf>,
+    health_registry: Option<&TrackHealthRegistry>,
+    extra_keys: impl IntoIterator<Item = &'a str>,
 ) -> (Arc<SecretRedactor>, Arc<CredentialBroker>) {
     let redactor = Arc::new(SecretRedactor::new());
     let broker = Arc::new(CredentialBroker::new(
@@ -77,13 +107,21 @@ pub(crate) fn bootstrap_cli_vault_with_provider(
         }
     }
 
-    for key_name in config.vault.env_mappings.keys() {
+    resolve_vault_keys(
+        &broker,
+        config.vault.env_mappings.keys().map(String::as_str),
+    );
+    resolve_vault_keys(&broker, extra_keys);
+
+    (redactor, broker)
+}
+
+fn resolve_vault_keys<'a>(broker: &CredentialBroker, keys: impl IntoIterator<Item = &'a str>) {
+    for key_name in keys {
         if let Ok(uri) = VaultUri::parse(&format!("vault://{key_name}")) {
             let _ = broker.resolve_with_source(&uri.to_string());
         }
     }
-
-    (redactor, broker)
 }
 
 #[cfg(test)]
@@ -94,7 +132,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bootstrap_with_provider_marks_track_readiness_and_registers_all_m3_refs() {
+    fn bootstrap_with_provider_marks_track_readiness_and_registers_m3_and_extra_refs() {
         let provider = Arc::new(InMemorySecretProvider::new());
         provider
             .set_secret("track_ok", "dummy-provider-track-secret-11")
@@ -102,6 +140,9 @@ mod tests {
         provider
             .set_secret("oidc_hmac", "dummy-provider-oidc-secret-22")
             .expect("set oidc");
+        provider
+            .set_secret("legacy_track", "dummy-provider-extra-secret-33")
+            .expect("set extra");
 
         let mut cfg = GatewayConfig::default();
         cfg.vault.allow_env_fallback = false;
@@ -130,14 +171,21 @@ mod tests {
         cfg.enterprise.oidc.hmac_secret_ref = Some("vault://oidc_hmac".to_string());
 
         let registry = TrackHealthRegistry::from_tracks(&cfg.tracks);
-        let (redactor, _broker) =
-            bootstrap_cli_vault_with_provider(&cfg, provider, None, Some(&registry));
+        let (redactor, _broker) = bootstrap_cli_vault_with_provider_and_extra_keys(
+            &cfg,
+            provider,
+            None,
+            Some(&registry),
+            ["legacy_track"],
+        );
 
         assert!(registry.get("t_ok").expect("t_ok").configured);
         assert!(!registry.get("t_missing").expect("t_missing").configured);
         assert_eq!(
-            redactor.redact("a=dummy-provider-track-secret-11 b=dummy-provider-oidc-secret-22"),
-            "a=[GATEWAY_REDACTED_SECRET] b=[GATEWAY_REDACTED_SECRET]"
+            redactor.redact(
+                "a=dummy-provider-track-secret-11 b=dummy-provider-oidc-secret-22 c=dummy-provider-extra-secret-33"
+            ),
+            "a=[GATEWAY_REDACTED_SECRET] b=[GATEWAY_REDACTED_SECRET] c=[GATEWAY_REDACTED_SECRET]"
         );
     }
 }

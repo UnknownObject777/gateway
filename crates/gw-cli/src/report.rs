@@ -6,13 +6,13 @@ use gw_core::{
     CoreError, TelemetrySink, TelemetrySnapshot, TrackCircuitState, TrackHealth,
     TELEMETRY_SCHEMA_SQL,
 };
-use gw_vault::{SecretRedactor, VaultUri};
+use gw_vault::SecretRedactor;
 use rusqlite::Connection;
 
 use crate::cli::ReportArgs;
 use crate::error::CliError;
 use crate::serve::load_gateway_config;
-use crate::vault_bootstrap::bootstrap_cli_vault;
+use crate::vault_bootstrap::bootstrap_cli_vault_with_extra_keys;
 
 /// Supported human-readable terminal report languages for `gw-cli`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,12 +85,8 @@ fn build_report_redactor_for_config(
     config: &gw_core::GatewayConfig,
     snapshot: &TelemetrySnapshot,
 ) -> std::sync::Arc<SecretRedactor> {
-    let (redactor, broker) = bootstrap_cli_vault(config, None);
-    for track in &snapshot.tracks {
-        if let Ok(uri) = VaultUri::parse(&format!("vault://{}", track.track_id)) {
-            let _ = broker.resolve_with_source(&uri.to_string());
-        }
-    }
+    let extra_keys = snapshot.tracks.iter().map(|track| track.track_id.as_str());
+    let (redactor, _broker) = bootstrap_cli_vault_with_extra_keys(config, None, extra_keys);
     redactor
 }
 
