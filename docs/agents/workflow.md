@@ -50,7 +50,7 @@ gh issue list --state open --label "ready-for-agent" --json number,title,assigne
 对每个候选 `<n>` 调用 GitHub Issues API 读取子工单计数、原生阻塞计数与正文：
 
 ```bash
-gh api repos/UnknownObject777/gateway/issues/<n> \
+gh api repos/UnknownObject777/gjallar-gw/issues/<n> \
   --jq '{number: .number, sub_total: (.sub_issues_summary.total // 0), blocked_by: (.issue_dependencies_summary.blocked_by // 0), body: (.body // "")}'
 ```
 
@@ -59,7 +59,7 @@ gh api repos/UnknownObject777/gateway/issues/<n> \
 - **父级 Spec 工单（`sub_issues_summary.total > 0`）**：作为 `implement-spec` 的顶层编排目标进入集成分支调度循环，聚焦驱动其下属无阻塞子工单前沿（Frontier），由各子工单执行者分别认领对应叶子工单，保持父 Spec 与叶子工单职责层次清晰分离。
 - **独立叶子工单（`sub_issues_summary.total == 0`）**：同时确认以下两项条件满足后立即认领：
   1. 原生依赖 `issue_dependencies_summary.blocked_by == 0`；
-  2. 若正文存在 `Blocked by:` 回退声明行，逐一查询其中引用的每个 `#<m>`（`gh api repos/UnknownObject777/gateway/issues/<m> --jq '.state'`），确认开放阻塞工单数为 `0`（全部为 `"closed"`）。
+  2. 若正文存在 `Blocked by:` 回退声明行，逐一查询其中引用的每个 `#<m>`（`gh api repos/UnknownObject777/gjallar-gw/issues/<m> --jq '.state'`），确认开放阻塞工单数为 `0`（全部为 `"closed"`）。
 
 校验通过后，**第一步写操作立即认领叶子工单**以锁定所有权：
 
