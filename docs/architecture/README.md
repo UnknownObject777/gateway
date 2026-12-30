@@ -13,14 +13,18 @@
    - 已固化专题契约：
      - [`core-ir-and-pipeline.md`](./core-ir-and-pipeline.md)：`gw-core` 领域枚举、IR 模型、Tower 洋葱圈中间件契约、`TrackHealthRegistry`、`TelemetrySink` / `TelemetrySnapshot`、`ModelPricingCatalog` 4 级查找与 `estimated_savings_usd` 公式、YAML 配置与 SQLite DDL。
      - [`credential-broker.md`](./credential-broker.md)：`gw-vault` `vault://` URI 语法、`SecretProvider` 接缝、`keyring` → 环境变量 / `.env` 回退规则、启动预加载与动态重载、以及 `SecretRedactor` SIMD 擦除契约。
-     - [`compute-plane-proxy.md`](./compute-plane-proxy.md)：`gw-proxy` HTTP 端点（`/v1/chat/completions`、`/v1/models`、`/healthz`、`/api/kanban/cards*`、`/api/blobs/{blob_id}`、`/`、`/console`、`/assets/*`）、严格失败关闭（Fail-Closed）请求头与 `X-Card-Lease` 校验、6 步 M2 编译/折叠/防鬼打墙/异构 `review` 流水线、有界 SSE IR、`ToolLoweringStream` 与 `build.rs` SPA 内嵌契约。
-     - [`control-plane-mcp.md`](./control-plane-mcp.md)：`gw-mcp` `/mcp` Streamable HTTP（`rmcp`）与 `gw mcp-stdio` 桥接协议、M1 基础工具（`gateway_health`、`skills_list`、`skills_read`）与 M2 可选挂载工具（`board_*` 看板 5 工具与 `inspect_archived_log`）、单次 `lease_token` 后置注册脱敏顺序及路径逃逸护栏。
+     - [`compute-plane-proxy.md`](./compute-plane-proxy.md)：`gw-proxy` HTTP 端点（`/v1/chat/completions`、`/v1/models`、`/healthz`、`/api/kanban/cards*`、`/api/blobs/{blob_id}`、`/api/{memory,blackboard,bots,governance,bench}/*`、`/`、`/console`、`/assets/*`）、严格失败关闭（Fail-Closed）请求头与 `X-Card-Lease` 校验、M2–M3 编译/折叠/防鬼打墙/异构 `review` 与 OIDC/Casbin/Reversible Pseudonymization/OTel/Memory 流水线、有界 SSE IR、`ToolLoweringStream` 及 `build.rs` SPA 内嵌契约。
+     - [`control-plane-mcp.md`](./control-plane-mcp.md)：`gw-mcp` `/mcp` Streamable HTTP（`rmcp`）与 `gw mcp-stdio` 桥接协议、M1 基础工具（`gateway_health`、`skills_list`、`skills_read`）、M2 可选挂载工具（`board_*` 看板 5 工具与 `inspect_archived_log`）与 M3 可选挂载工具（`memory_search`、`memory_record`、`blackboard_post`、`blackboard_list`）、单次 `lease_token` 后置注册脱敏顺序及路径逃逸护栏。
      - [`thin-kanban-workflow.md`](./thin-kanban-workflow.md)：`gw-workflow` 极薄看板 SQLite 状态机、租约生命周期与 SHA-256 哈希绑定、`WorkflowScene` 映射与跨模型家族异构 `review` 选择契约。
      - [`capability-compiler.md`](./capability-compiler.md)：`gw-compiler` 能力自适应编译器（`FlagshipMinimal` vs `FlashGuided`）、Prefix Cache 静态前缀锁定、虚拟工具 Schema 与流式/非流式宏降级安全转义契约。
      - [`runtime-guards.md`](./runtime-guards.md)：`gw-guards` 入站超长日志外科手术折叠（`LogArchiveStore` + `blob://`）、三阶 `ThrashingTracker` 与 `Spot Escalation` 状态机及自动阻塞契约。
      - [`gateway-bridge-protocol.md`](./gateway-bridge-protocol.md)：`companion/dsh-plugin-gateway-bridge` Cordis 插件接缝、`@deepseek-ai/dsh-llm-pi-ai/provider` 路由配置、同步请求头缓存（含可选 M2 `X-Card-Lease` / `X-Origin-Model` / `X-Target-Shell`）、作用域 `fetch` 响应头捕获、跨平台物理锁（含 `suspend_thrashing`）及 `gw attach` / `gw report` 契约。
-     - [`ui-design-system.md`](./ui-design-system.md)：Open WebUI 同款视觉语言 Token 体系与 `@gateway/ui`（`web/packages/ui`）四层净室组件库及 `@gateway/console` SPA 公开边界契约（随 M2 `web/apps/console/dist` 编译并内嵌至 `gw-proxy`）。
-     - [`i18n-localization.md`](./i18n-localization.md)：中英双语（`zh-CN` / `en`）跨层国际化契约，涵盖 `@gateway/ui` `*Labels` 接缝、`@gateway/console` 字典与一致性门禁、`gw-cli` `CliLang` 战报与严格非本地化边界。
+     - [`ui-design-system.md`](./ui-design-system.md)：Open WebUI 同款视觉语言 Token 体系与 `@gateway/ui`（`web/packages/ui`）四层净室组件库及 `@gateway/console` SPA 公开边界契约（随 M2–M3 `web/apps/console/dist` 编译并内嵌至 `gw-proxy`）。
+     - [`i18n-localization.md`](./i18n-localization.md)：中英双语（`zh-CN` / `en`）跨层国际化契约，涵盖 `@gateway/ui` `*Labels` 接缝、`@gateway/console` 6 标签页字典与一致性门禁、`gw-cli` `CliLang` 战报与严格非本地化边界。
+     - [`memory-and-classification-sluice.md`](./memory-and-classification-sluice.md)：`gw-memory` 双后端 `MemoryBackend`（内置 SQLite `FTS5` + 纯 Rust 余弦重排 vs `PostgreSQL (pgvector)` + `Redis`）、跨 Worktree `Blackboard`、异步 `Sleep Cycle` 蒸馏与 `SluiceWatermark` 双水位 **Classification Sluice** 契约。
+     - [`scavenger-bots-and-flywheel.md`](./scavenger-bots-and-flywheel.md)：`gw-bots` 零热路径阻塞事件总线、前台活跃退避 `Scavenger Policy`、五大常驻 **Scavenger Bot** 岗位与 `bot_proposals` / `bot_runs` 四分类人工审批（`gw bot approve` + `ProposalApprovalCard`）契约。
+     - [`enterprise-governance-and-dlp.md`](./enterprise-governance-and-dlp.md)：`gw-enterprise` 内嵌 `Casbin` 五元组（含 `egress_mode`）出境与三维配额矩阵、先还原后降维的流式 **Reversible Pseudonymization** 沙箱、`OIDC/SSO` JWT 鉴权、`OpenTelemetry` OTLP/HTTP 追踪导出及 `/api/governance/*` 环回可观测契约。
+     - [`agentic-gateway-bench.md`](./agentic-gateway-bench.md)：`gw-bench` **`Agentic-Gateway-Bench`**（实验 A 外骨骼增益、实验 B 混沌上游抗压、实验 C 高并发密级与 **Reversible Pseudonymization** 压测）与 L3/L4 **Shadow Replay** 分流评测契约。
 
 ## 契约面边界与分区归属
 

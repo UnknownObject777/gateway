@@ -36,7 +36,7 @@
   - `TranslationCatalog = WidenStrings<typeof en>` 确保 `zh-CN.ts` 在 TypeScript 编译期与 `en.ts` 结构同构；`validateCatalogParity` 在 `web/apps/console/scripts/lint.mjs` 中以隔离 `node:vm` 沙箱执行键路径对等、非空叶子串及 `{placeholder}` 占位符集合校验。
   - `detectInitialLocale()` 按 `localStorage['gw-console-locale']` → `navigator.language`（`zh*` 归约为 `'zh-CN'`）→ `'en'` 解析；`web/apps/console/index.html` `<head>` 内联脚本在首帧前同步设置 `<html lang>`。
   - `formatMessage(template, params)` 执行单遍正则替换，防止参数值内嵌 `{...}` 产生二次展开。
-  - 枚举格式化函数仅转换 UI 展示文本，禁止改写发送至 `/api/kanban/cards*`、`/api/blobs/*` 或 `/mcp` 的原始枚举字段。
+  - 枚举格式化函数仅转换 UI 展示文本，禁止改写发送至 `/api/kanban/cards*`、`/api/blobs/*`、`/api/{memory,blackboard,bots,governance,bench}/*` 或 `/mcp` 的原始枚举字段；M3 新增的 `Memory & Blackboard`、`Scavenger Bots`（含 `ProposalApprovalCard` `labels` 透传）与 `Governance & Bench`（含 `BenchTriageSamplesTable`）三大页签同步纳入 `en` / `zh-CN` 同构字典与 `validateCatalogParity` 门禁。
 
 <!-- code-anchor: web/apps/console/index.html -->
 <!-- code-anchor: web/apps/console/src/lib/i18n/types.ts -->
@@ -51,6 +51,11 @@
 <!-- code-anchor: web/apps/console/src/components/CardDialogs.svelte -->
 <!-- code-anchor: web/apps/console/src/components/TracksTab.svelte -->
 <!-- code-anchor: web/apps/console/src/components/ModelsMcpTab.svelte -->
+<!-- code-anchor: web/apps/console/src/components/MemoryBlackboardTab.svelte -->
+<!-- code-anchor: web/apps/console/src/components/BlackboardBroadcastPanel.svelte -->
+<!-- code-anchor: web/apps/console/src/components/ScavengerBotsTab.svelte -->
+<!-- code-anchor: web/apps/console/src/components/GovernanceBenchTab.svelte -->
+<!-- code-anchor: web/apps/console/src/components/BenchTriageSamplesTable.svelte -->
 <!-- code-anchor: web/apps/console/scripts/lint.mjs -->
 
 ---
@@ -77,4 +82,4 @@
 
 1. **Prefix Cache 与模型上下文**：`gw-compiler` / `gw-guards` 静态系统提示词前缀、`<system-reminder>` 结构标记、SOP 模板及虚拟工具 JSON Schema。
 2. **HTTP 扩展头与 REST/MCP 线缆协议**：`X-Workflow-*`、`X-Project-Classification`、`X-Harness-Policy`、`X-Active-Tier`、`X-Route-Trust-Level`、`X-Card-Lease`、`X-Origin-Model`、`X-Target-Shell`、`X-Local-Diagnostics`，REST/MCP JSON 键名与线缆枚举值，以及看板流转默认审计原因（`'Approved at Human Gate'`、`'Returned from Human Gate'`）。
-3. **机器可读 CLI 输出与密钥脱敏标记**：`gw report --json` stdout、卡片与日志原始运行数据、`vault://` 协议前缀徽章及 `SecretRedactor` 替换标记 `[GATEWAY_REDACTED_SECRET]`。
+3. **机器可读 CLI 输出与密钥脱敏标记**：`gw report --json`、`gw bot --json`、`gw bench --json` stdout、卡片与日志原始运行数据、`TriageRecordOutput` 六字段 Schema 键名、`vault://` 协议前缀徽章及 `SecretRedactor` 替换标记 `[GATEWAY_REDACTED_SECRET]`。

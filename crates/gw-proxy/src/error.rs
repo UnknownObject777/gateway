@@ -78,6 +78,16 @@ impl ApiError {
         }
     }
 
+    pub fn too_many_requests(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code,
+            error_type: "rate_limit_error",
+            message: message.into(),
+            headers: HeaderMap::new(),
+        }
+    }
+
     pub fn service_unavailable(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,

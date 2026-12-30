@@ -1,0 +1,32 @@
+[package]
+name = "gw-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+gw-compiler.workspace = true
+gw-core.workspace = true
+gw-enterprise.workspace = true
+gw-guards.workspace = true
+gw-memory.workspace = true
+gw-proxy.workspace = true
+gw-vault.workspace = true
+http.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

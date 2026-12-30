@@ -11,6 +11,7 @@ import {
   LOCALE_STORAGE_KEY,
   buildKanbanBoardLabels,
   buildLogViewerLabels,
+  buildProposalApprovalCardLabels,
   buildSidebarShellLabels,
   buildToasterLabels,
   buildTrackBadgeLabels,
@@ -276,6 +277,14 @@ describe('@gateway/console i18n core', () => {
       const toasterLabels = buildToasterLabels(locale);
       expect(toasterLabels).toEqual({
         dismissAriaLabel: catalog.uiShell.dismissNotificationAriaLabel
+      });
+
+      const proposalLabels = buildProposalApprovalCardLabels(locale);
+      expect(proposalLabels).toEqual({
+        approve: catalog.m3.bots.approveButton,
+        reject: catalog.m3.bots.rejectButton,
+        statusLabels: catalog.enums.proposalStatus,
+        classificationLabels: catalog.enums.projectClassification
       });
     }
   });

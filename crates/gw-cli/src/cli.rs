@@ -22,6 +22,10 @@ pub(crate) enum Command {
     Attach(AttachArgs),
     /// Print terminal or JSON telemetry cost-savings and track health report from SQLite.
     Report(ReportArgs),
+    /// Manage `Scavenger Bot` proposals (`list`, `inspect`, `approve`, `reject`) and manual cycles (`run`).
+    Bot(BotArgs),
+    /// Run `Agentic-Gateway-Bench` (`all`, `triage`, `exp-a`, `exp-b`, `exp-c`) against in-process gateway pipelines.
+    Bench(BenchArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -114,4 +118,78 @@ pub(crate) struct ReportArgs {
     /// Terminal report language (`en` or `zh`, overrides `GW_LANG`).
     #[arg(long, value_name = "en|zh")]
     pub(crate) lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct BotArgs {
+    /// Path to `gateway.yaml` configuration file.
+    #[arg(long, global = true)]
+    pub(crate) config: Option<PathBuf>,
+    /// Optional override for SQLite database path (defaults to `storage.sqlite_path` from config).
+    #[arg(long, global = true)]
+    pub(crate) db: Option<PathBuf>,
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+    #[command(subcommand)]
+    pub(crate) action: BotAction,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub(crate) enum BotAction {
+    /// List staged `Scavenger Bot` proposals (`pending`, `approved`, or `rejected`).
+    List {
+        /// Optional status filter (`pending`, `approved`, `rejected`).
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Inspect full proposal metadata and diff for `<proposal_id>`.
+    Inspect {
+        /// Proposal identifier (e.g. `prop_...`).
+        proposal_id: String,
+    },
+    /// Atomically approve a pending proposal and execute its deterministic side-effect.
+    Approve {
+        /// Proposal identifier (e.g. `prop_...`).
+        proposal_id: String,
+    },
+    /// Reject a pending proposal with an optional audit reason.
+    Reject {
+        /// Proposal identifier (e.g. `prop_...`).
+        proposal_id: String,
+        /// Optional rejection rationale persisted in `bot_proposals.decision_reason`.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Execute one `Scavenger Bot` cycle (`all` or a single `BotKind`).
+    Run {
+        /// Target bot role (`all`, `flywheel_eval`, `sre_finops`, `skill_smith`, `secops_auditor`, `memory_gardener`).
+        #[arg(long)]
+        bot: Option<String>,
+        /// Bypass `ScavengerPolicy` idle quiet-window backoff.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct BenchArgs {
+    /// Benchmark suite to run (`all`, `triage`, `exp-a`, `exp-b`, `exp-c`).
+    #[arg(long, default_value = "all")]
+    pub(crate) suite: String,
+    /// Concurrent SSE stream count for Experiment C (`exp-c`).
+    #[arg(long, default_value_t = 64)]
+    pub(crate) concurrency: usize,
+    /// Per-record L3 `TriageClassifier` timeout budget in milliseconds (`Fail-Open` fallback on breach).
+    #[arg(long, default_value_t = 50)]
+    pub(crate) triage_timeout_ms: u64,
+    /// Optional explicit JSONL triage dataset path (fails closed if missing or malformed).
+    #[arg(long)]
+    pub(crate) dataset: Option<PathBuf>,
+    /// Optional output file path to write the scrubbed JSON benchmark report.
+    #[arg(long)]
+    pub(crate) output: Option<PathBuf>,
+    /// Emit machine-readable JSON output to stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
 }

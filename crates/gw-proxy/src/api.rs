@@ -4,7 +4,9 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
+use gw_bots::GatewayRuntimeEvent;
 use gw_guards::GuardError;
+use gw_memory::DistillationEvent;
 use gw_workflow::{
     CreateCardInput, KanbanColumn, KanbanError, KanbanStore, LeaseError, MoveCardInput,
     ResolveBlockInput,
@@ -130,24 +132,91 @@ async fn handle_transition_kanban_card(
         ApiError::bad_request("invalid_json", format!("invalid transition payload: {err}"))
     })?;
 
+    let was_review_rejected = req.review_rejected;
+    let raw_reason = req.reason.clone();
     let input = MoveCardInput {
         card_id,
         target_column: req.target_column,
         lease_token: None,
         origin_model_family: req.origin_model_family,
-        review_rejected: req.review_rejected,
+        review_rejected: was_review_rejected,
         reason: req.reason,
         operator_override: true,
     };
 
-    let card =
-        tokio::task::spawn_blocking(move || store.move_card(input, KanbanStore::current_time_ms()))
-            .await
-            .map_err(|err| ApiError::internal(format!("kanban transition task failed: {err}")))?
-            .map_err(map_kanban_error)?;
+    let (card, prev_wt) = tokio::task::spawn_blocking(move || {
+        let now = KanbanStore::current_time_ms();
+        let prev_wt = store
+            .get_card(&input.card_id, now)
+            .ok()
+            .and_then(|c| c.lease_worktree_id);
+        store.move_card(input, now).map(|c| (c, prev_wt))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("kanban transition task failed: {err}")))?
+    .map_err(map_kanban_error)?;
 
     if matches!(card.column_state, KanbanColumn::Ready | KanbanColumn::Done) {
         state.thrashing_tracker.reset_run(Some(&card.id));
+    }
+
+    if was_review_rejected {
+        let reason = state
+            .redactor
+            .redact(raw_reason.as_deref().unwrap_or("AI review rejected"));
+        if let Some(bus) = state.active_bot_events() {
+            bus.publish_non_blocking(GatewayRuntimeEvent::KanbanReviewRejected {
+                card_id: card.id.clone(),
+                classification: card.classification,
+                rejection_count: card.review_rejections,
+                reason: reason.clone(),
+            });
+        }
+        if let Some(ref worker) = state.sleep_worker {
+            let _ = worker.enqueue_non_blocking(DistillationEvent::ReviewRejected {
+                project_id: "default".to_string(),
+                classification: card.classification,
+                scene: Some(card.scene),
+                card_title: state.redactor.redact(&card.title),
+                rejection_reason: reason.clone(),
+                recommended_fix: reason,
+                anchor_paths: Vec::new(),
+                rejected_at_ms: card.updated_at_ms,
+            });
+        }
+    } else if card.column_state == KanbanColumn::Done {
+        let wt = state.redactor.redact(
+            prev_wt
+                .as_deref()
+                .or(card.lease_worktree_id.as_deref())
+                .unwrap_or("default"),
+        );
+        if let Some(bus) = state.active_bot_events() {
+            bus.publish_non_blocking(GatewayRuntimeEvent::KanbanCardCompleted {
+                card_id: card.id.clone(),
+                worktree_id: wt,
+                branch_name: None,
+                batch_id: "default".to_string(),
+                classification: card.classification,
+            });
+        }
+        if let Some(ref worker) = state.sleep_worker {
+            let resolution = raw_reason
+                .as_deref()
+                .map(|s| state.redactor.redact(s))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| state.redactor.redact(&card.title));
+            let _ = worker.enqueue_non_blocking(DistillationEvent::CardCompleted {
+                project_id: "default".to_string(),
+                classification: card.classification,
+                scene: Some(card.scene),
+                card_title: state.redactor.redact(&card.title),
+                resolution_summary: resolution,
+                pitfall_notes: None,
+                anchor_paths: Vec::new(),
+                completed_at_ms: card.updated_at_ms,
+            });
+        }
     }
 
     let scrubbed = card.scrubbed(&state.redactor);
@@ -249,7 +318,7 @@ async fn handle_get_archived_blob(
     scrubbed_json_response(state, StatusCode::OK, &page)
 }
 
-fn scrubbed_json_response<T: Serialize>(
+pub(crate) fn scrubbed_json_response<T: Serialize>(
     state: &ProxyState,
     status: StatusCode,
     payload: &T,

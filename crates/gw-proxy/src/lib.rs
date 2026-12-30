@@ -1,10 +1,14 @@
-//! `Compute Plane` HTTP router (`POST /v1/chat/completions`, `GET /v1/models`, `GET /healthz`, `GET /`, `GET /console`).
+//! `Compute Plane` HTTP router (`POST /v1/chat/completions`, `GET /v1/models`, `GET /healthz`,
+//! `GET /`, `GET /console`, and M2–M3 loopback management `/api/*` endpoints).
 
 mod api;
+mod api_governance;
+mod api_memory;
 mod completions;
 mod console;
 mod error;
 mod headers;
+mod m3_handles;
 mod models;
 mod nim;
 mod router;
@@ -19,12 +23,17 @@ use gw_core::{
     OutboundStreamHook, TelemetrySink, TrackHealthRegistry,
 };
 use gw_guards::{LogArchiveStore, ThrashingTracker};
+use gw_memory::{MemoryBackend, SleepCycleWorker};
 use gw_vault::{CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor};
 use gw_workflow::KanbanStore;
 use tokio::net::TcpListener;
 
 pub use console::has_embedded_spa;
 pub use error::ProxyError;
+pub use m3_handles::{
+    apply_oidc_layer, is_loopback_bind_addr, BenchRunnerHook, BotsProxyHandle,
+    EnterpriseProxyHandle,
+};
 
 /// Explicit runtime dependencies required to construct a full [`ProxyState`].
 #[derive(Clone)]
@@ -41,6 +50,11 @@ pub struct ProxyRuntime {
     pub log_archive: Option<Arc<LogArchiveStore>>,
     pub thrashing_tracker: Arc<ThrashingTracker>,
     pub compiler: AdaptiveCompiler,
+    pub memory: Option<Arc<dyn MemoryBackend>>,
+    pub sleep_worker: Option<SleepCycleWorker>,
+    pub bots: Option<BotsProxyHandle>,
+    pub enterprise: EnterpriseProxyHandle,
+    pub bench_runner: Option<Arc<dyn BenchRunnerHook>>,
 }
 
 impl std::fmt::Debug for ProxyRuntime {
@@ -51,6 +65,10 @@ impl std::fmt::Debug for ProxyRuntime {
             .field("has_telemetry", &self.telemetry.is_some())
             .field("has_kanban", &self.kanban.is_some())
             .field("has_log_archive", &self.log_archive.is_some())
+            .field("has_memory", &self.memory.is_some())
+            .field("has_sleep_worker", &self.sleep_worker.is_some())
+            .field("has_bots", &self.bots.is_some())
+            .field("has_bench_runner", &self.bench_runner.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -84,24 +102,26 @@ impl ProxyRuntime {
             log_archive: None,
             thrashing_tracker,
             compiler: AdaptiveCompiler::new(),
+            memory: None,
+            sleep_worker: None,
+            bots: None,
+            enterprise: EnterpriseProxyHandle::default(),
+            bench_runner: None,
         }
     }
 
-    /// Overrides the advertised bind address on `/healthz`.
     #[must_use]
     pub fn with_bind_addr(mut self, bind_addr: impl Into<String>) -> Self {
         self.bind_addr = bind_addr.into();
         self
     }
 
-    /// Attaches a shared [`KanbanStore`] for `X-Card-Lease` enforcement and `/api/kanban/cards*`.
     #[must_use]
     pub fn with_kanban(mut self, kanban: Arc<KanbanStore>) -> Self {
         self.kanban = Some(kanban);
         self
     }
 
-    /// Attaches runtime guards (`LogArchiveStore` + `ThrashingTracker`).
     #[must_use]
     pub fn with_guards(
         mut self,
@@ -113,10 +133,39 @@ impl ProxyRuntime {
         self
     }
 
-    /// Attaches an explicit [`AdaptiveCompiler`] instance.
     #[must_use]
     pub fn with_compiler(mut self, compiler: AdaptiveCompiler) -> Self {
         self.compiler = compiler;
+        self
+    }
+
+    #[must_use]
+    pub fn with_memory(mut self, memory: Arc<dyn MemoryBackend>) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    #[must_use]
+    pub fn with_sleep_worker(mut self, worker: SleepCycleWorker) -> Self {
+        self.sleep_worker = Some(worker);
+        self
+    }
+
+    #[must_use]
+    pub fn with_bots(mut self, bots: BotsProxyHandle) -> Self {
+        self.bots = Some(bots);
+        self
+    }
+
+    #[must_use]
+    pub fn with_enterprise(mut self, enterprise: EnterpriseProxyHandle) -> Self {
+        self.enterprise = enterprise;
+        self
+    }
+
+    #[must_use]
+    pub fn with_bench_runner(mut self, bench_runner: Arc<dyn BenchRunnerHook>) -> Self {
+        self.bench_runner = Some(bench_runner);
         self
     }
 }
@@ -138,6 +187,11 @@ pub struct ProxyState {
     pub(crate) log_archive: Option<Arc<LogArchiveStore>>,
     pub(crate) thrashing_tracker: Arc<ThrashingTracker>,
     pub(crate) compiler: AdaptiveCompiler,
+    pub(crate) memory: Option<Arc<dyn MemoryBackend>>,
+    pub(crate) sleep_worker: Option<SleepCycleWorker>,
+    pub(crate) bots: Option<BotsProxyHandle>,
+    pub(crate) enterprise: EnterpriseProxyHandle,
+    pub(crate) bench_runner: Option<Arc<dyn BenchRunnerHook>>,
 }
 
 impl std::fmt::Debug for ProxyState {
@@ -148,6 +202,8 @@ impl std::fmt::Debug for ProxyState {
             .field("has_telemetry", &self.telemetry.is_some())
             .field("has_kanban", &self.kanban.is_some())
             .field("has_log_archive", &self.log_archive.is_some())
+            .field("has_memory", &self.memory.is_some())
+            .field("has_bots", &self.bots.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -183,6 +239,11 @@ impl ProxyState {
             log_archive: None,
             thrashing_tracker,
             compiler: AdaptiveCompiler::new(),
+            memory: None,
+            sleep_worker: None,
+            bots: None,
+            enterprise: EnterpriseProxyHandle::default(),
+            bench_runner: None,
         }
     }
 
@@ -209,17 +270,20 @@ impl ProxyState {
             log_archive: runtime.log_archive,
             thrashing_tracker: runtime.thrashing_tracker,
             compiler: runtime.compiler,
+            memory: runtime.memory,
+            sleep_worker: runtime.sleep_worker,
+            bots: runtime.bots,
+            enterprise: runtime.enterprise,
+            bench_runner: runtime.bench_runner,
         }
     }
 
-    /// Attaches a shared [`KanbanStore`] for `X-Card-Lease` enforcement and `/api/kanban/cards*`.
     #[must_use]
     pub fn with_kanban(mut self, kanban: Arc<KanbanStore>) -> Self {
         self.kanban = Some(kanban);
         self
     }
 
-    /// Attaches runtime guards (`LogArchiveStore` + `ThrashingTracker`).
     #[must_use]
     pub fn with_guards(
         mut self,
@@ -231,14 +295,42 @@ impl ProxyState {
         self
     }
 
-    /// Attaches an explicit [`AdaptiveCompiler`] instance.
     #[must_use]
     pub fn with_compiler(mut self, compiler: AdaptiveCompiler) -> Self {
         self.compiler = compiler;
         self
     }
 
-    /// Registers a reserved Tower onion middleware hook (`GatewayMiddlewareHook`).
+    #[must_use]
+    pub fn with_memory(mut self, memory: Arc<dyn MemoryBackend>) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    #[must_use]
+    pub fn with_sleep_worker(mut self, worker: SleepCycleWorker) -> Self {
+        self.sleep_worker = Some(worker);
+        self
+    }
+
+    #[must_use]
+    pub fn with_bots(mut self, bots: BotsProxyHandle) -> Self {
+        self.bots = Some(bots);
+        self
+    }
+
+    #[must_use]
+    pub fn with_enterprise(mut self, enterprise: EnterpriseProxyHandle) -> Self {
+        self.enterprise = enterprise;
+        self
+    }
+
+    #[must_use]
+    pub fn with_bench_runner(mut self, bench_runner: Arc<dyn BenchRunnerHook>) -> Self {
+        self.bench_runner = Some(bench_runner);
+        self
+    }
+
     #[must_use]
     pub fn with_middleware_hook<H>(mut self, hook: Arc<H>) -> Self
     where
@@ -269,6 +361,15 @@ impl ProxyState {
     #[must_use]
     pub fn telemetry(&self) -> Option<&TelemetrySink> {
         self.telemetry.as_ref()
+    }
+
+    /// Returns the attached `BotEventBus` iff `config.bots.enabled == true`.
+    #[must_use]
+    pub(crate) fn active_bot_events(&self) -> Option<&Arc<gw_bots::BotEventBus>> {
+        self.bots
+            .as_ref()
+            .filter(|_| self.config.bots.enabled)
+            .map(|b| &b.event_bus)
     }
 }
 
@@ -309,101 +410,4 @@ async fn shutdown_signal() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use http::{Request, StatusCode};
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn healthz_returns_ok_json() {
-        let app = router(ProxyState::new(
-            "127.0.0.1:8787",
-            Arc::new(SecretRedactor::new()),
-        ));
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/healthz")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 64)
-            .await
-            .expect("body bytes");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("json");
-        assert_eq!(parsed["status"], "ok");
-        assert_eq!(parsed["bind"], "127.0.0.1:8787");
-    }
-
-    #[tokio::test]
-    async fn healthz_scrubs_registered_secrets() {
-        let redactor = Arc::new(SecretRedactor::new());
-        let dummy = "dummy-proxy-health-secret-9999";
-        redactor.register_secret(dummy).expect("register secret");
-        let app = router(ProxyState::new(format!("127.0.0.1:8787#{dummy}"), redactor));
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/healthz")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 64)
-            .await
-            .expect("body bytes");
-        let raw = String::from_utf8(body.to_vec()).expect("utf8");
-        assert!(!raw.contains(dummy));
-        assert!(raw.contains(gw_vault::REDACTION_MARKER));
-    }
-
-    #[tokio::test]
-    async fn console_renders_open_webui_base_tokens_and_probe() {
-        let app = router(ProxyState::new(
-            "127.0.0.1:8787",
-            Arc::new(SecretRedactor::new()),
-        ));
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/console")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 64)
-            .await
-            .expect("body bytes");
-        let html = String::from_utf8(body.to_vec()).expect("utf8");
-        if html_has_embedded_or_fallback(&html) {
-            assert!(html.contains("/healthz") || html.contains("<div id=\"app\">"));
-        } else {
-            panic!("unexpected console html: {html}");
-        }
-    }
-
-    fn html_has_embedded_or_fallback(html: &str) -> bool {
-        if has_embedded_spa() {
-            html.contains("<div id=\"app\">")
-                && html.contains("classList.toggle('light', !isDark)")
-                && html.contains("Agentic AI Gateway")
-        } else {
-            html.contains("--color-base-900")
-                && html.contains("--cta-bg: var(--color-base-0)")
-                && html.contains("--cta-fg: var(--color-base-1000)")
-                && html.contains("/healthz")
-                && html.contains("classList.toggle('light', !isDark)")
-        }
-    }
-}
+mod smoke_tests;

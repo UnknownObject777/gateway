@@ -1,0 +1,42 @@
+# Casbin 5-tuple Default-Deny Egress Matrix (p = sub_role, proj_class, workflow_scene, target_trust, egress)
+# Zero plaintext secrets allowed in policy files.
+
+# 1. architect: full access on public_L1 & internal_L2 compliant tracks, and exclusive secret_L3 -> intranet_private access
+p, architect, public_L1, *, untrusted_relay, direct
+p, architect, public_L1, *, verified_3rd, direct
+p, architect, public_L1, *, intranet_private, direct
+p, architect, internal_L2, *, verified_3rd, direct
+p, architect, internal_L2, *, intranet_private, direct
+p, architect, secret_L3, *, intranet_private, direct
+
+# 2. developer: public_L1 on all tracks; internal_L2 direct on verified_3rd/intranet_private;
+#    explicit Reversible Pseudonymization read-only egress on internal_L2 -> untrusted_relay for ask/tutor
+p, developer, public_L1, *, untrusted_relay, direct
+p, developer, public_L1, *, verified_3rd, direct
+p, developer, public_L1, *, intranet_private, direct
+p, developer, internal_L2, *, verified_3rd, direct
+p, developer, internal_L2, *, intranet_private, direct
+p, developer, internal_L2, ask, untrusted_relay, pseudonymized
+p, developer, internal_L2, tutor, untrusted_relay, pseudonymized
+
+# 3. reviewer_bot: adversarial read-only review/ask on public_L1 and internal_L2 compliant tracks
+p, reviewer_bot, public_L1, ask, untrusted_relay, direct
+p, reviewer_bot, public_L1, review, untrusted_relay, direct
+p, reviewer_bot, public_L1, ask, verified_3rd, direct
+p, reviewer_bot, public_L1, review, verified_3rd, direct
+p, reviewer_bot, public_L1, ask, intranet_private, direct
+p, reviewer_bot, public_L1, review, intranet_private, direct
+p, reviewer_bot, internal_L2, ask, verified_3rd, direct
+p, reviewer_bot, internal_L2, review, verified_3rd, direct
+p, reviewer_bot, internal_L2, ask, intranet_private, direct
+p, reviewer_bot, internal_L2, review, intranet_private, direct
+
+# 4. contractor: public_L1 allowed; internal_L2 restricted strictly to read-only (ask/review) on verified_3rd/intranet_private;
+#    denied all write scenes (refactor/migration) and untrusted_relay on internal_L2, and denied all secret_L3
+p, contractor, public_L1, *, untrusted_relay, direct
+p, contractor, public_L1, *, verified_3rd, direct
+p, contractor, public_L1, *, intranet_private, direct
+p, contractor, internal_L2, ask, verified_3rd, direct
+p, contractor, internal_L2, review, verified_3rd, direct
+p, contractor, internal_L2, ask, intranet_private, direct
+p, contractor, internal_L2, review, intranet_private, direct

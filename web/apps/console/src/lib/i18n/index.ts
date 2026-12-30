@@ -10,6 +10,7 @@ export {
 export {
   buildKanbanBoardLabels,
   buildLogViewerLabels,
+  buildProposalApprovalCardLabels,
   buildSidebarShellLabels,
   buildToasterLabels,
   buildTrackBadgeLabels,

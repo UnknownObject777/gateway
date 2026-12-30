@@ -158,7 +158,9 @@ fn prepend_to_message_content(content: &mut Value, prefix: &str) {
 }
 
 /// Builds dynamic `<system-reminder>` sections (SOP checklist, `tutor` Socratic instructions,
-/// matched `SKILL.md` snippets, folded-log pointers, and `Spot Escalation` reminders).
+/// matched `SKILL.md` snippets, folded-log pointers, `Spot Escalation` reminders, and M3
+/// cognitive memory / `Blackboard` reminders).
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(crate) fn build_dynamic_reminder_sections(
     tier: ActiveTier,
@@ -167,6 +169,7 @@ pub(crate) fn build_dynamic_reminder_sections(
     skills: &[SkillSnippet],
     folded_log_hints: &[String],
     spot_escalation_reminders: &[String],
+    memory_reminders: &[String],
     redact: Option<&dyn Fn(&str) -> String>,
 ) -> Vec<String> {
     let mut sections = Vec::new();
@@ -203,6 +206,14 @@ pub(crate) fn build_dynamic_reminder_sections(
     }
 
     for reminder in spot_escalation_reminders {
+        let trimmed = reminder.trim();
+        if !trimmed.is_empty() {
+            let scrubbed = redact.map_or_else(|| trimmed.to_string(), |f| f(trimmed));
+            sections.push(scrubbed);
+        }
+    }
+
+    for reminder in memory_reminders {
         let trimmed = reminder.trim();
         if !trimmed.is_empty() {
             let scrubbed = redact.map_or_else(|| trimmed.to_string(), |f| f(trimmed));

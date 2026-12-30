@@ -1,4 +1,4 @@
-# Agentic AI Gateway — Zero-Plaintext M2 Configuration Template
+# Agentic AI Gateway — Zero-Plaintext Configuration Template
 # Secrets MUST reference OS keychain entries or env fallback via vault://<key_name>.
 
 server:
@@ -65,3 +65,53 @@ guards:
 
 middleware:
   reserved_hooks: []
+
+# M3 optional configuration sections (all #[serde(default)] backward-compatible; vault:// references only)
+memory:
+  backend: "sqlite" # sqlite | postgres_redis
+  # postgres_dsn_ref: "vault://pg_memory_dsn"
+  # redis_url_ref: "vault://redis_memory_url"
+  embedding_provider: "deterministic_hash" # deterministic_hash | http_openai
+  embedding_dim: 64
+  # embedding_url: "http://127.0.0.1:8080/v1/embeddings"
+  # embedding_api_key_ref: "vault://embedding_api_key"
+  # embedding_model: "text-embedding-3-small"
+  top_k: 3
+  mcp_max_classification: "internal_L2"
+  mcp_min_write_classification: "internal_L2"
+  mcp_trust_level: "verified_3rd"
+  sleep_queue_capacity: 512
+
+bots:
+  enabled: true
+  event_bus_capacity: 2048
+  idle_quiet_window_ms: 2000
+  canary_prompt: "Reply with exact token: GATEWAY_CANARY_OK"
+
+enterprise:
+  enabled: false
+  oidc:
+    enabled: false
+    # issuer: "https://idp.example.internal"
+    # audience: "agentic-ai-gateway"
+    # hmac_secret_ref: "vault://oidc_hmac_secret"
+    # public_key_pem_path: "configs/oidc_public.pem"
+    # jwks_json_path: "configs/oidc_jwks.json"
+    role_claim: "role"
+  casbin:
+    enabled: false
+    default_role: "developer"
+    model_path: "configs/casbin_model.conf"
+    policy_path: "configs/casbin_policy.csv"
+    quota_backend: "sqlite" # sqlite | redis
+    quotas: []
+  pseudonymization:
+    enabled: false
+    sensitive_literals: []
+    sensitive_domains: []
+  otel:
+    enabled: false
+    otlp_http_endpoint: "http://127.0.0.1:4318/v1/traces"
+    service_name: "agentic-ai-gateway"
+    channel_capacity: 1024
+    recent_ring_capacity: 128

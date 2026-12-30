@@ -31,6 +31,10 @@ pub struct TrackHealth {
     pub last_error_code: Option<u16>,
     pub total_requests: u64,
     pub failed_requests: u64,
+    #[serde(default)]
+    pub demoted: bool,
+    #[serde(default)]
+    pub priority_override: Option<u32>,
 }
 
 impl TrackHealth {
@@ -45,6 +49,8 @@ impl TrackHealth {
             last_error_code: None,
             total_requests: 0,
             failed_requests: 0,
+            demoted: false,
+            priority_override: None,
         }
     }
 }
@@ -141,6 +147,40 @@ impl TrackHealthRegistry {
             } else {
                 entry.state = TrackCircuitState::Degraded;
             }
+        }
+    }
+
+    /// Immediately trips `track_id` to `TrackCircuitState::Open` in a single step (e.g. failed Canary Probe).
+    pub fn trip_open_at(&self, track_id: &str, error_code: Option<u16>, now_ms: u64) {
+        if let Ok(mut guard) = self.tracks.write() {
+            let entry = guard
+                .entry(track_id.to_string())
+                .or_insert_with(|| TrackHealth::new(track_id));
+            entry.total_requests += 1;
+            entry.failed_requests += 1;
+            entry.consecutive_failures = entry
+                .consecutive_failures
+                .saturating_add(1)
+                .max(self.failure_threshold);
+            entry.last_error_code = error_code;
+            entry.state = TrackCircuitState::Open;
+            entry.cooldown_until = Some(now_ms.saturating_add(self.cooldown_ms));
+        }
+    }
+
+    /// Applies an approved `route_policy` priority override and demotion flag to `track_id`.
+    pub fn apply_route_override(
+        &self,
+        track_id: &str,
+        priority_override: Option<u32>,
+        demoted: bool,
+    ) {
+        if let Ok(mut guard) = self.tracks.write() {
+            let entry = guard
+                .entry(track_id.to_string())
+                .or_insert_with(|| TrackHealth::new(track_id));
+            entry.priority_override = priority_override;
+            entry.demoted = demoted;
         }
     }
 

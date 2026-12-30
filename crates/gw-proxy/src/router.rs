@@ -9,14 +9,24 @@ use crate::api::{
     create_kanban_card_handler, get_archived_blob_handler, list_kanban_cards_handler,
     resolve_kanban_block_handler, transition_kanban_card_handler,
 };
+use crate::api_governance::{
+    approve_bot_proposal_handler, get_bench_latest_handler, get_bots_status_handler,
+    get_governance_status_handler, get_governance_traces_handler, list_bot_proposals_handler,
+    reject_bot_proposal_handler, run_bench_handler, run_bots_handler,
+};
+use crate::api_memory::{
+    create_blackboard_entry_handler, create_memory_entry_handler, list_blackboard_entries_handler,
+    list_memory_entries_handler,
+};
 use crate::completions::chat_completions_handler;
 use crate::console::{console_asset_handler, console_handler};
+use crate::m3_handles::apply_oidc_layer;
 use crate::models::models_handler;
 use crate::ProxyState;
 
 /// Builds the Axum `Router` for `gw-proxy` (`Compute Plane` + Console loopback API).
 pub(crate) fn build_router(state: ProxyState) -> Router {
-    Router::new()
+    let base = Router::new()
         .route("/v1/chat/completions", post(chat_completions_handler))
         .route("/v1/models", get(models_handler))
         .route("/healthz", get(healthz_handler))
@@ -37,7 +47,32 @@ pub(crate) fn build_router(state: ProxyState) -> Router {
             post(resolve_kanban_block_handler),
         )
         .route("/api/blobs/{blob_id}", get(get_archived_blob_handler))
-        .with_state(state)
+        .route(
+            "/api/memory/entries",
+            get(list_memory_entries_handler).post(create_memory_entry_handler),
+        )
+        .route(
+            "/api/blackboard/entries",
+            get(list_blackboard_entries_handler).post(create_blackboard_entry_handler),
+        )
+        .route("/api/bots/status", get(get_bots_status_handler))
+        .route("/api/bots/proposals", get(list_bot_proposals_handler))
+        .route(
+            "/api/bots/proposals/{id}/approve",
+            post(approve_bot_proposal_handler),
+        )
+        .route(
+            "/api/bots/proposals/{id}/reject",
+            post(reject_bot_proposal_handler),
+        )
+        .route("/api/bots/run", post(run_bots_handler))
+        .route("/api/governance/status", get(get_governance_status_handler))
+        .route("/api/governance/traces", get(get_governance_traces_handler))
+        .route("/api/bench/latest", get(get_bench_latest_handler))
+        .route("/api/bench/run", post(run_bench_handler));
+
+    let oidc_state = state.clone();
+    apply_oidc_layer(base.with_state(state), &oidc_state)
 }
 
 async fn healthz_handler(

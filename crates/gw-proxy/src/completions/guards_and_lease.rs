@@ -4,15 +4,18 @@ use std::time::Instant;
 use axum::body::Body;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use gw_core::{ActiveTier, ChatRequestIr, HarnessPolicy, TelemetryEvent, WorkflowScene};
+use gw_core::{
+    ActiveTier, ChatRequestIr, HarnessPolicy, MiddlewareContext, TelemetryEvent, WorkflowScene,
+};
 use gw_guards::fold_oversized_tool_messages;
 use gw_workflow::{AskChoice, BlockCardInput, CardLeaseContext, KanbanStore, LeaseError};
-use serde_json::json;
+use serde_json::{json, Map, Value};
 
 use super::attach_gateway_headers;
+use super::lowering::apply_ir_updates_back;
 use crate::error::ApiError;
 use crate::headers::{build_gateway_response_headers, InboundWorkflowHeaders};
-use crate::nim::estimate_tokens_from_chars;
+use crate::nim::{estimate_tokens_from_chars, into_chat_request_ir};
 use crate::sse::unix_epoch_ms_i64;
 use crate::ProxyState;
 
@@ -259,4 +262,38 @@ pub(super) async fn handle_stage3_suspend_thrashing(
     let mut resp = (StatusCode::OK, axum::Json(payload)).into_response();
     attach_gateway_headers(&mut resp, &gw_headers);
     Ok(resp)
+}
+
+pub(super) fn run_inbound_hooks(
+    state: &ProxyState,
+    body_map: &mut Map<String, Value>,
+    effective_scene: WorkflowScene,
+    effective_classification: gw_core::ProjectClassification,
+    effective_run_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if state.inbound_hooks.is_empty() {
+        return Ok(());
+    }
+    let mut ir = into_chat_request_ir(body_map);
+    ir.workflow_scene = Some(effective_scene);
+    ir.project_classification = Some(effective_classification);
+    ir.workflow_run_id = effective_run_id.map(str::to_string);
+
+    let hook_ctx = MiddlewareContext {
+        workflow_run_id: ir.workflow_run_id.clone(),
+        workflow_scene: effective_scene,
+        project_classification: effective_classification,
+        active_tier: state
+            .config
+            .tracks
+            .first()
+            .map_or(ActiveTier::FlagshipMinimal, |t| t.tier),
+        track_id: None,
+    };
+    for hook in &state.inbound_hooks {
+        hook.on_inbound(&hook_ctx, &mut ir)
+            .map_err(|err| ApiError::bad_request("middleware_rejected", err.to_string()))?;
+    }
+    apply_ir_updates_back(body_map, &ir);
+    Ok(())
 }

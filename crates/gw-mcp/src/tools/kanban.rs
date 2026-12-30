@@ -270,22 +270,38 @@ impl ControlPlaneService {
                 "Thin Kanban store is not attached",
             ));
         };
+        let was_review_rejected = args.review_rejected.unwrap_or(false);
+        let raw_reason = args.reason.clone();
         let input = MoveCardInput {
             card_id: args.card_id,
             target_column: KanbanColumn::from(args.target_column),
             lease_token: args.lease_token,
             origin_model_family: args.origin_model_family,
-            review_rejected: args.review_rejected.unwrap_or(false),
+            review_rejected: was_review_rejected,
             reason: args.reason,
             operator_override: false,
         };
         let res = tokio::task::spawn_blocking(move || {
-            store.move_card(input, KanbanStore::current_time_ms())
+            let now = KanbanStore::current_time_ms();
+            let prev_wt = store
+                .get_card(&input.card_id, now)
+                .ok()
+                .and_then(|c| c.lease_worktree_id);
+            store.move_card(input, now).map(|card| (card, prev_wt))
         })
         .await;
 
         Ok(match res {
-            Ok(Ok(card)) => {
+            Ok(Ok((card, prev_wt))) => {
+                if was_review_rejected {
+                    self.emit_kanban_review_rejected(&card, raw_reason.as_deref());
+                } else if card.column_state == KanbanColumn::Done {
+                    self.emit_kanban_card_completed(
+                        &card,
+                        prev_wt.as_deref(),
+                        raw_reason.as_deref(),
+                    );
+                }
                 let scrubbed = card.scrubbed(self.control_plane.redactor());
                 match serde_json::to_value(json!({ "card": scrubbed })) {
                     Ok(val) => CallToolResult::structured(val),
@@ -362,12 +378,18 @@ impl ControlPlaneService {
             operator_override: false,
         };
         let res = tokio::task::spawn_blocking(move || {
-            store.complete_card(input, KanbanStore::current_time_ms())
+            let now = KanbanStore::current_time_ms();
+            let prev_wt = store
+                .get_card(&input.card_id, now)
+                .ok()
+                .and_then(|c| c.lease_worktree_id);
+            store.complete_card(input, now).map(|card| (card, prev_wt))
         })
         .await;
 
         Ok(match res {
-            Ok(Ok(card)) => {
+            Ok(Ok((card, prev_wt))) => {
+                self.emit_kanban_card_completed(&card, prev_wt.as_deref(), summary.as_deref());
                 let scrubbed = card.scrubbed(self.control_plane.redactor());
                 let mut obj = json!({ "card": scrubbed });
                 if let Some(sum) = summary {

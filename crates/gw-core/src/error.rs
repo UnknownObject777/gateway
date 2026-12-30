@@ -7,6 +7,8 @@ pub enum CoreError {
     InvalidWorkflowScene(String),
     #[error("invalid X-Project-Classification header value: {0}")]
     InvalidProjectClassification(String),
+    #[error("invalid PseudonymRuleKind value: {0}")]
+    InvalidPseudonymRuleKind(String),
     #[error("invalid gateway config: {0}")]
     InvalidConfig(String),
     #[error("failed to read config file '{path}': {source}")]

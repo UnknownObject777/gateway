@@ -27,6 +27,7 @@ pub struct CompileInput<'a> {
     pub skill_snippets: Option<Vec<SkillSnippet>>,
     pub folded_log_hints: &'a [String],
     pub spot_escalation_reminders: &'a [String],
+    pub memory_reminders: &'a [String],
     pub redact: Option<&'a dyn Fn(&str) -> String>,
     pub max_skill_snippets: usize,
     pub max_skill_chars: usize,
@@ -45,6 +46,7 @@ impl<'a> CompileInput<'a> {
             skill_snippets: None,
             folded_log_hints: &[],
             spot_escalation_reminders: &[],
+            memory_reminders: &[],
             redact: None,
             max_skill_snippets: DEFAULT_MAX_SKILL_SNIPPETS,
             max_skill_chars: DEFAULT_MAX_SKILL_CHARS,
@@ -84,6 +86,12 @@ impl<'a> CompileInput<'a> {
     #[must_use]
     pub const fn with_spot_escalation_reminders(mut self, reminders: &'a [String]) -> Self {
         self.spot_escalation_reminders = reminders;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_memory_reminders(mut self, reminders: &'a [String]) -> Self {
+        self.memory_reminders = reminders;
         self
     }
 
@@ -171,6 +179,7 @@ impl AdaptiveCompiler {
             &matched_skills,
             input.folded_log_hints,
             input.spot_escalation_reminders,
+            input.memory_reminders,
             input.redact,
         );
         append_trailing_system_reminder(&mut ir.messages, &reminder_sections);

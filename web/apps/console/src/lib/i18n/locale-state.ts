@@ -2,6 +2,7 @@ import type {
   AppSidebarShellLabels,
   ArchivedLogViewerLabels,
   KanbanBoardLabels,
+  ProposalApprovalCardLabels,
   ToasterLabels,
   TrackStatusBadgeLabels
 } from '@gateway/ui';
@@ -192,5 +193,17 @@ export function buildToasterLabels(locale: ConsoleLocale): ToasterLabels {
   const { uiShell } = getCatalog(locale);
   return {
     dismissAriaLabel: uiShell.dismissNotificationAriaLabel
+  };
+}
+
+export function buildProposalApprovalCardLabels(
+  locale: ConsoleLocale
+): ProposalApprovalCardLabels {
+  const c = getCatalog(locale);
+  return {
+    approve: c.m3.bots.approveButton,
+    reject: c.m3.bots.rejectButton,
+    statusLabels: { ...c.enums.proposalStatus },
+    classificationLabels: { ...c.enums.projectClassification }
   };
 }
