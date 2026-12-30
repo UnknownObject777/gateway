@@ -1,12 +1,12 @@
-# Gjallar (`gjallar-gw`)
+# Ratatoskr
 
-> Named after **Gjallarhorn**, the watchman's horn guarding the bridge to Asgard — a dual-plane Agentic AI Gateway standing guard between your coding agents and upstream LLMs.
+> Named after **Ratatoskr**, the swift squirrel messenger darting up and down Yggdrasil between realms — a dual-plane Agentic AI Gateway ferrying messages, tools, and memory safely between your coding agents and upstream LLMs.
 
 Written in Rust (`Axum` + `Tokio` single binary) with a thin `dsh` harness bridge and an embedded bilingual Svelte console (`zh-CN` / `en`).
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-[![Open Tasks](https://img.shields.io/github/issues/UnknownObject777/gjallar-gw/ready-for-agent?label=ready-for-agent&color=0E8A16)](https://github.com/UnknownObject777/gjallar-gw/issues?q=is%3Aopen+label%3Aready-for-agent)
-[![Good First Issues](https://img.shields.io/github/issues/UnknownObject777/gjallar-gw/good%20first%20issue?label=good%20first%20issue&color=7057ff)](https://github.com/UnknownObject777/gjallar-gw/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
+[![Open Tasks](https://img.shields.io/github/issues/UnknownObject777/ratatoskr/ready-for-agent?label=ready-for-agent&color=0E8A16)](https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3Aready-for-agent)
+[![Good First Issues](https://img.shields.io/github/issues/UnknownObject777/ratatoskr/good%20first%20issue?label=good%20first%20issue&color=7057ff)](https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
 
 It separates **Control Plane** (MCP Server, Kanban leases, skills, memory sluice, approvals) from **Compute Plane** (stateless streaming LLM proxy, secret redaction, capability-adaptive tool compilation, runtime guards, enterprise governance), so coding agents can work safely across verified and untrusted upstream tracks without leaking credentials or blowing up prompt cache.
 
@@ -50,8 +50,8 @@ It separates **Control Plane** (MCP Server, Kanban leases, skills, memory sluice
 ### Run Locally
 
 ```bash
-git clone https://github.com/UnknownObject777/gjallar-gw.git
-cd gjallar-gw
+git clone https://github.com/UnknownObject777/ratatoskr.git
+cd ratatoskr
 
 # 1. Configure environment (never commit .env)
 cp .env.example .env
@@ -98,17 +98,17 @@ Every ticket below is a self-contained vertical slice requiring zero paid API ke
 
 | Issue | Scope | Labels | Status |
 | :--- | :--- | :--- | :--- |
-| [#39](https://github.com/UnknownObject777/gjallar-gw/issues/39) | SSE malformed-chunk replay fixture suite for `gw-proxy` | `good first issue`, `ready-for-agent` | Unblocked |
-| [#40](https://github.com/UnknownObject777/gjallar-gw/issues/40) | Synthetic bilingual replay dataset & preset for `gw-bench` | `good first issue`, `ready-for-agent` | Unblocked |
-| [#45](https://github.com/UnknownObject777/gjallar-gw/issues/45) | `systemd --user` & `launchd` service templates with validation | `good first issue`, `ready-for-agent` | Unblocked |
-| [#46](https://github.com/UnknownObject777/gjallar-gw/issues/46) | `gw doctor` local diagnostics command (`--json`, `--lang en\|zh-CN`) | `good first issue`, `ready-for-agent` | Unblocked |
-| [#41](https://github.com/UnknownObject777/gjallar-gw/issues/41) | Claude Code MCP attach generator & non-destructive merge test | `help wanted`, `ready-for-agent` | Unblocked |
-| [#42](https://github.com/UnknownObject777/gjallar-gw/issues/42) | Codex CLI attach generator & non-destructive merge test | `help wanted`, `ready-for-agent` | Unblocked |
-| [#43](https://github.com/UnknownObject777/gjallar-gw/issues/43) | Antigravity (`agy`) MCP attach generator & smoke test | `help wanted`, `ready-for-agent` | Unblocked |
-| [#44](https://github.com/UnknownObject777/gjallar-gw/issues/44) | Non-root multi-stage Docker build & loopback health smoke | `help wanted`, `ready-for-agent` | Unblocked |
-| [#47](https://github.com/UnknownObject777/gjallar-gw/issues/47) | Cross-host attach compatibility matrix & parity test | `ready-for-agent` | Blocked by `#41`, `#42`, `#43` |
+| [#39](https://github.com/UnknownObject777/ratatoskr/issues/39) | SSE malformed-chunk replay fixture suite for `gw-proxy` | `good first issue`, `ready-for-agent` | Unblocked |
+| [#40](https://github.com/UnknownObject777/ratatoskr/issues/40) | Synthetic bilingual replay dataset & preset for `gw-bench` | `good first issue`, `ready-for-agent` | Unblocked |
+| [#45](https://github.com/UnknownObject777/ratatoskr/issues/45) | `systemd --user` & `launchd` service templates with validation | `good first issue`, `ready-for-agent` | Unblocked |
+| [#46](https://github.com/UnknownObject777/ratatoskr/issues/46) | `gw doctor` local diagnostics command (`--json`, `--lang en\|zh-CN`) | `good first issue`, `ready-for-agent` | Unblocked |
+| [#41](https://github.com/UnknownObject777/ratatoskr/issues/41) | Claude Code MCP attach generator & non-destructive merge test | `help wanted`, `ready-for-agent` | Unblocked |
+| [#42](https://github.com/UnknownObject777/ratatoskr/issues/42) | Codex CLI attach generator & non-destructive merge test | `help wanted`, `ready-for-agent` | Unblocked |
+| [#43](https://github.com/UnknownObject777/ratatoskr/issues/43) | Antigravity (`agy`) MCP attach generator & smoke test | `help wanted`, `ready-for-agent` | Unblocked |
+| [#44](https://github.com/UnknownObject777/ratatoskr/issues/44) | Non-root multi-stage Docker build & loopback health smoke | `help wanted`, `ready-for-agent` | Unblocked |
+| [#47](https://github.com/UnknownObject777/ratatoskr/issues/47) | Cross-host attach compatibility matrix & parity test | `ready-for-agent` | Blocked by `#41`, `#42`, `#43` |
 
-Browse all issues at [GitHub Issues](https://github.com/UnknownObject777/gjallar-gw/issues).
+Browse all issues at [GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues).
 
 ## License
 
@@ -118,7 +118,7 @@ Licensed under the [Apache License 2.0](./LICENSE) (matching `Cargo.toml`).
 
 ## 中文简介
 
-**Gjallar（`gjallar-gw`）** 取名自北欧神话中守护彩虹桥的号角 Gjallarhorn，是一个用 Rust（`Axum` + `Tokio`）编写的双平面 Agent 网关，单二进制交付，配套轻量 `dsh` 桥接插件和中英双语 Svelte 控制台（`zh-CN` / `en`）：
+**Ratatoskr** 取名自北欧神话中在世界树上下穿梭传话的松鼠，是一个用 Rust（`Axum` + `Tokio`）编写的双平面 Agent 网关，单二进制交付（CLI 仍为 `gw`），配套轻量 `dsh` 桥接插件和中英双语 Svelte 控制台（`zh-CN` / `en`）：
 
 - **控制平面（`gw-mcp`）**：本地 MCP 服务、极薄看板（Thin Kanban）租约状态机、`SKILL.md` 索引、归档日志读取与密级记忆水闸。
 - **算力平面（`gw-proxy`）**：无状态流式 LLM 代理、OpenAI/Anthropic/Gemini 无损协议归一化、`vault://` 零明文钥匙串解析与入站响应脱敏、面向模型能力的上下文编译器（护住 Prefix Cache）以及运行时护栏。

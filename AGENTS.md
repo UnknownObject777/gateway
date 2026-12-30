@@ -25,7 +25,7 @@ Every change in this repository runs through five mandatory gates (operational c
 
 ### Issue tracker
 
-GitHub Issues in `UnknownObject777/gjallar-gw` via the `gh` CLI. See [`docs/agents/issue-tracker.md`](./docs/agents/issue-tracker.md).
+GitHub Issues in `UnknownObject777/ratatoskr` via the `gh` CLI. See [`docs/agents/issue-tracker.md`](./docs/agents/issue-tracker.md).
 
 ### Triage labels
 
