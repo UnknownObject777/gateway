@@ -246,3 +246,75 @@ async fn otel_ring_buffer_updates_unconditionally_even_when_export_channel_is_fu
     assert_eq!(snap.spans[1].name, "span-8");
     assert_eq!(snap.spans[2].name, "span-9");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn otel_tracer_async_shutdown_drains_spans_and_drop_never_blocks_tokio_thread() {
+    let slow_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/traces"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(450)))
+        .mount(&slow_server)
+        .await;
+
+    let endpoint = format!("{}/v1/traces", slow_server.uri());
+
+    // 1. Explicit async `shutdown().await` flushes remaining spans cleanly and is idempotent
+    let tracer = OtelTracer::new(
+        OtelTracerConfig {
+            service_name: "agentic-ai-gateway".to_string(),
+            otlp_http_endpoint: Some(endpoint.clone()),
+            ring_capacity: 8,
+            channel_capacity: 16,
+            max_batch_size: 8,
+        },
+        SecretRedactor::new(),
+    );
+    tracer.record_span_non_blocking(GatewaySpan {
+        trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+        span_id: "00f067aa0ba90901".to_string(),
+        parent_span_id: None,
+        name: "shutdown-flush-span".to_string(),
+        start_time_unix_nano: 1,
+        end_time_unix_nano: 2,
+        status_code: 200,
+        attributes: BTreeMap::new(),
+    });
+    tracer.shutdown().await.expect("async shutdown");
+    tracer
+        .shutdown()
+        .await
+        .expect("idempotent second async shutdown");
+    assert_eq!(tracer.snapshot().exported_spans, 1);
+
+    // 2. Dropping `OtelTracer` on a Tokio runtime thread while an export is in flight MUST NOT block synchronously
+    let drop_tracer = OtelTracer::new(
+        OtelTracerConfig {
+            service_name: "agentic-ai-gateway".to_string(),
+            otlp_http_endpoint: Some(endpoint),
+            ring_capacity: 8,
+            channel_capacity: 16,
+            max_batch_size: 1,
+        },
+        SecretRedactor::new(),
+    );
+    drop_tracer.record_span_non_blocking(GatewaySpan {
+        trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+        span_id: "00f067aa0ba90902".to_string(),
+        parent_span_id: None,
+        name: "async-drop-span".to_string(),
+        start_time_unix_nano: 3,
+        end_time_unix_nano: 4,
+        status_code: 200,
+        attributes: BTreeMap::new(),
+    });
+    // Yield briefly so the background exporter starts the 450ms HTTP POST
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let drop_started = std::time::Instant::now();
+    drop(drop_tracer);
+    let drop_elapsed = drop_started.elapsed();
+    assert!(
+        drop_elapsed < Duration::from_millis(150),
+        "Drop blocked Tokio runtime thread for {drop_elapsed:?}"
+    );
+}

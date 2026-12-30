@@ -193,7 +193,7 @@ async fn postgres_redis_store_enforces_redis_cache_ttl_invalidation_and_watermar
 
     // Prune invalidates Redis cache via DEL
     let pruned = store
-        .prune_blackboard(135_000, &["feat/c".to_string()])
+        .prune_blackboard(135_000, &["feat/c".to_string()], &[])
         .await
         .expect("prune");
     assert_eq!(pruned, 2);

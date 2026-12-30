@@ -205,38 +205,62 @@ fn format_terminal_report_with_lang_formats_zh_cn_and_preserves_invariants() {
     assert!(en.contains("Agentic AI Gateway Telemetry Report"));
 }
 
+async fn seed_report_redaction_db(
+    db_path: &std::path::Path,
+    probe_track_id: &str,
+    secret_track_id: &str,
+) {
+    let registry = Arc::new(TrackHealthRegistry::new([
+        probe_track_id.to_string(),
+        secret_track_id.to_string(),
+    ]));
+    let sink = TelemetrySink::open(db_path, registry).expect("open sink");
+    for track_id in [probe_track_id, secret_track_id] {
+        sink.record_non_blocking(TelemetryEvent {
+            created_at_ms: 1_700_000_000_000,
+            workflow_run_id: Some("wf_json_inv".to_string()),
+            workflow_scene: WorkflowScene::Ask,
+            project_classification: ProjectClassification::InternalL2,
+            track_id: track_id.to_string(),
+            route_trust_level: RouteTrustLevel::Verified3rd,
+            active_tier: ActiveTier::FlagshipMinimal,
+            model: "deepseek-ai/deepseek-v3.2".to_string(),
+            status_code: 200,
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            cached_tokens: 25,
+            reasoning_tokens: 0,
+            usage_estimated: false,
+            estimated_cost_usd: 0.0001,
+            estimated_savings_usd: 0.000_05,
+            redactions_count: 1,
+            latency_ms: 10,
+            error_code: None,
+        });
+    }
+    sink.flush().await.expect("flush");
+}
+
 #[tokio::test]
-async fn run_report_json_is_invariant_and_terminal_redacts_secrets_in_both_locales() {
+#[allow(clippy::too_many_lines)]
+async fn run_report_json_is_invariant_and_redacts_secrets_in_json_and_both_terminal_locales() {
+    struct EnvGuard(&'static str);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var(self.0);
+        }
+    }
+
     let tmp = TempDir::new().expect("tempdir");
     let db_path = tmp.path().join("gateway.db");
     let dummy_secret = "dummy-cli-report-secret-value-99";
-    let secret_track_id = format!("track_{dummy_secret}");
+    let env_key = "GW_TEST_REPORT_JSON_REDACT_99";
+    std::env::set_var(env_key, dummy_secret);
+    let _env_guard = EnvGuard(env_key);
 
-    let registry = Arc::new(TrackHealthRegistry::new([secret_track_id.clone()]));
-    let sink = TelemetrySink::open(&db_path, registry).expect("open sink");
-    sink.record_non_blocking(TelemetryEvent {
-        created_at_ms: 1_700_000_000_000,
-        workflow_run_id: Some("wf_json_inv".to_string()),
-        workflow_scene: WorkflowScene::Ask,
-        project_classification: ProjectClassification::InternalL2,
-        track_id: secret_track_id.clone(),
-        route_trust_level: RouteTrustLevel::Verified3rd,
-        active_tier: ActiveTier::FlagshipMinimal,
-        model: "deepseek-ai/deepseek-v3.2".to_string(),
-        status_code: 200,
-        prompt_tokens: 100,
-        completion_tokens: 50,
-        cached_tokens: 25,
-        reasoning_tokens: 0,
-        usage_estimated: false,
-        estimated_cost_usd: 0.0001,
-        estimated_savings_usd: 0.000_05,
-        redactions_count: 1,
-        latency_ms: 10,
-        error_code: None,
-    });
-    sink.flush().await.expect("flush");
-    drop(sink);
+    let probe_track_id = "gw_test_report_json_redact_99";
+    let secret_track_id = format!("track_{dummy_secret}");
+    seed_report_redaction_db(&db_path, probe_track_id, &secret_track_id).await;
 
     let mut json_en = Vec::new();
     run_report(
@@ -259,7 +283,49 @@ async fn run_report_json_is_invariant_and_terminal_redacts_secrets_in_both_local
         &mut json_zh,
     )
     .expect("json zh");
-    assert_eq!(json_en, json_zh);
+    assert_eq!(
+        json_en, json_zh,
+        "--json output must be byte-identical across locales"
+    );
+
+    let json_en_str = String::from_utf8(json_en).expect("utf8 json");
+    assert!(
+        !json_en_str.contains(dummy_secret),
+        "gw report --json leaked secret: {json_en_str}"
+    );
+    assert!(json_en_str.contains("track_[GATEWAY_REDACTED_SECRET]"));
+    let parsed_json: serde_json::Value =
+        serde_json::from_str(&json_en_str).expect("redacted json must remain valid JSON");
+    assert_eq!(parsed_json["total_requests"], 2);
+
+    let mut text_en = Vec::new();
+    run_report(
+        &ReportArgs {
+            db: db_path.clone(),
+            json: false,
+            lang: Some("en".to_string()),
+        },
+        &mut text_en,
+    )
+    .expect("text en");
+    let text_en_str = String::from_utf8(text_en).expect("utf8 text en");
+    assert!(!text_en_str.contains(dummy_secret));
+    assert!(text_en_str.contains("track_[GATEWAY_REDACTED_SECRET]"));
+
+    let mut text_zh = Vec::new();
+    run_report(
+        &ReportArgs {
+            db: db_path.clone(),
+            json: false,
+            lang: Some("zh".to_string()),
+        },
+        &mut text_zh,
+    )
+    .expect("text zh");
+    let text_zh_str = String::from_utf8(text_zh).expect("utf8 text zh");
+    assert!(!text_zh_str.contains(dummy_secret));
+    assert!(text_zh_str.contains("track_[GATEWAY_REDACTED_SECRET]"));
+    assert!(text_zh_str.contains("Agentic AI Gateway 遥测战报"));
 
     let mut bad_out = Vec::new();
     let err = run_report(

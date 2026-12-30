@@ -238,6 +238,18 @@ export const zhCN: TranslationCatalog = {
       pending: '待审批 (pending)',
       approved: '已批准 (approved)',
       rejected: '已驳回 (rejected)'
+    },
+    memoryKind: {
+      pitfall: '避坑经验 (pitfall)',
+      dicl_exemplar: '动态范例 (dicl_exemplar)',
+      tutor_profile: '教学画像 (tutor_profile)'
+    },
+    botKind: {
+      flywheel_eval: '飞轮评测 (flywheel_eval)',
+      sre_finops: '算力与成本巡检 (sre_finops)',
+      skill_smith: '技能锻造 (skill_smith)',
+      secops_auditor: '安全审计 (secops_auditor)',
+      memory_gardener: '记忆园丁 (memory_gardener)'
     }
   },
   m3: {
@@ -301,10 +313,20 @@ export const zhCN: TranslationCatalog = {
       canScavengeReady: 'can_scavenge: 空闲可执行',
       canScavengeDeferred: 'can_scavenge: 负载退避中',
       disabledBadge: '已禁用',
+      inflightRequestsTemplate: '在途请求: {count}',
+      droppedEventsTemplate: '丢弃事件: {count}',
+      queuedEventsTemplate: '排队事件: {count}',
+      pendingProposalsTemplate: '待审提案: {count}',
       allBots: '全部 Bot',
       selectBotAriaLabel: '选择 Scavenger Bot',
       runCycleButton: '执行拾荒周期',
       morningBriefBadge: '晨间简报',
+      briefPrunedBlackboardTemplate: '清理黑板广播: {count}',
+      briefStaleMemoriesTemplate: '标记陈旧记忆: {count}',
+      briefCompletedCardsTemplate: '处理完结卡片: {count}',
+      briefPendingProposalsTemplate: '待审提案数: {count}',
+      briefAlerts24hTemplate: '24h 告警数: {count}',
+      briefBrokenAnchorsTemplate: '失效代码锚点: {paths}',
       queueHeadingTemplate: '提案人工审批队列 ({count})',
       filterStatusAriaLabel: '筛选提案状态',
       allProposals: '全部提案',
@@ -349,6 +371,7 @@ export const zhCN: TranslationCatalog = {
       emptyQuotas: '暂未配置三维配额规则。',
       quotaProgressAriaTemplate: '{role} {classification} {scene} Token 配额使用率',
       benchHeading: 'Agentic-Gateway-Bench 基准评测',
+      benchSummaryGroup: '评测总览',
       benchUnavailableBadge: '评测执行器未挂载',
       benchPassed: '通过',
       benchFailed: '未通过',

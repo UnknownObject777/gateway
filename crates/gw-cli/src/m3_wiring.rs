@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gw_bots::{
     BotEventBus, CanaryProbeTarget, ForegroundActivityTracker, ProposalStore,
@@ -19,6 +20,7 @@ use gw_memory::{
 };
 use gw_proxy::EnterpriseProxyHandle;
 use gw_vault::{CredentialBroker, SecretRedactor};
+use tokio::sync::watch;
 
 use crate::error::CliError;
 use crate::m3_bot_adapters::{MemoryBackendBotAdapter, PseudonymizerRuleSink};
@@ -151,6 +153,78 @@ pub(crate) fn build_pseudonymizer_and_proposal_store(
     }
 
     Ok((pseudonymizer, proposal_store))
+}
+
+/// Non-blocking single-tick reconciliation of SQLite `approved_route_overrides` and
+/// `approved_pseudonym_rules` into the live `gw serve` runtime (`TrackHealthRegistry` +
+/// `ReversiblePseudonymizer`) via `tokio::task::spawn_blocking`.
+pub(crate) async fn refresh_approved_proposals_once(
+    proposal_store: &ProposalStore,
+    health_registry: &Arc<TrackHealthRegistry>,
+    pseudonymizer: &Arc<ReversiblePseudonymizer>,
+) -> Result<(), CliError> {
+    let store = proposal_store.clone();
+    let (route_overrides, pseudonym_rules) = tokio::task::spawn_blocking(move || {
+        let routes = store.load_approved_route_overrides()?;
+        let rules = store.load_approved_pseudonym_rules()?;
+        Ok::<_, gw_bots::BotError>((routes, rules))
+    })
+    .await
+    .map_err(|err| std::io::Error::other(format!("proposal sync blocking task failed: {err}")))??;
+
+    health_registry.reconcile_route_overrides(
+        route_overrides
+            .into_iter()
+            .map(|ov| (ov.track_id, ov.priority_override, ov.demoted)),
+    );
+
+    for rule in pseudonym_rules {
+        pseudonymizer.register_rule(rule.rule_kind, &rule.pattern)?;
+    }
+
+    Ok(())
+}
+
+/// Spawns a non-blocking background polling loop that reconciles cross-process `gw bot approve`
+/// changes from SQLite into `TrackHealthRegistry` and `ReversiblePseudonymizer` until shutdown.
+pub(crate) fn spawn_approved_proposals_sync_loop(
+    proposal_store: ProposalStore,
+    health_registry: Arc<TrackHealthRegistry>,
+    pseudonymizer: Arc<ReversiblePseudonymizer>,
+    interval: Duration,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let poll_every = interval.max(Duration::from_millis(10));
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(poll_every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume immediate initial tick since startup already replayed persisted approvals.
+        ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if let Err(err) = refresh_approved_proposals_once(
+                        &proposal_store,
+                        &health_registry,
+                        &pseudonymizer,
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %err, "failed refreshing approved bot proposals");
+                    }
+                }
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn build_canary_targets(

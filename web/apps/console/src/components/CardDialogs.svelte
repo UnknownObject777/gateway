@@ -17,6 +17,7 @@
     getCatalog,
     type ConsoleLocale
   } from '../lib/i18n/index.js';
+  import { buildClassificationOptions } from '../lib/m3-ui-helpers.js';
 
   interface Props {
     createModalOpen: boolean;
@@ -52,6 +53,7 @@
 
   const catalog = $derived(getCatalog(locale));
   const logViewerLabels = $derived(buildLogViewerLabels(locale));
+  const classificationOptions = $derived(buildClassificationOptions(locale));
 
   // Create Card Modal form state
   let createTitle = $state('');
@@ -172,11 +174,7 @@
         <Select
           bind:value={createClassification}
           class="w-full"
-          options={[
-            { value: 'public_L1', label: catalog.enums.projectClassification.public_L1 },
-            { value: 'internal_L2', label: catalog.enums.projectClassification.internal_L2 },
-            { value: 'secret_L3', label: catalog.enums.projectClassification.secret_L3 }
-          ]}
+          options={classificationOptions}
         />
       </label>
     </div>

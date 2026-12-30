@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use gw_core::{ProjectClassification, RouteTrustLevel, WorkflowScene};
+use gw_vault::SecretRedactor;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -53,6 +54,42 @@ pub enum GatewayRuntimeEvent {
         prompt_tokens: u64,
         cached_tokens: u64,
     },
+}
+
+impl GatewayRuntimeEvent {
+    /// Constructs a scrubbed `KanbanReviewRejected` runtime event for `BotEventBus`.
+    #[must_use]
+    pub fn kanban_review_rejected(
+        card_id: impl Into<String>,
+        classification: ProjectClassification,
+        rejection_count: u32,
+        raw_reason: Option<&str>,
+        redactor: &SecretRedactor,
+    ) -> Self {
+        Self::KanbanReviewRejected {
+            card_id: card_id.into(),
+            classification,
+            rejection_count,
+            reason: redactor.redact(raw_reason.unwrap_or("AI review rejected")),
+        }
+    }
+
+    /// Constructs a scrubbed `KanbanCardCompleted` runtime event for `BotEventBus`.
+    #[must_use]
+    pub fn kanban_card_completed(
+        card_id: impl Into<String>,
+        worktree_id: Option<&str>,
+        classification: ProjectClassification,
+        redactor: &SecretRedactor,
+    ) -> Self {
+        Self::KanbanCardCompleted {
+            card_id: card_id.into(),
+            worktree_id: redactor.redact(worktree_id.unwrap_or("default")),
+            branch_name: None,
+            batch_id: "default".to_string(),
+            classification,
+        }
+    }
 }
 
 /// Non-blocking bounded event bus bridging gateway hot paths to background `Scavenger Bot` workers.

@@ -113,8 +113,18 @@ impl PgBackendOps for FakePgAndRedis {
         &'a self,
         now_ms: i64,
         completed_branches: &'a [String],
+        completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, (u64, Vec<String>)> {
-        let branches = completed_branches.to_vec();
+        let branches: Vec<String> = completed_branches
+            .iter()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty())
+            .collect();
+        let worktrees: Vec<String> = completed_worktrees
+            .iter()
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
+            .collect();
         Box::pin(async move {
             let mut guard = self.blackboard.lock().expect("lock");
             let mut count = 0_u64;
@@ -122,6 +132,7 @@ impl PgBackendOps for FakePgAndRedis {
             for entry in guard.iter_mut() {
                 if !entry.archived
                     && (entry.expires_at_ms <= now_ms
+                        || worktrees.contains(&entry.worktree_id)
                         || entry
                             .branch_name
                             .as_ref()

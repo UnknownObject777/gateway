@@ -46,6 +46,7 @@ pub(crate) trait PgBackendOps: Send + Sync {
         &'a self,
         now_ms: i64,
         completed_branches: &'a [String],
+        completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, (u64, Vec<String>)>;
 
     fn stats(&self, now_ms: i64) -> MemoryFuture<'_, MemoryStats>;
@@ -354,11 +355,17 @@ impl PgBackendOps for TokioPostgresOps {
         &'a self,
         now_ms: i64,
         completed_branches: &'a [String],
+        completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, (u64, Vec<String>)> {
         let branches: Vec<String> = completed_branches
             .iter()
             .map(|b| b.trim().to_string())
             .filter(|b| !b.is_empty())
+            .collect();
+        let worktrees: Vec<String> = completed_worktrees
+            .iter()
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
             .collect();
         Box::pin(async move {
             let rows = self
@@ -366,9 +373,10 @@ impl PgBackendOps for TokioPostgresOps {
                 .query(
                     "UPDATE blackboard_entries
                      SET archived = TRUE
-                     WHERE NOT archived AND (expires_at_ms <= $1 OR branch_name = ANY($2::text[]))
+                     WHERE NOT archived
+                       AND (expires_at_ms <= $1 OR branch_name = ANY($2::text[]) OR worktree_id = ANY($3::text[]))
                      RETURNING batch_id",
-                    &[&now_ms, &branches],
+                    &[&now_ms, &branches, &worktrees],
                 )
                 .await
                 .map_err(|err| self.pg_err("prune blackboard failed", &err))?;

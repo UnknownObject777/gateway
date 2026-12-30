@@ -256,7 +256,7 @@ describe('@gateway/console M3 Governance Tabs', () => {
     }) as HTMLSelectElement;
     await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
 
-    // 1. Memory & Blackboard in zh-CN
+    // 1. Memory & Blackboard in zh-CN (including localized MemoryKind badge & filter options)
     await fireEvent.click(screen.getByRole('button', { name: zhCN.nav.memory }));
     await waitFor(() => {
       expect(screen.getByText('SQLite WAL busy_timeout ordering')).toBeInTheDocument();
@@ -264,27 +264,42 @@ describe('@gateway/console M3 Governance Tabs', () => {
     expect(screen.getByText(zhCN.m3.memory.activeMemories)).toBeInTheDocument();
     expect(screen.getByText(zhCN.m3.memory.entriesHeading)).toBeInTheDocument();
     expect(screen.getByText(zhCN.m3.blackboard.activeHeading)).toBeInTheDocument();
+    expect(screen.getAllByText('避坑经验 (pitfall)').length).toBeGreaterThan(0);
 
     await fireEvent.change(screen.getByLabelText(zhCN.m3.memory.filterClassificationAriaLabel), {
       target: { value: 'internal_L2' }
     });
+    await fireEvent.change(screen.getByLabelText(zhCN.m3.memory.filterKindAriaLabel), {
+      target: { value: 'pitfall' }
+    });
     await fireEvent.click(screen.getByRole('button', { name: zhCN.m3.memory.searchButton }));
     await waitFor(() => {
       expect(controller.fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('classification=internal_L2')
+        expect.stringContaining('classification=internal_L2&kind=pitfall')
       );
     });
 
-    // 2. Scavenger Bots + ProposalApprovalCard labels in zh-CN
+    // 2. Scavenger Bots + ProposalApprovalCard + Policy/MorningBrief counters + BotKind in zh-CN
     await fireEvent.click(screen.getByRole('button', { name: zhCN.nav.bots }));
     await waitFor(() => {
       expect(screen.getByText('Add internal billing token pattern')).toBeInTheDocument();
     });
     expect(screen.getByText(zhCN.m3.bots.policyHeading)).toBeInTheDocument();
+    expect(screen.getByText('在途请求: 0')).toBeInTheDocument();
+    expect(screen.getByText('丢弃事件: 0')).toBeInTheDocument();
+    expect(screen.getByText('排队事件: 2')).toBeInTheDocument();
+    expect(screen.getByText('待审提案: 1')).toBeInTheDocument();
+    expect(screen.getByText('清理黑板广播: 2')).toBeInTheDocument();
+    expect(screen.getByText('标记陈旧记忆: 1')).toBeInTheDocument();
+    expect(screen.getByText('处理完结卡片: 4')).toBeInTheDocument();
+    expect(screen.getByText('待审提案数: 1')).toBeInTheDocument();
+    expect(screen.getByText('24h 告警数: 0')).toBeInTheDocument();
+    expect(screen.getByText('失效代码锚点: crates/old/mod.rs')).toBeInTheDocument();
+    expect(screen.getAllByText('记忆园丁 (memory_gardener)').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: zhCN.m3.bots.approveButton })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: zhCN.m3.bots.rejectButton })).toBeInTheDocument();
 
-    // 3. Governance & Bench + BenchTriageSamplesTable in zh-CN
+    // 3. Governance & Bench + WorkflowScene quota badge + localized summary group + BenchTriageSamplesTable in zh-CN
     await fireEvent.click(screen.getByRole('button', { name: zhCN.nav.governance }));
     await waitFor(() => {
       expect(screen.getByText('24500 / 100000')).toBeInTheDocument();
@@ -292,6 +307,14 @@ describe('@gateway/console M3 Governance Tabs', () => {
     expect(screen.getByText(zhCN.m3.governance.switchesHeading)).toBeInTheDocument();
     expect(screen.getByText(zhCN.m3.governance.switchEnterprise)).toBeInTheDocument();
     expect(screen.getByText(zhCN.m3.governance.quotasHeading)).toBeInTheDocument();
+    expect(screen.getByText('refactor（受限写）')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-label',
+      'developer internal_L2（内部） refactor（受限写） Token 配额使用率'
+    );
+    expect(screen.getByText('评测总览')).toBeInTheDocument();
+    expect(screen.getByText('triage_replay')).toBeInTheDocument();
+    expect(screen.getByText('experiment_c')).toBeInTheDocument();
     const zhTable = screen.getByRole('table', { name: zhCN.m3.triageSamples.tableAriaLabel });
     expect(zhTable).toHaveTextContent('signal_type');
     expect(zhTable).toHaveTextContent('guard_signals');

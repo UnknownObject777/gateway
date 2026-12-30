@@ -3,27 +3,27 @@ use std::io::Write;
 use std::sync::Arc;
 
 use gw_bench::{run_bench, BenchConfig, BenchReport, BenchSuite, TriageReplayReport};
-use gw_vault::{CredentialBroker, SecretRedactor};
+use gw_vault::SecretRedactor;
 
 use crate::cli::BenchArgs;
 use crate::error::CliError;
-use crate::serve::{broker_options_from_config, load_gateway_config};
+use crate::serve::load_gateway_config;
+use crate::vault_bootstrap::bootstrap_cli_vault;
 
 /// Builds a `SecretRedactor` pre-seeded on a best-effort basis with any locally configured
-/// `vault://` / `.env` / process-env track credentials so `gw bench --dataset ...` scrubs
+/// `vault://` / `.env` / process-env track & M3 credentials so `gw bench --dataset ...` scrubs
 /// accidental local secrets from outputs and error messages while remaining infallible on clean CI hosts.
 #[must_use]
 pub(crate) fn build_cli_bench_redactor() -> Arc<SecretRedactor> {
-    let redactor = Arc::new(SecretRedactor::new());
     let config = load_gateway_config(None).unwrap_or_default();
-    let broker =
-        CredentialBroker::with_keyring(Arc::clone(&redactor), broker_options_from_config(&config));
-    let track_refs: Vec<(&str, &str)> = config
-        .tracks
-        .iter()
-        .map(|track| (track.id.as_str(), track.api_key_ref.as_str()))
-        .collect();
-    let _ = broker.register_tracks(track_refs);
+    build_cli_bench_redactor_for_config(&config)
+}
+
+#[must_use]
+pub(crate) fn build_cli_bench_redactor_for_config(
+    config: &gw_core::GatewayConfig,
+) -> Arc<SecretRedactor> {
+    let (redactor, _broker) = bootstrap_cli_vault(config, None);
     redactor
 }
 

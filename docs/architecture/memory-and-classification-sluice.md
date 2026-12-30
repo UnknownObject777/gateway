@@ -29,7 +29,7 @@
 
 | 公开符号 | 核心职责与不变式 |
 | :--- | :--- |
-| `MemoryBackend` / `MemoryFuture` / `MemoryError` | 异步 dyn-compatible 统一存储特质（`record_memory`、`search_memories`、`mark_stale_memories`、`list_anchor_candidates`、`post_blackboard`、`list_blackboard`、`prune_blackboard`、`stats`）、装箱 `Send` Future 别名与统一错误类型。 |
+| `MemoryBackend` / `MemoryFuture` / `MemoryError` | 异步 dyn-compatible 统一存储特质（`record_memory`、`search_memories`、`mark_stale_memories`、`list_anchor_candidates`、`post_blackboard`、`list_blackboard`、`prune_blackboard`（归档已过期及已完成分支/`worktree_id` 的广播）、`stats`）、装箱 `Send` Future 别名与统一错误类型。 |
 | `SqliteMemoryStore` | 个人版默认实现：共享 WAL `./data/gateway.db`（`PRAGMA busy_timeout = 5000;` 先于 `WAL`，写事务 `TransactionBehavior::Immediate`，异步端经 `spawn_blocking` 调用），内置 `FTS5` BM25 + L2 归一化 `f32` 小端向量余弦混合重排。 |
 | `PostgresRedisMemoryStore` | 企业版实现：基于 `tokio-postgres`（`pgvector` `<=>` 余弦距离 + 全文检索）持久化，并可选挂载 `redis`（`tokio-comp`）加速 `Blackboard` 跨节点读取与 TTL 失效。 |
 | `MemoryKind` | `Pitfall`（历史踩坑避坑规则）\| `DiclExemplar`（同库动态正负样本对）\| `TutorProfile`（教学盲区画像）。 |

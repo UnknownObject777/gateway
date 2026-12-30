@@ -723,16 +723,12 @@ async fn secops_auditor_and_memory_gardener_detect_blind_spots_without_leaking_s
     maintenance
         .add_memory_anchor(AnchoredMemoryItem {
             memory_id: "mem_alive".to_string(),
-            title: "Valid module anchor".to_string(),
-            classification: ProjectClassification::InternalL2,
             anchor_paths: vec!["src/keep.rs".to_string()],
         })
         .expect("add alive anchor");
     maintenance
         .add_memory_anchor(AnchoredMemoryItem {
             memory_id: "mem_broken".to_string(),
-            title: "Deleted module anchor".to_string(),
-            classification: ProjectClassification::InternalL2,
             anchor_paths: vec!["src/deleted_legacy.rs".to_string()],
         })
         .expect("add broken anchor");
@@ -1477,16 +1473,12 @@ async fn memory_gardener_marks_symlink_and_junction_anchors_escaping_workspace_r
     maintenance
         .add_memory_anchor(AnchoredMemoryItem {
             memory_id: "mem_confined".to_string(),
-            title: "Confined workspace anchor".to_string(),
-            classification: ProjectClassification::InternalL2,
             anchor_paths: vec!["src/valid.rs".to_string()],
         })
         .expect("add confined");
     maintenance
         .add_memory_anchor(AnchoredMemoryItem {
             memory_id: "mem_escaped_dir".to_string(),
-            title: "Escaped dir link anchor".to_string(),
-            classification: ProjectClassification::InternalL2,
             anchor_paths: vec!["src/linked_outside/secret.rs".to_string()],
         })
         .expect("add escaped dir");
@@ -1494,8 +1486,6 @@ async fn memory_gardener_marks_symlink_and_junction_anchors_escaping_workspace_r
         maintenance
             .add_memory_anchor(AnchoredMemoryItem {
                 memory_id: "mem_escaped_file".to_string(),
-                title: "Escaped file symlink anchor".to_string(),
-                classification: ProjectClassification::InternalL2,
                 anchor_paths: vec!["src/linked_file.rs".to_string()],
             })
             .expect("add escaped file");

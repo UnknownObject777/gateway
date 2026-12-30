@@ -219,6 +219,20 @@ async fn unified_router_serves_v1_models_completions_mcp_healthz_and_console() {
     let run_json: Value = serde_json::from_slice(&run_bytes).expect("json");
     assert_eq!(run_json["report"]["passed"], json!(true));
 
+    let invalid_suite_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/bench/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"suite":"nonexistent_suite"}"#))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(invalid_suite_resp.status(), StatusCode::BAD_REQUEST);
+
     assert_mcp_gateway_health(&app).await;
 }
 
@@ -304,4 +318,374 @@ async fn assert_mcp_gateway_health(app: &Router) {
         "unexpected mcp body: {text}"
     );
     let _: Value = Value::Null;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn cross_process_bot_approvals_reconcile_live_into_running_serve_state_without_restart() {
+    use gw_bots::{
+        BotEventBus, BotKind, CreateProposalInput, ForegroundActivityTracker, ProposalCategory,
+        ProposalStore, PseudonymRuleKind, PseudonymRulePayload, RoutePolicyPayload,
+    };
+    use gw_core::ProjectClassification;
+    use gw_memory::{DeterministicHashEmbedder, SqliteMemoryStore};
+    use gw_proxy::BotsProxyHandle;
+    use gw_vault::SecretProvider;
+    use std::sync::Mutex;
+
+    let observed_upstreams: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let obs_a = Arc::clone(&observed_upstreams);
+    let app_a = Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let obs = Arc::clone(&obs_a);
+            async move {
+                obs.lock().expect("lock").push(("track_a".to_string(), body));
+                axum::Json(json!({
+                    "id": "cmpl-a",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "echo gw_ident_0001 from track_a" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14 }
+                }))
+            }
+        }),
+    );
+    let obs_b = Arc::clone(&observed_upstreams);
+    let app_b = Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let obs = Arc::clone(&obs_b);
+            async move {
+                obs.lock().expect("lock").push(("track_b".to_string(), body));
+                axum::Json(json!({
+                    "id": "cmpl-b",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "echo gw_ident_0001 from track_b" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14 }
+                }))
+            }
+        }),
+    );
+
+    let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a");
+    let addr_a = listener_a.local_addr().expect("addr a");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener_a, app_a).await;
+    });
+
+    let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind b");
+    let addr_b = listener_b.local_addr().expect("addr b");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener_b, app_b).await;
+    });
+
+    let tmp = TempDir::new().expect("tempdir");
+    let db_path = tmp.path().join("live_sync.db");
+    let mut cfg = GatewayConfig::default();
+    cfg.storage.sqlite_path = db_path.clone();
+    cfg.enterprise.enabled = true;
+    cfg.enterprise.pseudonymization.enabled = true;
+    cfg.tracks = vec![
+        TrackConfig {
+            id: "track_a".to_string(),
+            provider: "nvidia_nim".to_string(),
+            base_url: format!("http://{addr_a}/v1"),
+            api_key_ref: "vault://ka".to_string(),
+            trust_level: RouteTrustLevel::Verified3rd,
+            tier: ActiveTier::FlagshipMinimal,
+            stream_options_mode: StreamOptionsMode::Never,
+            priority: 1,
+            baseline_track: None,
+        },
+        TrackConfig {
+            id: "track_b".to_string(),
+            provider: "nvidia_nim".to_string(),
+            base_url: format!("http://{addr_b}/v1"),
+            api_key_ref: "vault://kb".to_string(),
+            trust_level: RouteTrustLevel::Verified3rd,
+            tier: ActiveTier::FlagshipMinimal,
+            stream_options_mode: StreamOptionsMode::Never,
+            priority: 10,
+            baseline_track: None,
+        },
+    ];
+    let cfg = Arc::new(cfg);
+
+    let provider = Arc::new(InMemorySecretProvider::new());
+    provider.set_secret("ka", "dummy-ka-secret-01").expect("ka");
+    provider.set_secret("kb", "dummy-kb-secret-02").expect("kb");
+    let health_registry = Arc::new(TrackHealthRegistry::from_tracks(&cfg.tracks));
+    let (redactor, broker) = crate::vault_bootstrap::bootstrap_cli_vault_with_provider(
+        &cfg,
+        provider,
+        None,
+        Some(&health_registry),
+    );
+
+    let embedder = Arc::new(DeterministicHashEmbedder::default());
+    let memory: Arc<dyn gw_memory::MemoryBackend> = Arc::new(
+        SqliteMemoryStore::open(&db_path, Arc::clone(&redactor), embedder).expect("sqlite memory"),
+    );
+    let (pseudonymizer, serve_proposal_store) =
+        crate::m3_wiring::build_pseudonymizer_and_proposal_store(
+            &cfg,
+            &db_path,
+            &redactor,
+            Arc::clone(&memory),
+            Arc::clone(&health_registry),
+        )
+        .expect("build pseudonymizer & proposal store");
+    let http_client = reqwest::Client::new();
+    let enterprise_handle = crate::m3_wiring::build_enterprise_handle(
+        &cfg,
+        &db_path,
+        &broker,
+        &redactor,
+        &http_client,
+        Arc::clone(&pseudonymizer),
+    )
+    .await
+    .expect("enterprise handle");
+
+    let event_bus = Arc::new(BotEventBus::new());
+    let activity_tracker = ForegroundActivityTracker::new();
+    let scavenger_rt =
+        crate::m3_wiring::build_scavenger_runtime(crate::m3_wiring::ScavengerWiringDeps {
+            config: &cfg,
+            event_bus: Arc::clone(&event_bus),
+            activity_tracker: activity_tracker.clone(),
+            proposal_store: serve_proposal_store.clone(),
+            redactor: Arc::clone(&redactor),
+            health_registry: Arc::clone(&health_registry),
+            broker: &broker,
+            memory: Arc::clone(&memory),
+        });
+    let bots_handle = BotsProxyHandle::new(
+        event_bus,
+        activity_tracker,
+        serve_proposal_store.clone(),
+        scavenger_rt,
+    );
+    let catalog = Arc::new(ModelPricingCatalog::from_embedded().expect("catalog"));
+    let proxy_state = ProxyState::from_runtime(
+        ProxyRuntime::new(
+            Arc::clone(&cfg),
+            broker,
+            Arc::clone(&redactor),
+            Arc::clone(&health_registry),
+            catalog,
+            None,
+            http_client,
+        )
+        .with_enterprise(enterprise_handle)
+        .with_bots(bots_handle),
+    );
+    let control_plane = ControlPlane::from_runtime(
+        "127.0.0.1:8787",
+        Vec::new(),
+        Arc::clone(&health_registry),
+        None,
+        Arc::clone(&redactor),
+    );
+    let app = build_unified_router(proxy_state, &control_plane);
+
+    // Before cross-process approval: requests route to priority-1 track_a and PROJECT_PHOENIX_X is sent verbatim
+    let req_body = json!({
+        "model": "deepseek-ai/deepseek-v3.2",
+        "messages": [{"role": "user", "content": "Inspect PROJECT_PHOENIX_X status"}],
+        "stream": false
+    });
+    let initial_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(req_body.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(initial_resp.status(), StatusCode::OK);
+    {
+        let hits = observed_upstreams.lock().expect("lock");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "track_a");
+        let last_msg = hits[0].1["messages"]
+            .as_array()
+            .and_then(|arr| arr.last())
+            .expect("last message");
+        assert_eq!(
+            last_msg["content"],
+            json!("Inspect PROJECT_PHOENIX_X status")
+        );
+    }
+
+    // Separate CLI process handle (`ProposalStore::open` WITHOUT serve's in-memory sinks attached!)
+    let separate_cli_store =
+        ProposalStore::open(&db_path, Arc::new(SecretRedactor::new())).expect("separate cli store");
+    let route_payload = RoutePolicyPayload {
+        track_id: "track_a".to_string(),
+        priority_override: Some(99),
+        demoted: true,
+        reason: "Demote track_a via separate CLI process".to_string(),
+    };
+    let route_prop = separate_cli_store
+        .create_proposal(
+            CreateProposalInput {
+                id: Some("prop_live_route".to_string()),
+                bot_kind: BotKind::SreFinOps,
+                category: ProposalCategory::RoutePolicy,
+                title: "Demote track_a".to_string(),
+                summary: "Canary latency spike".to_string(),
+                classification: ProjectClassification::InternalL2,
+                target_path: None,
+                proposed_content: Some(serde_json::to_string(&route_payload).expect("json")),
+                diff: "+demoted = true".to_string(),
+            },
+            2_000,
+        )
+        .expect("create route proposal");
+    separate_cli_store
+        .approve_proposal(&route_prop.id, 2_100)
+        .expect("approve route proposal in separate store");
+
+    let pseud_payload = PseudonymRulePayload {
+        rule_kind: PseudonymRuleKind::Literal,
+        pattern: "PROJECT_PHOENIX_X".to_string(),
+    };
+    let pseud_prop = separate_cli_store
+        .create_proposal(
+            CreateProposalInput {
+                id: Some("prop_live_pseud".to_string()),
+                bot_kind: BotKind::SecOpsAuditor,
+                category: ProposalCategory::PseudonymRule,
+                title: "Mask PROJECT_PHOENIX_X".to_string(),
+                summary: "Internal codename".to_string(),
+                classification: ProjectClassification::InternalL2,
+                target_path: None,
+                proposed_content: Some(serde_json::to_string(&pseud_payload).expect("json")),
+                diff: "+PROJECT_PHOENIX_X".to_string(),
+            },
+            2_200,
+        )
+        .expect("create pseudonym proposal");
+    separate_cli_store
+        .approve_proposal(&pseud_prop.id, 2_300)
+        .expect("approve pseudonym proposal in separate store");
+
+    // Execute one background refresh tick on `gw serve`'s runtime state
+    crate::m3_wiring::refresh_approved_proposals_once(
+        &serve_proposal_store,
+        &health_registry,
+        &pseudonymizer,
+    )
+    .await
+    .expect("refresh tick");
+
+    // Now without restarting `app`, the next request MUST route to track_b AND pseudonymize PROJECT_PHOENIX_X!
+    let after_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(req_body.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(after_resp.status(), StatusCode::OK);
+    let after_bytes = axum::body::to_bytes(after_resp.into_body(), 64 * 1024)
+        .await
+        .expect("bytes");
+    let after_json: Value = serde_json::from_slice(&after_bytes).expect("json");
+    assert_eq!(
+        after_json["choices"][0]["message"]["content"],
+        json!("echo PROJECT_PHOENIX_X from track_b")
+    );
+    {
+        let hits = observed_upstreams.lock().expect("lock");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].0, "track_b");
+        let last_msg = hits[1].1["messages"]
+            .as_array()
+            .and_then(|arr| arr.last())
+            .expect("last message");
+        let sent_text = last_msg["content"].as_str().expect("str content");
+        assert!(
+            !sent_text.contains("PROJECT_PHOENIX_X"),
+            "upstream must receive pseudonymized placeholder, got: {sent_text}"
+        );
+        assert!(sent_text.contains("gw_ident_0001"));
+    }
+
+    // Also verify the background sync loop reconciles updates & cancels cleanly on shutdown
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let sync_handle = crate::m3_wiring::spawn_approved_proposals_sync_loop(
+        serve_proposal_store.clone(),
+        Arc::clone(&health_registry),
+        Arc::clone(&pseudonymizer),
+        std::time::Duration::from_millis(20),
+        shutdown_rx,
+    );
+    let restore_route = RoutePolicyPayload {
+        track_id: "track_a".to_string(),
+        priority_override: Some(1),
+        demoted: false,
+        reason: "Restore track_a via separate CLI process".to_string(),
+    };
+    let restore_prop = separate_cli_store
+        .create_proposal(
+            CreateProposalInput {
+                id: Some("prop_live_route_restore".to_string()),
+                bot_kind: BotKind::SreFinOps,
+                category: ProposalCategory::RoutePolicy,
+                title: "Restore track_a".to_string(),
+                summary: "Canary recovered".to_string(),
+                classification: ProjectClassification::InternalL2,
+                target_path: None,
+                proposed_content: Some(serde_json::to_string(&restore_route).expect("json")),
+                diff: "+demoted = false".to_string(),
+            },
+            3_000,
+        )
+        .expect("create restore route proposal");
+    separate_cli_store
+        .approve_proposal(&restore_prop.id, 3_100)
+        .expect("approve restore route proposal");
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if health_registry
+                .get("track_a")
+                .is_some_and(|h| !h.demoted && h.priority_override == Some(1))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("background sync loop must reconcile route override within timeout");
+
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(std::time::Duration::from_secs(1), sync_handle)
+        .await
+        .expect("sync loop must stop promptly on shutdown")
+        .expect("sync task join");
 }

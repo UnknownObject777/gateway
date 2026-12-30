@@ -16,6 +16,7 @@
   import {
     formatMessage,
     formatProjectClassification,
+    formatWorkflowScene,
     getCatalog,
     type ConsoleLocale
   } from '../lib/i18n/index.js';
@@ -106,7 +107,7 @@
     }
   ]);
 
-  const benchGroups = $derived(benchReport ? extractBenchMetricGroups(benchReport) : []);
+  const benchGroups = $derived(benchReport ? extractBenchMetricGroups(benchReport, locale) : []);
   const triageSamples = $derived(extractTriageSamples(benchReport));
   const normalizedQuotas = $derived(
     (govStatus?.quotas ?? []).map((q) => {
@@ -262,7 +263,9 @@
                   {formatProjectClassification(locale, item.q.classification)}
                 </Badge>
                 <span class="text-base-400">×</span>
-                <Badge variant="neutral" pill={false}>{item.sceneLabel}</Badge>
+                <Badge variant="neutral" pill={false}>
+                  {formatWorkflowScene(locale, item.sceneLabel)}
+                </Badge>
                 <span class="text-[0.75rem] text-base-500">({item.q.window_seconds}s)</span>
               </div>
               <div class="flex flex-wrap items-center gap-3 font-mono text-[0.75rem] text-base-700 dark:text-base-200">
@@ -276,8 +279,8 @@
               role="progressbar"
               aria-label={formatMessage(t.quotaProgressAriaTemplate, {
                 role: item.q.role,
-                classification: item.q.classification,
-                scene: item.sceneLabel
+                classification: formatProjectClassification(locale, item.q.classification),
+                scene: formatWorkflowScene(locale, item.sceneLabel)
               })}
               aria-valuemin={0}
               aria-valuemax={100}

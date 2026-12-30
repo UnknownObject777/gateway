@@ -14,6 +14,7 @@
     type ScoredMemoryEntry
   } from '../lib/api.js';
   import {
+    formatMemoryKind,
     formatMessage,
     formatProjectClassification,
     getCatalog,
@@ -36,11 +37,15 @@
   const t = $derived(getCatalog(locale).m3.memory);
   const classificationOptions = $derived(buildClassificationOptions(locale));
   const classificationFilterOptions = $derived(buildClassificationFilterOptions(locale));
+  const memoryKindSelectOptions = $derived(
+    (['pitfall', 'dicl_exemplar', 'tutor_profile'] as const).map((kind) => ({
+      value: kind,
+      label: formatMemoryKind(locale, kind)
+    }))
+  );
   const kindOptions = $derived([
     { value: '', label: t.allKinds },
-    { value: 'pitfall', label: 'pitfall' },
-    { value: 'dicl_exemplar', label: 'dicl_exemplar' },
-    { value: 'tutor_profile', label: 'tutor_profile' }
+    ...memoryKindSelectOptions
   ]);
 
   let entries = $state<ScoredMemoryEntry[]>([]);
@@ -223,11 +228,7 @@
                 compact
                 ariaLabel={t.kindAriaLabel}
                 bind:value={memKind}
-                options={[
-                  { value: 'pitfall', label: 'pitfall' },
-                  { value: 'dicl_exemplar', label: 'dicl_exemplar' },
-                  { value: 'tutor_profile', label: 'tutor_profile' }
-                ]}
+                options={memoryKindSelectOptions}
               />
               <Select
                 compact
@@ -292,7 +293,9 @@
                     <Badge variant={classificationVariant(item.record.classification)} pill={false}>
                       {formatProjectClassification(locale, item.record.classification)}
                     </Badge>
-                    <Badge variant="neutral" pill={false}>{item.record.kind}</Badge>
+                    <Badge variant="neutral" pill={false}>
+                      {formatMemoryKind(locale, item.record.kind)}
+                    </Badge>
                     <Badge variant="info">
                       {formatMessage(t.scoreTemplate, { score: item.score.toFixed(2) })}
                     </Badge>
