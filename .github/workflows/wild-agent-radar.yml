@@ -1,0 +1,50 @@
+name: Wild Agent Radar
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      force_comment:
+        description: "Post a status comment even when no new arrivals are detected"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: wild-agent-radar
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Detect External Contributors & Wild Agents
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run radar self-test
+        run: python3 scripts/wild_agent_radar.py --self-test
+
+      - name: Scan GitHub arrivals & sync rolling radar issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+          RADAR_REPO: ${{ github.repository }}
+          FORCE_COMMENT: ${{ inputs.force_comment }}
+        run: |
+          if [ "$FORCE_COMMENT" = "true" ]; then
+            python3 scripts/wild_agent_radar.py --repo "$RADAR_REPO" --sync-issue --force-comment
+          else
+            python3 scripts/wild_agent_radar.py --repo "$RADAR_REPO" --sync-issue
+          fi

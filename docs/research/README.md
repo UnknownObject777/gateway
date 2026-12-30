@@ -21,6 +21,7 @@
 | `.reference/open-webui` | Open WebUI 无彩色 OKLCH / Oklab 视觉 Token 体系、无障碍交互原语与许可证合规边界 |
 | `.reference/bifrost` | 高性能单二进制 LLM+MCP+A2A 网关、严格洋葱插件管线、Starlark Code Mode、跨厂商 `FailureClass`、社区 MCP 目录与开源贡献者增长漏斗（`sparse-checkout`） |
 | `.reference/heimdall` | 云原生 Zero-Trust PEP、隐式阶段化规则流水线、Header 分类学与可信代理校验、域隔离长度前缀缓存键、`fswatch` 防抖合并及离线 `validate` 安全夹具 |
+| `.reference/beyla` | Grafana eBPF 零侵入可观测性（及上游 OpenTelemetry `OBI` 演进）、低基数防爆、`limit - 1` 溢出桶、百分号解码脱敏、`SigilExport` GenAI 追踪与网关 4 层埋点体系设计 |
 
 ## 已归档调研列表
 
@@ -32,3 +33,4 @@
 - [`2026-12-30-ecosystem-trends-and-agent-roadmap.md`](./2026-12-30-ecosystem-trends-and-agent-roadmap.md)：2026 Agentic AI Gateway 五大生态趋势调研（多协议原生互操作、多宿主 Coding Agent 纳管、零信任安全护栏、Prompt Caching 与 System-1 路由、可观测性与 Agent-Friendly 开源协作路线）。
 - [`2026-12-30-bifrost-architecture-and-takeaways.md`](./2026-12-30-bifrost-architecture-and-takeaways.md)：`maximhq/bifrost`（`74ee83a`）一手源码调研，剖析永不关闭 `ProviderQueue` + CAS 交接、跨厂商语义 `FailureClass`、Starlark Code Mode、`MCPToolAccumulator` 空列表安全不变式及 6 层开源贡献者增长漏斗。
 - [`2026-12-30-heimdall-architecture-and-takeaways.md`](./2026-12-30-heimdall-architecture-and-takeaways.md)：`dadrus/heimdall`（`b2e9ff2`）一手源码调研，剖析隐式阶段化规则流水线、Header 分类学与 `trusted_proxies`、`cachekey.Builder` 长度前缀防碰撞、`fswatch/coalescer`、瞬时错误卸载规则的反面警示及离线 `validate` 负向安全夹具。
+- [`2026-12-30-beyla-observability-and-telemetry-design.md`](./2026-12-30-beyla-observability-and-telemetry-design.md)：`grafana/beyla`（`4de6b46`，含 `OBI` 子模块边界说明）一手调研与 Ratatoskr 网关 L0–L3 四层埋点体系设计，涵盖 `TTFT`/`TPOT`/阶段开销、低基数与 `otel_metric_overflow`、百分号解码脱敏及 Linux 可选 Beyla/OBI Sidecar 旁路策略。
