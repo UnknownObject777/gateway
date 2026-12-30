@@ -1,0 +1,54 @@
+name: Agent-Ready Task / Enhancement
+description: Propose a self-contained vertical slice that humans or autonomous coding agents can pick up and verify offline.
+title: "[Track] Short, concrete task title"
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing a task for **Ratatoskr**! Well-scoped, offline-verifiable tasks can be labelled `ready-for-agent` and `agent-friendly` for human contributors and autonomous coding agents to claim.
+  - type: dropdown
+    id: track
+    attributes:
+      label: Trend Track
+      description: Which roadmap track does this belong to?
+      options:
+        - track/protocols (Anthropic /v1/messages, OpenAI /v1/responses, MCP extensions, A2A)
+        - track/adapters (Claude Code, Codex CLI, Antigravity, Gemini CLI, OpenCode, Cursor)
+        - track/security (Prompt-injection guards, ZDR enforcement, virtual keys, DLP)
+        - track/compiler-cache (Prompt cache planning, adaptive compiler, System-1 routing)
+        - track/eval-dx (Benchmarks, replay fixtures, CLI DX, observability, packaging)
+    validations:
+      required: true
+  - type: textarea
+    id: what_to_build
+    attributes:
+      label: What to build
+      description: Describe the exact behavior, inputs/outputs, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: relevant_files
+    attributes:
+      label: Relevant crates / files
+      description: List starting file paths or architecture docs so contributors can locate the seam quickly.
+      placeholder: |
+        - crates/gw-proxy/src/router.rs
+        - docs/architecture/compute-plane-proxy.md
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria (offline-verifiable)
+      description: Provide deterministic checkboxes that can be proven via `scripts/check.sh` without paid API keys.
+      value: |
+        - [ ] Runs purely offline with deterministic unit/integration tests (zero paid API keys).
+        - [ ] Zero plaintext secrets or tokens in code, logs, or fixtures.
+        - [ ] Passes `bash ./scripts/check.sh --only-rust` and `bash ./scripts/check.sh --only-governance`.
+    validations:
+      required: true
+  - type: input
+    id: blocked_by
+    attributes:
+      label: Blocked by
+      description: Reference blocking issues (e.g. `#41`) or leave as `None`.
+      value: "None (can start immediately)."

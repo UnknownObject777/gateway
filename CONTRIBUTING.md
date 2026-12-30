@@ -1,6 +1,6 @@
-# Contributing to Agentic AI Gateway
+# Contributing to Ratatoskr
 
-Contributions from both human developers and autonomous AI coding agents (Claude Code, Codex, Antigravity, DSH, Pi, Cursor, etc.) are welcome.
+Contributions from both human developers and autonomous AI coding agents (Claude Code, Codex, Antigravity, DSH, Gemini CLI, OpenCode, Cursor, OpenHands, SWE-agent, etc.) are welcome.
 
 ## Start Here
 
@@ -9,6 +9,25 @@ Contributions from both human developers and autonomous AI coding agents (Claude
 3. Check [`GLOSSARY.md`](./GLOSSARY.md) and [`docs/architecture/README.md`](./docs/architecture/README.md) before changing public contracts.
 
 > **Note for external contributors & free-range agents:** `AGENTS.md` references internal workflow skills (`wayfinder`, `implement-spec`, `code-review`, etc.). You do **not** need those private skills to contribute — standard focused PRs passing `./scripts/check.sh` (or `./scripts/check.ps1`) are welcome.
+
+## Pick an Issue (One Command)
+
+Every `ready-for-agent` + `agent-friendly` ticket is a self-contained vertical slice requiring **zero paid API keys** and verifiable completely offline:
+
+```bash
+# List all unblocked agent-friendly tasks
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-agent"
+
+# Filter by starter issues or trend track
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "good first issue"
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "track/protocols"
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "track/adapters"
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "track/security"
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "track/compiler-cache"
+gh issue list --repo UnknownObject777/ratatoskr --state open --label "track/eval-dx"
+```
+
+Leave a quick comment on the issue before opening your PR so other contributors and agents avoid duplicate work.
 
 ## Verification Gates
 

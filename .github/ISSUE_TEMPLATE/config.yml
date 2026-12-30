@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributor & Autonomous Agent Guide
+    url: https://github.com/UnknownObject777/ratatoskr/blob/main/CONTRIBUTING.md
+    about: Verification gates, offline testing rules, and how to submit a clean PR.
+  - name: Open Ready-for-Agent Ticket Board
+    url: https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3Aready-for-agent
+    about: Browse unblocked vertical slices ready for human developers and free-range AI agents.
