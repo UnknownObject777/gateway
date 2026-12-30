@@ -30,7 +30,17 @@ Ratatoskr separates the **Control Plane** (local MCP Server, Thin Kanban leases,
 - **Dual-Plane Safety**: Official coding CLIs keep their native subscription logins and only mount Ratatoskr's local MCP Control Plane; background harnesses route through the stateless Compute Plane proxy.
 - **Zero-Plaintext Vault & Streaming Redaction**: Resolves `vault://` references from the OS keychain and scrubs leaked secrets in real time across SSE chunk boundaries (`[GATEWAY_REDACTED_SECRET]`).
 - **Prefix-Cache Protection & Tool Lowering**: Keeps static `(tier × scene)` prefixes locked, appends dynamic memories/SOPs at the tail as `<system-reminder>`, and lowers virtual tools for smaller Flash models.
-- **Agent-Friendly Open Source**: 31 structured vertical-slice issues across 5 tracks (including 5-minute non-Rust starter PRs!) — **zero paid API keys required**, all verifiable offline via `bash ./scripts/check.sh`.
+- **Agent-Friendly Open Source**: 41 structured vertical-slice issues across 5 tracks (including 5-minute non-Rust starter PRs!) — **zero paid API keys required**, all verifiable offline via `bash ./scripts/check.sh`.
+
+## Phase 2 Vision (M4–M5): Bifrost-Class + Agentic-Native
+
+We are building a **single Rust binary** combining production-grade gateway primitives with harness-aware agent governance (see the full [Phase 2 Blueprint](./docs/plans/phase2-bifrost-class-gateway-blueprint.md)):
+
+- **Adaptive Load Balancing & Semantic Failover**: weighted multi-key pools + EWMA latency-aware routing ([#77](https://github.com/UnknownObject777/ratatoskr/issues/77)), cross-provider `FailureClass` ([#64](https://github.com/UnknownObject777/ratatoskr/issues/64)), and param compat gating ([#65](https://github.com/UnknownObject777/ratatoskr/issues/65)).
+- **Dual-Layer Caching (Prefix + Semantic)**: static `(tier × scene)` prefix protection ([#57](https://github.com/UnknownObject777/ratatoskr/issues/57)) + classification-isolated semantic cache ([#78](https://github.com/UnknownObject777/ratatoskr/issues/78)) so `secret_L3` never leaks across tenants.
+- **Centralized Auth & Hierarchical Budgets**: Scoped Virtual Keys ([#56](https://github.com/UnknownObject777/ratatoskr/issues/56)), `Org → Team → Key` soft alerts & hard caps ([#80](https://github.com/UnknownObject777/ratatoskr/issues/80)), HTTP hygiene ([#68](https://github.com/UnknownObject777/ratatoskr/issues/68)), and atomic Casbin/JWKS hot-reload ([#69](https://github.com/UnknownObject777/ratatoskr/issues/69)).
+- **Federated MCP Gateway**: aggregate upstream HTTP/STDIO MCP servers under one centrally authenticated `/mcp` endpoint with `vault://` token injection and explicit empty-allowlist protection ([#79](https://github.com/UnknownObject777/ratatoskr/issues/79)), plus tool-poisoning defense ([#54](https://github.com/UnknownObject777/ratatoskr/issues/54)) and MCP Tasks ([#51](https://github.com/UnknownObject777/ratatoskr/issues/51)).
+- **L0–L3 Gateway Telemetry**: streaming `TTFT`/`TPOT` ([#71](https://github.com/UnknownObject777/ratatoskr/issues/71)), decoupled W3C `traceparent` ([#72](https://github.com/UnknownObject777/ratatoskr/issues/72)), `limit - 1` overflow-capped `MetricDef` ([#73](https://github.com/UnknownObject777/ratatoskr/issues/73)), Prometheus `/metrics` ([#59](https://github.com/UnknownObject777/ratatoskr/issues/59)), and optional Linux Beyla/OBI sidecar coexistence ([#76](https://github.com/UnknownObject777/ratatoskr/issues/76)).
 
 ## Architecture & Crates
 
@@ -129,6 +139,10 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#51](https://github.com/UnknownObject777/ratatoskr/issues/51) | MCP Tasks async job extension (`tasks_create`, `tasks_get`, `tasks_cancel`) | `help wanted`, `ready-for-agent` | Unblocked |
 | [#60](https://github.com/UnknownObject777/ratatoskr/issues/60) | Community MCP Server Catalog (`community/mcp-library/`) + schema validator & issue form (no Rust needed!) | `good first issue`, `ready-for-agent` | Unblocked |
 | [#64](https://github.com/UnknownObject777/ratatoskr/issues/64) | Semantic cross-provider `FailureClass` classifier for `TrackHealthRegistry` & failover | `help wanted`, `ready-for-agent` | Unblocked |
+| [#72](https://github.com/UnknownObject777/ratatoskr/issues/72) | Decouple W3C `traceparent`/`tracestate` propagation across dual planes, bridge & `429` spans | `help wanted`, `ready-for-agent` | Unblocked |
+| [#75](https://github.com/UnknownObject777/ratatoskr/issues/75) | Upgrade OTLP/HTTP export (typed attrs, `gen_ai.*`, `traceidratio`+`error_always`, `/v1/metrics`) | `help wanted`, `ready-for-agent` | Unblocked |
+| [#77](https://github.com/UnknownObject777/ratatoskr/issues/77) | **[Phase-2]** Weighted multi-key & latency-aware adaptive load balancer for Compute Tracks | `help wanted`, `ready-for-agent` | Unblocked |
+| [#79](https://github.com/UnknownObject777/ratatoskr/issues/79) | **[Phase-2]** Federated MCP Gateway aggregator (`vault://` auth injection & per-key tool scoping) | `help wanted`, `ready-for-agent` | Unblocked |
 
 ### Track 2 — Coding Agent Host Adapters (`track/adapters`)
 
@@ -151,6 +165,8 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#56](https://github.com/UnknownObject777/ratatoskr/issues/56) | Scoped Gateway Virtual Keys (model allowlist, scene lock & daily budget cap) | `help wanted`, `ready-for-agent` | Unblocked |
 | [#68](https://github.com/UnknownObject777/ratatoskr/issues/68) | Inbound HTTP hygiene middleware (duplicate headers, `trusted_proxies`, limits & `nosniff`) | `help wanted`, `ready-for-agent` | Unblocked |
 | [#69](https://github.com/UnknownObject777/ratatoskr/issues/69) | Coalescing atomic validate-before-swap hot-reload for Casbin policy & local JWKS | `help wanted`, `ready-for-agent` | Unblocked |
+| [#76](https://github.com/UnknownObject777/ratatoskr/issues/76) | Percent-decoded query/header telemetry redaction & optional Linux Beyla/OBI sidecar pack | `good first issue`, `ready-for-agent` | Unblocked |
+| [#80](https://github.com/UnknownObject777/ratatoskr/issues/80) | **[Phase-2]** Hierarchical `Org / Team / Key` budget policies with soft alerts & hard caps | `help wanted`, `ready-for-agent` | Blocked by `#56` |
 
 ### Track 4 — Prompt Caching & System-1 Adaptive Routing (`track/compiler-cache`)
 
@@ -159,6 +175,7 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#57](https://github.com/UnknownObject777/ratatoskr/issues/57) | Explicit Prompt Cache breakpoint planner (`cache_control` & `X-Prefix-Cache-Key`) | `good first issue`, `ready-for-agent` | Unblocked |
 | [#58](https://github.com/UnknownObject777/ratatoskr/issues/58) | Pluggable System-1 prefill decision router hook with strict Fail-Open timeout | `help wanted`, `ready-for-agent` | Unblocked |
 | [#65](https://github.com/UnknownObject777/ratatoskr/issues/65) | Capability-driven param compatibility gate (`X-Gateway-Dropped-Params`) backed by `ModelPricingCatalog` | `help wanted`, `ready-for-agent` | Unblocked |
+| [#78](https://github.com/UnknownObject777/ratatoskr/issues/78) | **[Phase-2]** Classification-safe Semantic Cache (exact hash + cosine similarity via `gw-memory`) | `help wanted`, `ready-for-agent` | Unblocked |
 
 ### Track 5 — Evals, Observability, DX & Packaging (`track/eval-dx`)
 
@@ -174,8 +191,11 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#62](https://github.com/UnknownObject777/ratatoskr/issues/62) | Loopback-only declarative `MockRule` offline responder & fault hook (`X-Gateway-Mocked`) | `good first issue`, `ready-for-agent` | Unblocked |
 | [#63](https://github.com/UnknownObject777/ratatoskr/issues/63) | `gw validate` offline config & policy security linter with negative security fixtures | `good first issue`, `ready-for-agent` | Unblocked |
 | [#67](https://github.com/UnknownObject777/ratatoskr/issues/67) | Controllable loopback MCP chaos server harness (`mcpchaos`) with `rmcp` self-check | `help wanted`, `ready-for-agent` | Unblocked |
+| [#71](https://github.com/UnknownObject777/ratatoskr/issues/71) | Streaming `TTFT`, `TPOT/ITL` & `gw_overhead_us` timings in `TelemetryEvent` & `gw report` | `good first issue`, `ready-for-agent` | Unblocked |
+| [#73](https://github.com/UnknownObject777/ratatoskr/issues/73) | Unified `MetricDef` registry, `limit - 1` `otel_metric_overflow` cap & `attributes.select` | `help wanted`, `ready-for-agent` | Unblocked |
+| [#74](https://github.com/UnknownObject777/ratatoskr/issues/74) | Zero-backend `--trace-printer text\|json\|counter` & SQLite telemetry retention pruner | `good first issue`, `ready-for-agent` | Unblocked |
 
-Browse all issues at [GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues).
+Browse all issues at [GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues) (live community arrival log: [#70](https://github.com/UnknownObject777/ratatoskr/issues/70)).
 
 ## Contributing
 

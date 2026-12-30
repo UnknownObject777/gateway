@@ -9,6 +9,7 @@
 - [`acceptance-spec.md`](./acceptance-spec.md)：基于 2026 真实 Agent 会话语料的 **L0–L4 分层验收规范**与本地只读数据飞轮（`scripts/flywheel_ingest.py` → `data/flywheel/`）操作说明。
 - [`architecture-debt-ledger.md`](./architecture-debt-ledger.md)：**架构重构债务棘轮台账**，记录每次运行 `improve-codebase-architecture` 的基线 Commit SHA（`BASELINE_COMMIT`）、非合并提交与代码变更规模统计、采纳的模块深化方案及关联工单/ADR。
 - [`contributor-growth-roadmap.md`](./contributor-growth-roadmap.md)：**开源贡献者吸引与第二批垂直切片路线图**，沉淀自 `maximhq/bifrost` 与 `dadrus/heimdall` 调研，按“5 分钟非 Rust 贡献者 → DX/Agent 玩家 → 硬核 Rust 系统贡献者”三层漏斗组织 10 个零付费 Key 可离线验证的开放工单。
+- [`phase2-bifrost-class-gateway-blueprint.md`](./phase2-bifrost-class-gateway-blueprint.md)：**第二期（M4–M5）总体蓝图**，规划 Bifrost 级生产五件套（自适应负载均衡、语义故障转移、密级隔离语义缓存、分级预算控制、联邦集中鉴权 MCP Gateway）与 Ratatoskr 独有 Agentic 护城河的诚实对照矩阵及开放切片索引（`#39`–`#80`）。
 
 ## 从规划到执行的展开流程
 

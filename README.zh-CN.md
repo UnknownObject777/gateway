@@ -30,7 +30,17 @@ Ratatoskr 将 **控制平面（Control Plane）**（本地 MCP Server、极薄�
 - **双平面安全解耦**：官方原版编码 CLI 保持原生订阅登录态，仅挂载本地 MCP 控制平面；后台自动化 Harness 经无状态算力平面路由与熔断。
 - **零明文凭证与流式脱敏**：从操作系统原生钥匙串解析 `vault://` 引用，基于 Aho-Corasick 在 SSE 跨分块边界实时擦除意外泄露的密钥（替换为 `[GATEWAY_REDACTED_SECRET]`）。
 - **Prefix Cache 守护与工具降级**：锁定 `(模型档位 × 工作流阶段)` 静态前缀桶，动态记忆与 SOP 统一以 `<system-reminder>` 追加到尾部；为轻量 Flash 模型提供强 Schema 虚拟工具与安全宏降级（Tool Lowering）。
-- **Agent-Friendly 开源协作**：覆盖 5 大趋势赛道的 31 个结构化垂直切片 Issue（含无需写 Rust 的 5 分钟首 PR），**零付费 API Key**，全部可通过 `bash ./scripts/check.sh` 纯离线验证。
+- **Agent-Friendly 开源协作**：覆盖 5 大趋势赛道的 41 个结构化垂直切片 Issue（含无需写 Rust 的 5 分钟首 PR），**零付费 API Key**，全部可通过 `bash ./scripts/check.sh` 纯离线验证。
+
+## 第二期愿景（M4–M5）：Bifrost 级生产网关 + Agentic 原生护城河
+
+我们正在一个**零运行时膨胀的 Rust 单二进制**内融合生产级网关五件套与 Harness 感知智能治理（完整设计见[第二期总体蓝图](./docs/plans/phase2-bifrost-class-gateway-blueprint.md)）：
+
+- **自适应负载均衡与智能故障转移**：加权多 Key 池与 EWMA 延迟感知路由（[#77](https://github.com/UnknownObject777/ratatoskr/issues/77)）、跨厂商语义 `FailureClass`（[#64](https://github.com/UnknownObject777/ratatoskr/issues/64)）与参数兼容门（[#65](https://github.com/UnknownObject777/ratatoskr/issues/65)）。
+- **双层缓存（前缀 + 语义）**：锁定静态 `(tier × scene)` 前缀桶（[#57](https://github.com/UnknownObject777/ratatoskr/issues/57)）并叠加按密级与角色严格隔离的语义缓存（[#78](https://github.com/UnknownObject777/ratatoskr/issues/78)），杜绝 `secret_L3` 跨租户泄露。
+- **集中鉴权与分级预算控制**：受限虚拟密钥（[#56](https://github.com/UnknownObject777/ratatoskr/issues/56)）、`Org → Team → Key` 软告警与硬顶拦截（[#80](https://github.com/UnknownObject777/ratatoskr/issues/80)）、入站 HTTP 卫生护栏（[#68](https://github.com/UnknownObject777/ratatoskr/issues/68)）与 Casbin/JWKS 原子热重载（[#69](https://github.com/UnknownObject777/ratatoskr/issues/69)）。
+- **联邦集中鉴权 MCP Gateway**：统一 `/mcp` 聚合上游 HTTP/STDIO MCP 服务，由 `vault://` 集中代填 Token 并强守“空列表永不回退默认放行”（[#79](https://github.com/UnknownObject777/ratatoskr/issues/79)），联动工具投毒拦截（[#54](https://github.com/UnknownObject777/ratatoskr/issues/54)）与 MCP Tasks（[#51](https://github.com/UnknownObject777/ratatoskr/issues/51)）。
+- **四层网关埋点体系（L0–L3）**：流式 `TTFT`/`TPOT`（[#71](https://github.com/UnknownObject777/ratatoskr/issues/71)）、解耦 W3C `traceparent`（[#72](https://github.com/UnknownObject777/ratatoskr/issues/72)）、`limit - 1` 溢出桶 `MetricDef`（[#73](https://github.com/UnknownObject777/ratatoskr/issues/73)）、Prometheus `/metrics`（[#59](https://github.com/UnknownObject777/ratatoskr/issues/59)）及可选 Linux Beyla/OBI 伴生观测配方（[#76](https://github.com/UnknownObject777/ratatoskr/issues/76)）。
 
 ## 架构与 Crate 划分
 
@@ -129,6 +139,10 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#51](https://github.com/UnknownObject777/ratatoskr/issues/51) | MCP Tasks 异步长耗时任务扩展（`tasks_create` / `tasks_get` / `tasks_cancel`） | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#60](https://github.com/UnknownObject777/ratatoskr/issues/60) | 社区 MCP Server 目录（`community/mcp-library/`）+ 离线 Schema 校验与 Issue 表单（无需 Rust！） | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#64](https://github.com/UnknownObject777/ratatoskr/issues/64) | 跨厂商语义 `FailureClass` 故障分类器与智能熔断切换 | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#72](https://github.com/UnknownObject777/ratatoskr/issues/72) | 解耦 W3C `traceparent`/`tracestate` 并贯通双平面、桥接插件与 `429` Span | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#75](https://github.com/UnknownObject777/ratatoskr/issues/75) | 升级 OTLP/HTTP 导出（类型化属性、`gen_ai.*`、`traceidratio`+`error_always`、`/v1/metrics`） | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#77](https://github.com/UnknownObject777/ratatoskr/issues/77) | **[第二期]** 加权多 Key 池与 EWMA 延迟感知自适应负载均衡 | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#79](https://github.com/UnknownObject777/ratatoskr/issues/79) | **[第二期]** 联邦集中鉴权 MCP 聚合网关（`vault://` 代填与按 Key 工具最小授权） | `help wanted`, `ready-for-agent` | 可直接认领 |
 
 ### 赛道 2 — 多宿主 Coding Agent 纳管（`track/adapters`）
 
@@ -151,6 +165,8 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#56](https://github.com/UnknownObject777/ratatoskr/issues/56) | 受限网关虚拟密钥（模型白名单、场景锁与日预算上限） | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#68](https://github.com/UnknownObject777/ratatoskr/issues/68) | 入站 HTTP 卫生护栏（重复头拒绝、`trusted_proxies`、体量/并发限制与 `nosniff`） | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#69](https://github.com/UnknownObject777/ratatoskr/issues/69) | Casbin 策略与本地 JWKS 防抖原子 Validate-Before-Swap 热重载 | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#76](https://github.com/UnknownObject777/ratatoskr/issues/76) | 百分号解码 Query/Header 遥测脱敏与可选 Linux Beyla/OBI Sidecar 配置包 | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#80](https://github.com/UnknownObject777/ratatoskr/issues/80) | **[第二期]** `Org / Team / Key` 分级预算控制、软告警与硬顶 `429` 拦截 | `help wanted`, `ready-for-agent` | 阻塞于 `#56` |
 
 ### 赛道 4 — Prompt Caching 与 System-1 自适应路由（`track/compiler-cache`）
 
@@ -159,6 +175,7 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#57](https://github.com/UnknownObject777/ratatoskr/issues/57) | 显式 Prompt Cache 断点规划器（`cache_control` 与 `X-Prefix-Cache-Key`） | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#58](https://github.com/UnknownObject777/ratatoskr/issues/58) | 可插拔 System-1 Prefill 决策路由钩子与严格 `Fail-Open` 超时降级 | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#65](https://github.com/UnknownObject777/ratatoskr/issues/65) | 基于 `ModelPricingCatalog` 的能力驱动参数兼容门（`X-Gateway-Dropped-Params`） | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#78](https://github.com/UnknownObject777/ratatoskr/issues/78) | **[第二期]** 密级与角色严格隔离的语义缓存（精确哈希 + 复用 `gw-memory` 余弦相似度） | `help wanted`, `ready-for-agent` | 可直接认领 |
 
 ### 赛道 5 — 评测、可观测性、工程体验与打包（`track/eval-dx`）
 
@@ -174,8 +191,11 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#62](https://github.com/UnknownObject777/ratatoskr/issues/62) | 仅限环回的声明式 `MockRule` 离线响应与故障注入（`X-Gateway-Mocked`） | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#63](https://github.com/UnknownObject777/ratatoskr/issues/63) | `gw validate` 离线配置与策略安全 Linter 及负向安全夹具 | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#67](https://github.com/UnknownObject777/ratatoskr/issues/67) | 可控环回 MCP 混沌测试服务端（`mcpchaos`）与 `rmcp` 自检 | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#71](https://github.com/UnknownObject777/ratatoskr/issues/71) | 流式 `TTFT`、`TPOT/ITL` 与 `gw_overhead_us` 阶段耗时接入 `TelemetryEvent` 与 `gw report` | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#73](https://github.com/UnknownObject777/ratatoskr/issues/73) | 统一 `MetricDef` 注册表、`limit - 1` `otel_metric_overflow` 溢出桶与 `attributes.select` | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#74](https://github.com/UnknownObject777/ratatoskr/issues/74) | 零后端 `--trace-printer text\|json\|counter` 与 SQLite 遥测留存清理 | `good first issue`, `ready-for-agent` | 可直接认领 |
 
-浏览全部工单：[GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues)。
+浏览全部工单：[GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues)（野生 Agent 与社区来访雷达：[#70](https://github.com/UnknownObject777/ratatoskr/issues/70)）。
 
 ## 参与贡献
 

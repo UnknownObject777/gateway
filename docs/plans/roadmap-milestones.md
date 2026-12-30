@@ -70,3 +70,22 @@
 - [x] **企业级合规治理与基准评测套件（`gw-enterprise` + `gw-bench` / `Agentic-Gateway-Bench`）**
   - 嵌入 `Casbin` 实现 `项目密级 × 人员角色 × 看板阶段`（及出口模式）三维配额与出境硬拦截，上线出站标识符可逆替换与入站 SSE 滑动窗口实时还原沙箱（`Reversible Pseudonymization`），接入 OIDC/SSO 与 OpenTelemetry（OTLP/HTTP 对接 Jaeger）。
   - 构建 `Agentic-Gateway-Bench` 开源基准套件（`gw bench`），完成 L3 Shadow Replay 分流评测、外骨骼增益对照（实验 A）、混沌上游抗压（实验 B）与高并发密级治理压测（实验 C），并随中英双语 6 标签页 `@gateway/console` SPA 单二进制嵌入交付。
+
+---
+
+## Milestone 4 (M4)：生产级负载均衡、智能故障转移、多协议入口与四层埋点底座（规划中 / 社区开放）
+
+完整蓝图见 [`phase2-bifrost-class-gateway-blueprint.md`](./phase2-bifrost-class-gateway-blueprint.md)。
+
+- [ ] **加权多 Key 负载均衡与语义故障转移**：`WeightedKeySelector` + EWMA 延迟感知选轨（`#77`）、跨厂商语义 `FailureClass`（`#64`）、参数兼容门 `X-Gateway-Dropped-Params`（`#65`）、多协议 `/v1/messages`（`#48`）与 `/v1/responses`（`#49`）。
+- [ ] **零信任入口与热重载**：Scoped Virtual Keys（`#56`）、ZDR 强制策略（`#55`）、入站 HTTP 卫生护栏（`#68`）、Casbin/JWKS 防抖原子热重载（`#69`）。
+- [ ] **L0–L3 网关埋点体系**：流式 `TTFT`/`TPOT`/`gw_overhead_us`（`#71`）、解耦 W3C `traceparent`（`#72`）、统一 `MetricDef` 与 `otel_metric_overflow` 溢出桶（`#73`）、`--trace-printer` 与留存清理（`#74`）、OTLP 类型化属性/`gen_ai.*`/采样器（`#75`）、百分号解码脱敏与可选 Linux Beyla/OBI Sidecar 配置包（`#76`）、Prometheus `GET /metrics`（`#59`）。
+- [ ] **开源增长与零 Key 体验**：社区 MCP 目录（`#60`）、贡献者上手套件（`#61`）、环回 `MockRule`（`#62`）、`gw validate` 离线安全 Linter（`#63`）、零污染 `gw launch`（`#66`）、`mcpchaos` 测试服务端（`#67`）及多宿主 `gw attach` 矩阵（`#41`–`#43`, `#47`, `#52`, `#53`）。
+
+---
+
+## Milestone 5 (M5)：联邦集中鉴权 MCP Gateway、密级语义缓存与分级预算控制（规划中 / 社区开放）
+
+- [ ] **联邦集中鉴权 MCP Gateway**：上游 HTTP/STDIO MCP 聚合路由、命名空间隔离、`vault://` 集中代填鉴权与“空列表永不回退默认放行”工具授权策略（`#79`），联动工具投毒拦截（`#54`）、MCP Tasks 异步扩展（`#51`）与 A2A Agent Card（`#50`）。
+- [ ] **双层缓存（前缀 + 语义）**：显式 `cache_control` 断点规划与 `X-Prefix-Cache-Key`（`#57`），叠加按 `Classification Sluice` 与角色严格分区的语义缓存（精确哈希 + 复用 `gw-memory` 余弦相似度，`#78`）。
+- [ ] **分级预算控制**：承接 `#56` 的 `Org → Team → Key / Agent` 分级预算策略、80% 软告警与硬顶 `429` 拦截（`#80`）。
