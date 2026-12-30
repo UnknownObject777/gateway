@@ -1,0 +1,48 @@
+name: Community Onboarding
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  greet:
+    name: Greet External Contributors & Agents
+    if: github.actor != github.repository_owner && github.event.sender.type == 'User'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post onboarding note on new issue or PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const isPR = context.eventName === 'pull_request_target';
+            const body = isPR
+              ? [
+                  `Thanks for opening a PR on **Ratatoskr**, @${context.actor}!`,
+                  '',
+                  'Before merge, maintainers will verify:',
+                  '- Scope stays focused on one cohesive vertical slice / issue.',
+                  '- Zero plaintext secrets, tokens, private IPs, or personal paths.',
+                  '- Offline parity checks pass: `bash ./scripts/check.sh --only-governance`, `--only-rust`, and `--only-node` (when applicable).',
+                  '- Matching `docs/architecture/` file is updated if a public contract changed.',
+                  '',
+                  'See [CONTRIBUTING.md](https://github.com/UnknownObject777/ratatoskr/blob/main/CONTRIBUTING.md) for full details.',
+                ].join('\n')
+              : [
+                  `Thanks for opening an issue on **Ratatoskr**, @${context.actor}!`,
+                  '',
+                  'A maintainer will triage this shortly. If you want to pick up an already-scoped task right away, check our offline-verifiable [`ready-for-agent` board](https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3Aready-for-agent).',
+                ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

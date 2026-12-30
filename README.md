@@ -1,20 +1,38 @@
+<div align="center">
+
 # Ratatoskr
 
-> Named after **Ratatoskr**, the swift squirrel messenger darting up and down Yggdrasil between realms — a dual-plane Agentic AI Gateway ferrying messages, tools, and memory safely between your coding agents and upstream LLMs.
+**A dual-plane Agentic AI Gateway written in Rust (`Axum` + `Tokio`).**
 
-Written in Rust (`Axum` + `Tokio` single binary) with a thin `dsh` harness bridge and an embedded bilingual Svelte console (`zh-CN` / `en`).
+Named after **Ratatoskr**, the swift squirrel messenger darting up and down Yggdrasil between realms — ferrying messages, tools, and memory safely between your coding agents and upstream LLMs.
+
+[**English**](./README.md) · [**简体中文**](./README.zh-CN.md)
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
+[![Release](https://img.shields.io/github/v/release/UnknownObject777/ratatoskr?include_prereleases&label=release)](https://github.com/UnknownObject777/ratatoskr/releases)
 [![Open Tasks](https://img.shields.io/github/issues/UnknownObject777/ratatoskr/ready-for-agent?label=ready-for-agent&color=0E8A16)](https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3Aready-for-agent)
 [![Good First Issues](https://img.shields.io/github/issues/UnknownObject777/ratatoskr/good%20first%20issue?label=good%20first%20issue&color=7057ff)](https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
+[![Help Wanted](https://img.shields.io/github/issues/UnknownObject777/ratatoskr/help%20wanted?label=help%20wanted&color=008672)](https://github.com/UnknownObject777/ratatoskr/issues?q=is%3Aopen+label%3A%22help+wanted%22)
 
-It separates **Control Plane** (MCP Server, Kanban leases, skills, memory sluice, approvals) from **Compute Plane** (stateless streaming LLM proxy, secret redaction, capability-adaptive tool compilation, runtime guards, enterprise governance), so coding agents can work safely across verified and untrusted upstream tracks without leaking credentials or blowing up prompt cache.
+</div>
+
+---
+
+Ratatoskr separates the **Control Plane** (local MCP Server, Thin Kanban leases, `SKILL.md` index, memory sluice, approvals) from the **Compute Plane** (stateless streaming LLM proxy, OS-keychain secret resolution, streaming secret redaction, capability-adaptive tool compilation, runtime guards, and enterprise governance). Coding agents can work safely across verified and untrusted upstream tracks without leaking credentials or breaking prompt cache.
 
 ![Agentic AI Gateway Architecture](./docs/assets/architecture-overview.jpg)
 
-> **Status: M0–M3 & M2.5 (bilingual i18n) complete.** Built and tested heavily with autonomous coding agents. External contributors and free-range AI agents: start with [`AGENTS.md`](./AGENTS.md) and [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+> **Status: `v0.1.0` — M0–M3 & M2.5 (bilingual `en` / `zh-CN` i18n) complete.** Built and tested heavily with autonomous coding agents. External contributors and free-range AI agents: start with [`AGENTS.md`](./AGENTS.md) and [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 
-## What It Ships
+## Why Ratatoskr?
+
+- **Single Rust Binary, Zero Runtime Bloat**: `Axum` + `Tokio` core (`unsafe_code = "forbid"`), embedded SQLite (`FTS5` + pure-Rust cosine rerank), and an embedded bilingual Svelte console (`zh-CN` / `en`).
+- **Dual-Plane Safety**: Official coding CLIs keep their native subscription logins and only mount Ratatoskr's local MCP Control Plane; background harnesses route through the stateless Compute Plane proxy.
+- **Zero-Plaintext Vault & Streaming Redaction**: Resolves `vault://` references from the OS keychain and scrubs leaked secrets in real time across SSE chunk boundaries (`[GATEWAY_REDACTED_SECRET]`).
+- **Prefix-Cache Protection & Tool Lowering**: Keeps static `(tier × scene)` prefixes locked, appends dynamic memories/SOPs at the tail as `<system-reminder>`, and lowers virtual tools for smaller Flash models.
+- **Agent-Friendly Open Source**: 21 structured vertical-slice issues across 5 tracks — **zero paid API keys required**, all verifiable offline via `bash ./scripts/check.sh`.
+
+## Architecture & Crates
 
 | Plane / Crate | Responsibility |
 | :--- | :--- |
@@ -35,7 +53,7 @@ It separates **Control Plane** (MCP Server, Kanban leases, skills, memory sluice
 
 ## Console Previews
 
-| Dark Mode (M3 Release) | Bilingual `zh-CN` Console |
+| Dark Mode (`v0.1.0`) | Bilingual `zh-CN` Console |
 | :---: | :---: |
 | ![Dark Mode Console](./docs/assets/e2e/issue-27-m3-release-dark-e2e.png) | ![Chinese Console](./docs/assets/e2e/issue-31-i18n-console-zh.png) |
 
@@ -82,12 +100,13 @@ On Windows PowerShell, run `./scripts/check.ps1`.
 
 ## Agent-Friendly Repository Layout
 
-This repo is structured so autonomous coding agents can navigate and contribute safely without reading the whole tree:
+This repo is structured so autonomous coding agents and new contributors can navigate and contribute safely without reading the whole tree:
 
 - [`AGENTS.md`](./AGENTS.md) — Single source of truth (`CLAUDE.md` imports `@AGENTS.md`)
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) — External contributor & free-range agent rules
 - [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) — Security, error handling, and module-seam conventions
 - [`GLOSSARY.md`](./GLOSSARY.md) — Ubiquitous domain terminology
+- [`CHANGELOG.md`](./CHANGELOG.md) — Release history (`v0.1.0`)
 - [`docs/README.md`](./docs/README.md) — Index for `research/`, `adr/`, `plans/`, `architecture/`, `agents/`, and `assets/`
 - [`docs/plans/roadmap-milestones.md`](./docs/plans/roadmap-milestones.md) — Full M0–M3 + M2.5 delivery history
 - [`docs/plans/architecture-debt-ledger.md`](./docs/plans/architecture-debt-ledger.md) — Automated refactoring ratchet (`BASELINE_COMMIT`)
@@ -148,18 +167,10 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 
 Browse all issues at [GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues).
 
+## Contributing
+
+Human developers and autonomous coding agents (Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Cursor, OpenHands, etc.) are all welcome. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`.github/PULL_REQUEST_TEMPLATE.md`](./.github/PULL_REQUEST_TEMPLATE.md).
+
 ## License
 
 Licensed under the [Apache License 2.0](./LICENSE) (matching `Cargo.toml`).
-
----
-
-## 中文简介
-
-**Ratatoskr** 取名自北欧神话中在世界树上下穿梭传话的松鼠，是一个用 Rust（`Axum` + `Tokio`）编写的双平面 Agent 网关，单二进制交付（CLI 仍为 `gw`），配套轻量 `dsh` 桥接插件和中英双语 Svelte 控制台（`zh-CN` / `en`）：
-
-- **控制平面（`gw-mcp`）**：本地 MCP 服务、极薄看板（Thin Kanban）租约状态机、`SKILL.md` 索引、归档日志读取与密级记忆水闸。
-- **算力平面（`gw-proxy`）**：无状态流式 LLM 代理、OpenAI/Anthropic/Gemini 无损协议归一化、`vault://` 零明文钥匙串解析与入站响应脱敏、面向模型能力的上下文编译器（护住 Prefix Cache）以及运行时护栏。
-- **治理与评测（`gw-memory` / `gw-bots` / `gw-enterprise` / `gw-bench`）**：双层混合记忆、5 类后台拾荒 Bot（需人工审批）、Casbin 三维配额、OIDC/SSO、SSE 可逆假名化与 `Agentic-Gateway-Bench` 评测套件。
-
-当前 M0–M3 与 M2.5（双语化）均已落地；欢迎人类开发者和各类编码 Agent 按 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 与 `./scripts/check.sh` 参与贡献。
