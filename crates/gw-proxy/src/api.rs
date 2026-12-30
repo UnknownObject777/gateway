@@ -161,61 +161,44 @@ async fn handle_transition_kanban_card(
     }
 
     if was_review_rejected {
-        let reason = state
-            .redactor
-            .redact(raw_reason.as_deref().unwrap_or("AI review rejected"));
         if let Some(bus) = state.active_bot_events() {
-            bus.publish_non_blocking(GatewayRuntimeEvent::KanbanReviewRejected {
-                card_id: card.id.clone(),
-                classification: card.classification,
-                rejection_count: card.review_rejections,
-                reason: reason.clone(),
-            });
+            bus.publish_non_blocking(GatewayRuntimeEvent::kanban_review_rejected(
+                &card.id,
+                card.classification,
+                card.review_rejections,
+                raw_reason.as_deref(),
+                &state.redactor,
+            ));
         }
         if let Some(ref worker) = state.sleep_worker {
-            let _ = worker.enqueue_non_blocking(DistillationEvent::ReviewRejected {
-                project_id: "default".to_string(),
-                classification: card.classification,
-                scene: Some(card.scene),
-                card_title: state.redactor.redact(&card.title),
-                rejection_reason: reason.clone(),
-                recommended_fix: reason,
-                anchor_paths: Vec::new(),
-                rejected_at_ms: card.updated_at_ms,
-            });
+            let _ = worker.enqueue_non_blocking(DistillationEvent::kanban_review_rejected(
+                card.classification,
+                card.scene,
+                &card.title,
+                raw_reason.as_deref(),
+                card.updated_at_ms,
+                &state.redactor,
+            ));
         }
     } else if card.column_state == KanbanColumn::Done {
-        let wt = state.redactor.redact(
-            prev_wt
-                .as_deref()
-                .or(card.lease_worktree_id.as_deref())
-                .unwrap_or("default"),
-        );
+        let resolved_wt = prev_wt.as_deref().or(card.lease_worktree_id.as_deref());
         if let Some(bus) = state.active_bot_events() {
-            bus.publish_non_blocking(GatewayRuntimeEvent::KanbanCardCompleted {
-                card_id: card.id.clone(),
-                worktree_id: wt,
-                branch_name: None,
-                batch_id: "default".to_string(),
-                classification: card.classification,
-            });
+            bus.publish_non_blocking(GatewayRuntimeEvent::kanban_card_completed(
+                &card.id,
+                resolved_wt,
+                card.classification,
+                &state.redactor,
+            ));
         }
         if let Some(ref worker) = state.sleep_worker {
-            let resolution = raw_reason
-                .as_deref()
-                .map(|s| state.redactor.redact(s))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| state.redactor.redact(&card.title));
-            let _ = worker.enqueue_non_blocking(DistillationEvent::CardCompleted {
-                project_id: "default".to_string(),
-                classification: card.classification,
-                scene: Some(card.scene),
-                card_title: state.redactor.redact(&card.title),
-                resolution_summary: resolution,
-                pitfall_notes: None,
-                anchor_paths: Vec::new(),
-                completed_at_ms: card.updated_at_ms,
-            });
+            let _ = worker.enqueue_non_blocking(DistillationEvent::kanban_card_completed(
+                card.classification,
+                card.scene,
+                &card.title,
+                raw_reason.as_deref(),
+                card.updated_at_ms,
+                &state.redactor,
+            ));
         }
     }
 

@@ -184,6 +184,27 @@ impl TrackHealthRegistry {
         }
     }
 
+    /// Atomically reconciles all persisted `route_policy` overrides, clearing `priority_override`
+    /// and `demoted` on registered tracks absent from `overrides` while preserving live circuit state.
+    pub fn reconcile_route_overrides<I>(&self, overrides: I)
+    where
+        I: IntoIterator<Item = (String, Option<u32>, bool)>,
+    {
+        if let Ok(mut guard) = self.tracks.write() {
+            for entry in guard.values_mut() {
+                entry.priority_override = None;
+                entry.demoted = false;
+            }
+            for (track_id, priority_override, demoted) in overrides {
+                let entry = guard
+                    .entry(track_id.clone())
+                    .or_insert_with(|| TrackHealth::new(track_id));
+                entry.priority_override = priority_override;
+                entry.demoted = demoted;
+            }
+        }
+    }
+
     /// Checks whether `track_id` is configured and either healthy/degraded or past its cooldown window.
     #[must_use]
     pub fn is_available(&self, track_id: &str) -> bool {

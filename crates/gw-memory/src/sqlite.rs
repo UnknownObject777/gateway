@@ -311,8 +311,10 @@ impl MemoryBackend for SqliteMemoryStore {
         &'a self,
         now_ms: i64,
         completed_branches: &'a [String],
+        completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, u64> {
         let branches: Vec<String> = completed_branches.to_vec();
+        let worktrees: Vec<String> = completed_worktrees.to_vec();
         Box::pin(async move {
             self.run_blocking(move |conn| {
                 let tx = conn
@@ -335,6 +337,18 @@ impl MemoryBackend for SqliteMemoryStore {
                             params![branch.trim()],
                         )
                         .map_err(|err| MemoryError::Sqlite(format!("prune branch blackboard: {err}")))?;
+                    count = count.saturating_add(u64::try_from(archived).unwrap_or(0));
+                }
+                for worktree in &worktrees {
+                    if worktree.trim().is_empty() {
+                        continue;
+                    }
+                    let archived = tx
+                        .execute(
+                            "UPDATE blackboard_entries SET archived = 1 WHERE archived = 0 AND worktree_id = ?1",
+                            params![worktree.trim()],
+                        )
+                        .map_err(|err| MemoryError::Sqlite(format!("prune worktree blackboard: {err}")))?;
                     count = count.saturating_add(u64::try_from(archived).unwrap_or(0));
                 }
                 tx.commit()

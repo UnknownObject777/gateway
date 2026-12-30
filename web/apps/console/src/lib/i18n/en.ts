@@ -236,6 +236,18 @@ export const en = {
       pending: 'pending',
       approved: 'approved',
       rejected: 'rejected'
+    },
+    memoryKind: {
+      pitfall: 'pitfall',
+      dicl_exemplar: 'dicl_exemplar',
+      tutor_profile: 'tutor_profile'
+    },
+    botKind: {
+      flywheel_eval: 'flywheel_eval',
+      sre_finops: 'sre_finops',
+      skill_smith: 'skill_smith',
+      secops_auditor: 'secops_auditor',
+      memory_gardener: 'memory_gardener'
     }
   },
   m3: {
@@ -299,10 +311,20 @@ export const en = {
       canScavengeReady: 'can_scavenge: ready',
       canScavengeDeferred: 'can_scavenge: deferred',
       disabledBadge: 'disabled',
+      inflightRequestsTemplate: 'inflight_requests: {count}',
+      droppedEventsTemplate: 'dropped_events: {count}',
+      queuedEventsTemplate: 'queued_events: {count}',
+      pendingProposalsTemplate: 'pending_proposals: {count}',
       allBots: 'All Bots',
       selectBotAriaLabel: 'Select Scavenger Bot',
       runCycleButton: 'Run Scavenger Cycle',
       morningBriefBadge: 'Morning Brief',
+      briefPrunedBlackboardTemplate: 'pruned_blackboard: {count}',
+      briefStaleMemoriesTemplate: 'stale_memories: {count}',
+      briefCompletedCardsTemplate: 'completed_cards: {count}',
+      briefPendingProposalsTemplate: 'pending_proposals: {count}',
+      briefAlerts24hTemplate: 'alerts_24h: {count}',
+      briefBrokenAnchorsTemplate: 'broken_anchors: {paths}',
       queueHeadingTemplate: 'Proposal Ack Queue ({count})',
       filterStatusAriaLabel: 'Filter proposal status',
       allProposals: 'All Proposals',
@@ -347,6 +369,7 @@ export const en = {
       emptyQuotas: 'No 3D quota rules configured.',
       quotaProgressAriaTemplate: 'Token quota usage for {role} {classification} {scene}',
       benchHeading: 'Agentic-Gateway-Bench',
+      benchSummaryGroup: 'summary',
       benchUnavailableBadge: 'Bench runner unavailable',
       benchPassed: 'passed',
       benchFailed: 'failed',

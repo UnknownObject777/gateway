@@ -6,12 +6,13 @@ use gw_core::{
     CoreError, TelemetrySink, TelemetrySnapshot, TrackCircuitState, TrackHealth,
     TELEMETRY_SCHEMA_SQL,
 };
-use gw_vault::{CredentialBroker, SecretRedactor, VaultUri};
+use gw_vault::{SecretRedactor, VaultUri};
 use rusqlite::Connection;
 
 use crate::cli::ReportArgs;
 use crate::error::CliError;
-use crate::serve::{broker_options_from_config, load_gateway_config};
+use crate::serve::load_gateway_config;
+use crate::vault_bootstrap::bootstrap_cli_vault;
 
 /// Supported human-readable terminal report languages for `gw-cli`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,45 +57,40 @@ fn parse_cli_lang_token(raw: &str, source: &str) -> Result<CliLang, CliError> {
 
 /// Runs `gw report` writing either JSON or human-readable terminal report to `out`.
 pub(crate) fn run_report<W: Write>(args: &ReportArgs, out: &mut W) -> Result<(), CliError> {
+    let config = load_gateway_config(None).unwrap_or_default();
+    run_report_with_config(args, &config, out)
+}
+
+pub(crate) fn run_report_with_config<W: Write>(
+    args: &ReportArgs,
+    config: &gw_core::GatewayConfig,
+    out: &mut W,
+) -> Result<(), CliError> {
     let env_lang = std::env::var("GW_LANG").ok();
     let lang = resolve_cli_lang(args.lang.as_deref(), env_lang.as_deref())?;
     let snapshot = load_report_snapshot(&args.db)?;
-    let rendered = if args.json {
+    let redactor = build_report_redactor_for_config(config, &snapshot);
+    let raw = if args.json {
         format_json_report(&snapshot)?
     } else {
-        let redactor = build_report_redactor(&snapshot);
-        redact_report(
-            &format_terminal_report_with_lang(&snapshot, lang),
-            &redactor,
-        )
+        format_terminal_report_with_lang(&snapshot, lang)
     };
+    let rendered = redact_report(&raw, &redactor);
     writeln!(out, "{rendered}")?;
     out.flush()?;
     Ok(())
 }
 
-fn build_report_redactor(snapshot: &TelemetrySnapshot) -> std::sync::Arc<SecretRedactor> {
-    let redactor = std::sync::Arc::new(SecretRedactor::new());
-    let config = load_gateway_config(None).unwrap_or_default();
-    let broker = CredentialBroker::with_keyring(
-        std::sync::Arc::clone(&redactor),
-        broker_options_from_config(&config),
-    );
-
-    for track in &config.tracks {
-        let _ = broker.resolve_with_source(&track.api_key_ref);
-    }
-    for key_name in config.vault.env_mappings.keys() {
-        if let Ok(uri) = VaultUri::parse(&format!("vault://{key_name}")) {
-            let _ = broker.resolve_with_source(&uri.to_string());
-        }
-    }
+fn build_report_redactor_for_config(
+    config: &gw_core::GatewayConfig,
+    snapshot: &TelemetrySnapshot,
+) -> std::sync::Arc<SecretRedactor> {
+    let (redactor, broker) = bootstrap_cli_vault(config, None);
     for track in &snapshot.tracks {
         if let Ok(uri) = VaultUri::parse(&format!("vault://{}", track.track_id)) {
             let _ = broker.resolve_with_source(&uri.to_string());
         }
     }
-
     redactor
 }
 

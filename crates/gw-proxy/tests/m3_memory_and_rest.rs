@@ -17,7 +17,7 @@ use gw_memory::{
     DeterministicHashEmbedder, MemoryBackend, MemoryKind, RecordMemoryInput, SleepCycleWorker,
     SqliteMemoryStore,
 };
-use gw_proxy::{BenchRunnerHook, BotsProxyHandle, ProxyRuntime, ProxyState};
+use gw_proxy::{BenchHookError, BenchRunnerHook, BotsProxyHandle, ProxyRuntime, ProxyState};
 use gw_vault::{
     CredentialBroker, CredentialBrokerOptions, InMemorySecretProvider, SecretRedactor,
     REDACTION_MARKER,
@@ -37,10 +37,19 @@ impl BenchRunnerHook for FakeBenchRunner {
     fn run_suite(
         &self,
         suite: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Value, BenchHookError>> + Send + '_>> {
         Box::pin(async move {
+            let resolved = suite.unwrap_or_else(|| "all".to_string());
+            if !matches!(
+                resolved.as_str(),
+                "all" | "triage" | "exp-a" | "exp-b" | "exp-c"
+            ) {
+                return Err(BenchHookError::InvalidSuite(format!(
+                    "unknown benchmark suite '{resolved}'"
+                )));
+            }
             Ok(json!({
-                "suite": suite.unwrap_or_else(|| "all".to_string()),
+                "suite": resolved,
                 "executed": true
             }))
         })
@@ -464,12 +473,13 @@ async fn m3_loopback_rest_endpoints_memory_matrix_and_route_override_demotion() 
     assert_eq!(run_bots.status(), StatusCode::OK);
 
     let run_bench = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/api/bench/run")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({"suite": "routing"}).to_string()))
+                .body(Body::from(json!({"suite": "exp-c"}).to_string()))
                 .unwrap(),
         )
         .await
@@ -477,7 +487,29 @@ async fn m3_loopback_rest_endpoints_memory_matrix_and_route_override_demotion() 
     assert_eq!(run_bench.status(), StatusCode::OK);
     let bench_json: Value =
         serde_json::from_slice(&to_bytes(run_bench.into_body(), 16 * 1024).await.unwrap()).unwrap();
-    assert_eq!(bench_json["report"]["suite"], "routing");
+    assert_eq!(bench_json["report"]["suite"], "exp-c");
+
+    let invalid_bench = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/bench/run")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"suite": "nonexistent_suite"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_bench.status(), StatusCode::BAD_REQUEST);
+    let invalid_bench_json: Value = serde_json::from_slice(
+        &to_bytes(invalid_bench.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(invalid_bench_json["error"]["code"], "invalid_argument");
 
     ha.abort();
     hb.abort();

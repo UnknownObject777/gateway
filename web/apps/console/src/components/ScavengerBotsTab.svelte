@@ -13,6 +13,7 @@
   } from '../lib/api.js';
   import {
     buildProposalApprovalCardLabels,
+    formatBotKind,
     formatMessage,
     getCatalog,
     type ConsoleLocale
@@ -40,11 +41,18 @@
 
   const botOptions = $derived([
     { value: '', label: t.allBots },
-    { value: 'flywheel_eval', label: 'flywheel_eval' },
-    { value: 'sre_finops', label: 'sre_finops' },
-    { value: 'skill_smith', label: 'skill_smith' },
-    { value: 'secops_auditor', label: 'secops_auditor' },
-    { value: 'memory_gardener', label: 'memory_gardener' }
+    ...(
+      [
+        'flywheel_eval',
+        'sre_finops',
+        'skill_smith',
+        'secops_auditor',
+        'memory_gardener'
+      ] as const
+    ).map((bot) => ({
+      value: bot,
+      label: formatBotKind(locale, bot)
+    }))
   ]);
 
   const statusFilterOptions = $derived([
@@ -166,13 +174,19 @@
           {/if}
         </div>
         <div class="flex flex-wrap items-center gap-4 text-[0.75rem] font-mono text-base-500">
-          <span>inflight_requests: {status?.inflight_requests ?? 0}</span>
-          <span>dropped_events: {status?.dropped_events ?? 0}</span>
+          <span>
+            {formatMessage(t.inflightRequestsTemplate, { count: status?.inflight_requests ?? 0 })}
+          </span>
+          <span>
+            {formatMessage(t.droppedEventsTemplate, { count: status?.dropped_events ?? 0 })}
+          </span>
           {#if status?.queued_events != null}
-            <span>queued_events: {status.queued_events}</span>
+            <span>{formatMessage(t.queuedEventsTemplate, { count: status.queued_events })}</span>
           {/if}
           {#if status?.pending_proposals != null}
-            <span>pending_proposals: {status.pending_proposals}</span>
+            <span>
+              {formatMessage(t.pendingProposalsTemplate, { count: status.pending_proposals })}
+            </span>
           {/if}
         </div>
       </div>
@@ -199,15 +213,37 @@
           <Badge variant="info" pill={false}>{t.morningBriefBadge}</Badge>
         </div>
         <div class="flex flex-wrap items-center gap-4 font-mono text-[0.75rem] text-base-700 dark:text-base-200">
-          <span>pruned_blackboard: {status.latest_morning_brief.pruned_blackboard_entries}</span>
-          <span>stale_memories: {status.latest_morning_brief.stale_memories_marked}</span>
-          <span>completed_cards: {status.latest_morning_brief.completed_cards_processed}</span>
-          <span>pending_proposals: {status.latest_morning_brief.pending_proposals_count}</span>
-          <span>alerts_24h: {status.latest_morning_brief.total_alerts_last_24h}</span>
+          <span>
+            {formatMessage(t.briefPrunedBlackboardTemplate, {
+              count: status.latest_morning_brief.pruned_blackboard_entries
+            })}
+          </span>
+          <span>
+            {formatMessage(t.briefStaleMemoriesTemplate, {
+              count: status.latest_morning_brief.stale_memories_marked
+            })}
+          </span>
+          <span>
+            {formatMessage(t.briefCompletedCardsTemplate, {
+              count: status.latest_morning_brief.completed_cards_processed
+            })}
+          </span>
+          <span>
+            {formatMessage(t.briefPendingProposalsTemplate, {
+              count: status.latest_morning_brief.pending_proposals_count
+            })}
+          </span>
+          <span>
+            {formatMessage(t.briefAlerts24hTemplate, {
+              count: status.latest_morning_brief.total_alerts_last_24h
+            })}
+          </span>
         </div>
         {#if status.latest_morning_brief.broken_anchor_paths.length > 0}
           <div class="font-mono text-[0.75rem] text-base-600 dark:text-base-300">
-            broken_anchors: {status.latest_morning_brief.broken_anchor_paths.join(', ')}
+            {formatMessage(t.briefBrokenAnchorsTemplate, {
+              paths: status.latest_morning_brief.broken_anchor_paths.join(', ')
+            })}
           </div>
         {/if}
       </div>
@@ -279,7 +315,9 @@
           {:else}
             {#each status.recent_runs as run (run.id)}
               <tr class="border-b border-base-100/70 dark:border-base-850/70">
-                <td class="py-2 pr-3 font-mono text-[0.75rem]">{run.bot_kind}</td>
+                <td class="py-2 pr-3 font-mono text-[0.75rem]">
+                  {formatBotKind(locale, run.bot_kind)}
+                </td>
                 <td class="py-2 pr-3">
                   <Badge variant={run.deferred_by_load ? 'warning' : 'success'}>
                     {run.deferred_by_load ? t.stateDeferred : t.stateCompleted}

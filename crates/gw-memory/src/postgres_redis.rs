@@ -392,11 +392,12 @@ impl MemoryBackend for PostgresRedisMemoryStore {
         &'a self,
         now_ms: i64,
         completed_branches: &'a [String],
+        completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, u64> {
         Box::pin(async move {
             let (pruned, affected_batches) = self
                 .pg
-                .prune_blackboard(now_ms, completed_branches)
+                .prune_blackboard(now_ms, completed_branches, completed_worktrees)
                 .await
                 .map_err(|err| self.scrub_backend_error(err))?;
             if let Some(cache) = self.cache.as_ref() {

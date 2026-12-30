@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gw_proxy::BenchRunnerHook;
+use gw_proxy::{BenchHookError, BenchRunnerHook};
 use gw_vault::SecretRedactor;
 use serde_json::Value;
 
@@ -230,11 +230,13 @@ impl BenchRunnerHook for InProcessBenchRunner {
     fn run_suite(
         &self,
         suite: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Value, BenchHookError>> + Send + '_>> {
         Box::pin(async move {
             let parsed_suite = match suite.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 None => BenchSuite::All,
-                Some(raw) => BenchSuite::parse_str(raw).map_err(|err| err.to_string())?,
+                Some(raw) => BenchSuite::parse_str(raw).map_err(|err| {
+                    BenchHookError::InvalidSuite(self.redactor.redact(&err.to_string()))
+                })?,
             };
             let cfg = BenchConfig {
                 suite: parsed_suite,
@@ -243,9 +245,9 @@ impl BenchRunnerHook for InProcessBenchRunner {
             };
             let report = run_bench(&cfg, &self.redactor)
                 .await
-                .map_err(|err| self.redactor.redact(&err.to_string()))?;
+                .map_err(|err| BenchHookError::Execution(self.redactor.redact(&err.to_string())))?;
             let val = serde_json::to_value(&report)
-                .map_err(|err| self.redactor.redact(&err.to_string()))?;
+                .map_err(|err| BenchHookError::Execution(self.redactor.redact(&err.to_string())))?;
             if let Ok(mut guard) = self.latest.write() {
                 *guard = Some(val.clone());
             }

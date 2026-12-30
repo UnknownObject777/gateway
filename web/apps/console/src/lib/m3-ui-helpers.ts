@@ -11,17 +11,6 @@ import {
   type TriageSampleRecord
 } from './m3-governance-api.js';
 
-export const CLASSIFICATION_OPTIONS: Array<{ value: ProjectClassification; label: string }> = [
-  { value: 'public_L1', label: 'public_L1' },
-  { value: 'internal_L2', label: 'internal_L2' },
-  { value: 'secret_L3', label: 'secret_L3' }
-];
-
-export const CLASSIFICATION_FILTER_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: '', label: 'All Classifications' },
-  ...CLASSIFICATION_OPTIONS
-];
-
 export function buildClassificationOptions(
   locale: ConsoleLocale
 ): Array<{ value: ProjectClassification; label: string }> {
@@ -58,7 +47,8 @@ export function parseProposalFilterStatus(raw: string): ProposalFilterStatus {
 }
 
 export function extractBenchMetricGroups(
-  report: BenchReportSummary
+  report: BenchReportSummary,
+  locale: ConsoleLocale = 'en'
 ): Array<{ group: string; entries: Array<[string, string]> }> {
   const groups: Array<{ group: string; entries: Array<[string, string]> }> = [];
   const scalarEntries: Array<[string, string]> = [];
@@ -78,7 +68,10 @@ export function extractBenchMetricGroups(
   }
 
   if (scalarEntries.length > 0) {
-    groups.unshift({ group: 'summary', entries: scalarEntries });
+    groups.unshift({
+      group: getCatalog(locale).m3.governance.benchSummaryGroup,
+      entries: scalarEntries
+    });
   }
   return groups;
 }

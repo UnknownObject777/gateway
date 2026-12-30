@@ -36,7 +36,7 @@
   - `TranslationCatalog = WidenStrings<typeof en>` 确保 `zh-CN.ts` 在 TypeScript 编译期与 `en.ts` 结构同构；`validateCatalogParity` 在 `web/apps/console/scripts/lint.mjs` 中以隔离 `node:vm` 沙箱执行键路径对等、非空叶子串及 `{placeholder}` 占位符集合校验。
   - `detectInitialLocale()` 按 `localStorage['gw-console-locale']` → `navigator.language`（`zh*` 归约为 `'zh-CN'`）→ `'en'` 解析；`web/apps/console/index.html` `<head>` 内联脚本在首帧前同步设置 `<html lang>`。
   - `formatMessage(template, params)` 执行单遍正则替换，防止参数值内嵌 `{...}` 产生二次展开。
-  - 枚举格式化函数仅转换 UI 展示文本，禁止改写发送至 `/api/kanban/cards*`、`/api/blobs/*`、`/api/{memory,blackboard,bots,governance,bench}/*` 或 `/mcp` 的原始枚举字段；M3 新增的 `Memory & Blackboard`、`Scavenger Bots`（含 `ProposalApprovalCard` `labels` 透传）与 `Governance & Bench`（含 `BenchTriageSamplesTable`）三大页签同步纳入 `en` / `zh-CN` 同构字典与 `validateCatalogParity` 门禁。
+  - 枚举格式化函数（含 `WorkflowScene`、`ProjectClassification`、`KanbanColumn`、`RouteTrustLevel`、`TrackCircuitState`、`ActiveTier`、`HarnessPolicy`、`MemoryKind` 与 `BotKind`）仅转换 UI 展示文本，禁止改写发送至 `/api/kanban/cards*`、`/api/blobs/*`、`/api/{memory,blackboard,bots,governance,bench}/*` 或 `/mcp` 的原始枚举字段；M3 新增的 `Memory & Blackboard`、`Scavenger Bots`（含 `ProposalApprovalCard` `labels` 透传、`Scavenger Policy` 与 `MorningBrief` 计数指标）与 `Governance & Bench`（含三维配额徽章与 `BenchTriageSamplesTable`）三大页签同步纳入 `en` / `zh-CN` 同构字典与 `validateCatalogParity` 门禁。
 
 <!-- code-anchor: web/apps/console/index.html -->
 <!-- code-anchor: web/apps/console/src/lib/i18n/types.ts -->
@@ -68,7 +68,7 @@
 - **`gw-cli` `CliLang` 契约（`crates/gw-cli/src/{cli,report,serve}.rs`）**：
   - `gw report` 与 `gw serve` 接受 `--lang <en|zh>` 并读取 `GW_LANG`，由 `resolve_cli_lang(flag, env_val)` 按 `--lang` > `GW_LANG` > `CliLang::En` 解析。
   - 对显式传入的无效/空语言参数执行 Fail-Closed 拒绝（`CliError::InvalidArgument`），且 `gw serve` 在绑定 TCP 端口前完成前置校验。
-  - 终端人类战报输出前须经 `SecretRedactor`（`[GATEWAY_REDACTED_SECRET]`）脱敏；`gw report --json` 保持跨语言字节级一致。
+  - 终端人类战报与 `gw report --json` 输出前均须经统一预注册全部轨道及 M3 `vault://` 引用的 `SecretRedactor`（`[GATEWAY_REDACTED_SECRET]`）脱敏，且 `gw report --json` 保持跨语言（`--lang en` / `--lang zh`）字节级一致。
 
 <!-- code-anchor: crates/gw-cli/src/cli.rs -->
 <!-- code-anchor: crates/gw-cli/src/report.rs -->

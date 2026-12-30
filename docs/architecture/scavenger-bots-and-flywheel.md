@@ -29,7 +29,7 @@
 | **`sre_finops`** (`SRE & FinOps Bot`) | 低峰期空闲巡检、`TelemetrySampled`（`TelemetryEvent` 缓存命中比统计） | 向 `untrusted_relay` / 候选轨道发送低成本确定性金丝雀探针（Canary Probe）并核查 `cached_tokens / prompt_tokens` 异常跌落；探针校验失败时**立即**触发 `TrackHealthRegistry` 轨道故障降级/熔断，并生成 `route_policy` 持久调优提案（`pending`）。 |
 | **`skill_smith`** (`Skill-Smith Bot`) | `ToolLoweringFailed`、`KanbanReviewRejected` | 聚类高频虚拟工具参数校验报错与 `AI Review` 打回原因，自动起草 Unified Diff 格式的 `skill_patch` 或虚拟工具提示补丁提案（`pending`，待 `approve` 后受控落盘）。 |
 | **`secops_auditor`** (`SecOps Auditor Bot`) | `OutboundPromptMirrored`（异步脱敏后镜像） | 异步深度扫描同步正则之外的潜在语义盲区（高熵可疑令牌、内网私有域名、数据库连接串、私钥块特征），记录安全审计告警并生成 `pseudonym_rule` 可逆脱敏词典扩充提案（`pending`）。 |
-| **`memory_gardener`** (`Memory Gardener Bot`) | 夜间/空闲周期、`KanbanCardCompleted` | 归档清理已过期或关联分支已完结的 `Blackboard` 广播，校验 `memories.anchor_paths_json` 中源码路径在工作区内的存活状态（失效路径标记 `stale = 1`），并产出结构化 `MorningBrief` 晨报落盘至 `bot_runs`。 |
+| **`memory_gardener`** (`Memory Gardener Bot`) | 夜间/空闲周期、`KanbanCardCompleted` | 归档清理已过期或关联工作区（`worktree_id`）/ 分支（`branch_name`）已完结的 `Blackboard` 广播，校验 `memories.anchor_paths_json` 中源码路径在工作区内的存活状态（失效路径标记 `stale = 1`），并产出结构化 `MorningBrief` 晨报落盘至 `bot_runs`。 |
 
 ### 2.1 公开接口接缝（`crates/gw-bots` Public Seams）
 
@@ -123,8 +123,8 @@ CREATE TABLE IF NOT EXISTS approved_route_overrides (
      3. **子目录反符号链接创建与禁闭验证**：通过 `std::fs::symlink_metadata` 检查 `candidate_dir = canon_root.join(skill_slug)`——若已存在且为符号链接（`is_symlink()`）立即 **Fail-Closed** 拒绝；若尚不存在则调用 `std::fs::create_dir(&candidate_dir)` 创建，随后验证 `canon_dir = std::fs::canonicalize(&candidate_dir)` 满足 `canon_dir.starts_with(&canon_root)`；
      4. **目标文件反符号链接复核与同目录原子替换**：若 `target_file = canon_dir.join("SKILL.md")` 已存在，先经 `std::fs::symlink_metadata` 拒绝符号链接并验证 `std::fs::canonicalize(&target_file)` 满足 `.starts_with(&canon_root)`；最后在 `canon_dir` 内写入临时文件并原子重命名（atomic rename）覆盖至 `target_file`。
 2. **`dicl_promotion`**：解析 `proposed_content` 中的结构化 `DiclExemplar` 载荷，强制继承该提案的 `classification` 写入已挂载的 `MemoryBackend::record_memory`（未挂载时在单机 CLI 模式下打开对应 `SqliteMemoryStore` 写入）。
-3. **`pseudonym_rule`**：将获批的非密钥业务敏感标识符或内部域名模式持久化写入 `approved_pseudonym_rules`（校验单行无控制字符），并在运行时已挂载 `ReversiblePseudonymizer` 时即时热注册至动态匹配自动机。
-4. **`route_policy`**：将获批的轨道优先级覆盖或降权标记持久化写入 `approved_route_overrides`；进程内已挂载 `TrackHealthRegistry` 时即时调用覆盖接口生效，跨进程执行 `gw bot approve` 时由 `gw serve` 在启动初始化及每次候选选轨读取 `approved_route_overrides` / `TrackHealthRegistry` 同步生效（`demoted == 1` 的轨道排在正常健康轨道之后作为兜底）。
+3. **`pseudonym_rule`**：将获批的非密钥业务敏感标识符或内部域名模式持久化写入 `approved_pseudonym_rules`（校验单行无控制字符）；进程内已挂载 `ReversiblePseudonymizer` 时即时热注册至动态匹配自动机，跨进程执行 `gw bot approve` 时由运行中的 `gw serve` 后台非阻塞轮询任务（`tokio::task::spawn_blocking`）自动热同步注册生效，无需重启网关。
+4. **`route_policy`**：将获批的轨道优先级覆盖或降权标记持久化写入 `approved_route_overrides`；进程内已挂载 `TrackHealthRegistry` 时即时调用覆盖接口生效，跨进程执行 `gw bot approve` 时由运行中的 `gw serve` 在启动初始化及后台非阻塞轮询任务（`tokio::task::spawn_blocking` 对账 `TrackHealthRegistry::reconcile_route_overrides`，保持 SSE 热路径零同步 SQLite I/O）自动热更新生效（`demoted == 1` 的轨道排在正常健康轨道之后作为兜底）。
 - **`reject_proposal(proposal_id, reason?)`**：将提案状态原子更新为 `rejected`，记录 `decided_at_ms`，并将可选 `reason` 经 `SecretRedactor::redact` 擦除后持久化存入 `bot_proposals.decision_reason`。
 
 ### 3.3 `gw bot` CLI 与控制台 REST 接口
@@ -137,8 +137,8 @@ CREATE TABLE IF NOT EXISTS approved_route_overrides (
   - `gw bot run [--bot <kind|all>] [--force] [--db <path>] [--config <path>] [--json]`（单步执行巡检并输出巡检摘要 / `MorningBrief`）
 - **环回 REST 接口（供 `@gateway/console` 提案审批台调用，直接对接 `ProposalItem` 契约）**：
   - `GET /api/bots/status`：返回 5 类 Bot 最近运行统计、环形事件总线丢包计数、前台空闲退避状态与最新 `MorningBrief`。
-  - `GET /api/bots/proposals`：返回脱敏后的 `ProposalItem[]`。
-  - `POST /api/bots/proposals/{id}/approve` 与 `POST /api/bots/proposals/{id}/reject`：执行与 `gw bot approve/reject` 完全同构的审批逻辑。
+  - `GET /api/bots/proposals`：返回脱敏后的 `{ "proposals": ProposalItem[] }`。
+  - `POST /api/bots/proposals/{id}/approve` 与 `POST /api/bots/proposals/{id}/reject`：执行与 `gw bot approve/reject` 完全同构的审批逻辑，返回脱敏后的 `{ "proposal": ProposalItem }`。
   - `POST /api/bots/run`：触发一次受控后台巡检。
 
 <!-- code-anchor: crates/gw-bots/src/lib.rs -->

@@ -109,6 +109,14 @@ export function formatHarnessPolicy(locale: ConsoleLocale, policy: string): stri
   return lookupEnumLabel(getCatalog(locale).enums.harnessPolicy, policy);
 }
 
+export function formatMemoryKind(locale: ConsoleLocale, kind: string): string {
+  return lookupEnumLabel(getCatalog(locale).enums.memoryKind, kind);
+}
+
+export function formatBotKind(locale: ConsoleLocale, bot: string): string {
+  return lookupEnumLabel(getCatalog(locale).enums.botKind, bot);
+}
+
 export function buildKanbanBoardLabels(locale: ConsoleLocale): KanbanBoardLabels {
   const c = getCatalog(locale);
   const { columns, card } = c.kanban;

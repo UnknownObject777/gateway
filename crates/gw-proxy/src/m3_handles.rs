@@ -87,6 +87,16 @@ impl EnterpriseProxyHandle {
     }
 }
 
+/// Typed error returned by [`BenchRunnerHook::run_suite`] so invalid `suite` names map to
+/// Fail-Closed HTTP `400 Bad Request` (`"invalid_argument"`) rather than `500 Internal Server Error`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BenchHookError {
+    #[error("{0}")]
+    InvalidSuite(String),
+    #[error("{0}")]
+    Execution(String),
+}
+
 /// Dyn-compatible benchmark runner seam backing `GET /api/bench/latest` and `POST /api/bench/run`.
 pub trait BenchRunnerHook: Send + Sync {
     fn latest_report(&self) -> Option<Value>;
@@ -94,7 +104,7 @@ pub trait BenchRunnerHook: Send + Sync {
     fn run_suite(
         &self,
         suite: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Value, BenchHookError>> + Send + '_>>;
 }
 
 /// Evaluates whether `bind_addr` targets a loopback interface (`127.0.0.0/8`, `::1`, `localhost`).

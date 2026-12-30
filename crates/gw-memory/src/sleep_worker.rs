@@ -45,6 +45,58 @@ pub enum DistillationEvent {
     },
 }
 
+impl DistillationEvent {
+    /// Constructs a scrubbed `ReviewRejected` distillation event for a `Thin Kanban` transition.
+    #[must_use]
+    pub fn kanban_review_rejected(
+        classification: ProjectClassification,
+        scene: WorkflowScene,
+        card_title: &str,
+        raw_reason: Option<&str>,
+        rejected_at_ms: i64,
+        redactor: &SecretRedactor,
+    ) -> Self {
+        let reason = redactor.redact(raw_reason.unwrap_or("AI review rejected"));
+        Self::ReviewRejected {
+            project_id: "default".to_string(),
+            classification,
+            scene: Some(scene),
+            card_title: redactor.redact(card_title),
+            rejection_reason: reason.clone(),
+            recommended_fix: reason,
+            anchor_paths: Vec::new(),
+            rejected_at_ms,
+        }
+    }
+
+    /// Constructs a scrubbed `CardCompleted` distillation event for a `Thin Kanban` completion.
+    #[must_use]
+    pub fn kanban_card_completed(
+        classification: ProjectClassification,
+        scene: WorkflowScene,
+        card_title: &str,
+        raw_summary: Option<&str>,
+        completed_at_ms: i64,
+        redactor: &SecretRedactor,
+    ) -> Self {
+        let scrubbed_title = redactor.redact(card_title);
+        let resolution = raw_summary
+            .map(|s| redactor.redact(s))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| scrubbed_title.clone());
+        Self::CardCompleted {
+            project_id: "default".to_string(),
+            classification,
+            scene: Some(scene),
+            card_title: scrubbed_title,
+            resolution_summary: resolution,
+            pitfall_notes: None,
+            anchor_paths: Vec::new(),
+            completed_at_ms,
+        }
+    }
+}
+
 enum SleepCommand {
     Distill(DistillationEvent),
     Flush(oneshot::Sender<()>),

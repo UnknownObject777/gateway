@@ -7,7 +7,7 @@ use gw_bots::{
     ProposalStore,
 };
 use gw_core::TrackHealthRegistry;
-use gw_vault::{CredentialBroker, SecretRedactor};
+use gw_vault::SecretRedactor;
 use serde_json::json;
 
 use crate::cli::{BotAction, BotArgs};
@@ -16,7 +16,8 @@ use crate::m3_wiring::{
     build_memory_backend, build_pseudonymizer_and_proposal_store, build_scavenger_runtime,
     ScavengerWiringDeps,
 };
-use crate::serve::{broker_options_from_config, load_gateway_config};
+use crate::serve::load_gateway_config;
+use crate::vault_bootstrap::bootstrap_cli_vault;
 
 pub(crate) async fn run_bot(args: &BotArgs, out: &mut (dyn Write + Send)) -> Result<(), CliError> {
     let config = load_gateway_config(args.config.as_deref())?;
@@ -25,18 +26,8 @@ pub(crate) async fn run_bot(args: &BotArgs, out: &mut (dyn Write + Send)) -> Res
         .clone()
         .unwrap_or_else(|| config.storage.sqlite_path.clone());
 
-    let redactor = Arc::new(SecretRedactor::new());
-    let broker =
-        CredentialBroker::with_keyring(Arc::clone(&redactor), broker_options_from_config(&config));
     let health_registry = Arc::new(TrackHealthRegistry::from_tracks(&config.tracks));
-    let track_refs: Vec<(&str, &str)> = config
-        .tracks
-        .iter()
-        .map(|track| (track.id.as_str(), track.api_key_ref.as_str()))
-        .collect();
-    for (track_id, outcome) in broker.register_tracks(track_refs) {
-        health_registry.set_configured(&track_id, outcome.is_ok());
-    }
+    let (redactor, broker) = bootstrap_cli_vault(&config, Some(&health_registry));
 
     let memory = build_memory_backend(
         &config,

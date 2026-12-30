@@ -289,6 +289,7 @@ pub trait MemoryBackend: Send + Sync {
         &'a self,
         now_ms: i64,
         completed_branches: &'a [String],
+        completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, u64>;
 
     fn stats(&self, now_ms: i64) -> MemoryFuture<'_, MemoryStats>;

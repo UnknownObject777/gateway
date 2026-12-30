@@ -582,7 +582,7 @@ async fn sqlite_blackboard_suppresses_self_worktree_and_prunes_expired_or_comple
     assert_eq!(ids_t3500, vec!["bb_peer_branch"]);
 
     let pruned = store
-        .prune_blackboard(3_500, &["feat/merged-branch".to_string()])
+        .prune_blackboard(3_500, &["feat/merged-branch".to_string()], &[])
         .await
         .expect("prune blackboard");
     assert_eq!(pruned, 2);
@@ -955,6 +955,7 @@ impl MemoryBackend for GateBlockedBackend {
         &'a self,
         _now_ms: i64,
         _completed_branches: &'a [String],
+        _completed_worktrees: &'a [String],
     ) -> MemoryFuture<'a, u64> {
         Box::pin(async { Ok(0) })
     }

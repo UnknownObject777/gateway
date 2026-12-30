@@ -181,7 +181,7 @@ impl Default for OtelTracerConfig {
 }
 
 struct OtelTracerInner {
-    sender: Option<mpsc::Sender<OtelCommand>>,
+    sender: RwLock<Option<mpsc::Sender<OtelCommand>>>,
     redactor: SecretRedactor,
     ring: RwLock<VecDeque<GatewaySpan>>,
     ring_capacity: usize,
@@ -192,13 +192,20 @@ struct OtelTracerInner {
 
 impl Drop for OtelTracerInner {
     fn drop(&mut self) {
-        if let Some(tx) = self.sender.as_ref() {
+        let maybe_tx = self.sender.get_mut().ok().and_then(Option::take);
+        if let Some(tx) = maybe_tx {
             let _ = tx.try_send(OtelCommand::Shutdown);
+            drop(tx);
         }
-        drop(self.sender.take());
-        if let Ok(mut guard) = self.worker_handle.lock() {
+        if let Ok(guard) = self.worker_handle.get_mut() {
             if let Some(handle) = guard.take() {
-                let _ = handle.join();
+                if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
+                    drop(rt_handle.spawn_blocking(move || {
+                        let _ = handle.join();
+                    }));
+                } else {
+                    let _ = handle.join();
+                }
             }
         }
     }
@@ -280,7 +287,7 @@ impl OtelTracer {
 
         Self {
             inner: Arc::new(OtelTracerInner {
-                sender: Some(sender),
+                sender: RwLock::new(Some(sender)),
                 redactor,
                 ring: RwLock::new(VecDeque::with_capacity(ring_cap.min(256))),
                 ring_capacity: ring_cap,
@@ -304,11 +311,11 @@ impl OtelTracer {
             }
         }
 
-        let send_ok = self
-            .inner
-            .sender
-            .as_ref()
-            .is_some_and(|tx| tx.try_send(OtelCommand::Span(scrubbed)).is_ok());
+        let send_ok = self.inner.sender.read().is_ok_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(OtelCommand::Span(scrubbed)).is_ok())
+        });
 
         if !send_ok {
             let dropped = self.inner.dropped_spans.fetch_add(1, Ordering::Relaxed) + 1;
@@ -338,7 +345,9 @@ impl OtelTracer {
         let sender = self
             .inner
             .sender
-            .as_ref()
+            .read()
+            .map_err(|_| EnterpriseError::Otel("otel sender lock poisoned".to_string()))?
+            .clone()
             .ok_or_else(|| EnterpriseError::Otel("otel exporter channel closed".to_string()))?;
         sender
             .send(OtelCommand::Flush(tx))
@@ -346,6 +355,37 @@ impl OtelTracer {
             .map_err(|_| EnterpriseError::Otel("otel exporter channel closed".to_string()))?;
         rx.await
             .map_err(|_| EnterpriseError::Otel("otel flush interrupted".to_string()))
+    }
+
+    /// Gracefully flushes remaining queued spans, closes the exporter channel, and awaits the
+    /// background exporter thread via `tokio::task::spawn_blocking` without blocking Tokio workers.
+    pub async fn shutdown(&self) -> Result<(), EnterpriseError> {
+        let maybe_sender = self
+            .inner
+            .sender
+            .write()
+            .map_err(|_| EnterpriseError::Otel("otel sender lock poisoned".to_string()))?
+            .take();
+        if let Some(sender) = maybe_sender {
+            let _ = sender.send(OtelCommand::Shutdown).await;
+            drop(sender);
+        }
+        let maybe_handle = self
+            .inner
+            .worker_handle
+            .lock()
+            .map_err(|_| EnterpriseError::Otel("otel worker handle lock poisoned".to_string()))?
+            .take();
+        if let Some(handle) = maybe_handle {
+            tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await
+            .map_err(|err| {
+                EnterpriseError::Otel(format!("otel exporter shutdown task failed: {err}"))
+            })?;
+        }
+        Ok(())
     }
 }
 

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use gw_core::{ProjectClassification, TrackHealthRegistry};
+use gw_core::TrackHealthRegistry;
 use serde::{Deserialize, Serialize};
 
 use crate::error::BotError;
@@ -224,8 +224,6 @@ impl RouteOverrideSink for InMemoryRouteOverrideSink {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchoredMemoryItem {
     pub memory_id: String,
-    pub title: String,
-    pub classification: ProjectClassification,
     pub anchor_paths: Vec<String>,
 }
 

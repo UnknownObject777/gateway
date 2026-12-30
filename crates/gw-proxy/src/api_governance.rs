@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::api::scrubbed_json_response;
 use crate::error::ApiError;
-use crate::m3_handles::BotsProxyHandle;
+use crate::m3_handles::{BenchHookError, BotsProxyHandle};
 use crate::sse::unix_epoch_ms_i64;
 use crate::ProxyState;
 
@@ -316,7 +316,10 @@ async fn handle_run_bench(state: &ProxyState, body: &[u8]) -> Result<Response, A
         .suite
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let report = hook.run_suite(suite).await.map_err(ApiError::internal)?;
+    let report = hook.run_suite(suite).await.map_err(|err| match err {
+        BenchHookError::InvalidSuite(msg) => ApiError::bad_request("invalid_argument", msg),
+        BenchHookError::Execution(msg) => ApiError::internal(msg),
+    })?;
     scrubbed_json_response(state, StatusCode::OK, &json!({ "report": report }))
 }
 

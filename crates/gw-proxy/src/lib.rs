@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 pub use console::has_embedded_spa;
 pub use error::ProxyError;
 pub use m3_handles::{
-    apply_oidc_layer, is_loopback_bind_addr, BenchRunnerHook, BotsProxyHandle,
+    apply_oidc_layer, is_loopback_bind_addr, BenchHookError, BenchRunnerHook, BotsProxyHandle,
     EnterpriseProxyHandle,
 };
 

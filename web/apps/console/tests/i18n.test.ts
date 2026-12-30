@@ -17,8 +17,10 @@ import {
   buildTrackBadgeLabels,
   detectInitialLocale,
   formatActiveTier,
+  formatBotKind,
   formatHarnessPolicy,
   formatKanbanColumn,
+  formatMemoryKind,
   formatMessage,
   formatProjectClassification,
   formatRouteTrustLevel,
@@ -227,6 +229,26 @@ describe('@gateway/console i18n core', () => {
       expect(formatHarnessPolicy('zh-CN', p)).toBe(zhCN.enums.harnessPolicy[p]);
     }
     expect(formatHarnessPolicy('en', 'custom_policy')).toBe('custom_policy');
+
+    const memoryKinds = ['pitfall', 'dicl_exemplar', 'tutor_profile'] as const;
+    for (const mk of memoryKinds) {
+      expect(formatMemoryKind('en', mk)).toBe(mk);
+      expect(formatMemoryKind('zh-CN', mk)).toBe(zhCN.enums.memoryKind[mk]);
+    }
+    expect(formatMemoryKind('zh-CN', 'custom_kind')).toBe('custom_kind');
+
+    const botKinds = [
+      'flywheel_eval',
+      'sre_finops',
+      'skill_smith',
+      'secops_auditor',
+      'memory_gardener'
+    ] as const;
+    for (const bk of botKinds) {
+      expect(formatBotKind('en', bk)).toBe(bk);
+      expect(formatBotKind('zh-CN', bk)).toBe(zhCN.enums.botKind[bk]);
+    }
+    expect(formatBotKind('zh-CN', 'custom_bot')).toBe('custom_bot');
   });
 
   it('builds @gateway/ui label objects for both locales including KanbanCard sceneLabels & classificationLabels', () => {

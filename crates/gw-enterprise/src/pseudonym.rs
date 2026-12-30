@@ -97,6 +97,16 @@ impl ReversiblePseudonymizer {
         pattern: &str,
     ) -> Result<(), EnterpriseError> {
         validate_pseudonym_pattern(pattern)?;
+        if self
+            .inner
+            .state
+            .load()
+            .rules
+            .iter()
+            .any(|r| r.pattern == pattern)
+        {
+            return Ok(());
+        }
         let _guard = self.inner.write_lock.lock().map_err(|_| {
             EnterpriseError::PseudonymRuleRejected("pseudonymizer write lock poisoned".to_string())
         })?;

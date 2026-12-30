@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +12,6 @@ use gw_guards::{FoldingPolicy, LogArchiveStore, ThrashingTracker};
 use gw_mcp::{ControlPlane, MemoryMcpPolicy};
 use gw_memory::SleepCycleWorker;
 use gw_proxy::{BotsProxyHandle, ProxyRuntime, ProxyState};
-use gw_vault::{CredentialBroker, CredentialBrokerOptions, SecretRedactor};
 use gw_workflow::KanbanStore;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -21,9 +20,10 @@ use crate::cli::ServeArgs;
 use crate::error::CliError;
 use crate::m3_wiring::{
     build_enterprise_handle, build_memory_backend, build_pseudonymizer_and_proposal_store,
-    build_scavenger_runtime, ScavengerWiringDeps,
+    build_scavenger_runtime, spawn_approved_proposals_sync_loop, ScavengerWiringDeps,
 };
 use crate::report::{format_terminal_report_with_lang, redact_report, resolve_cli_lang};
+use crate::vault_bootstrap::bootstrap_cli_vault;
 
 const DEFAULT_EXAMPLE_CONFIG: &str = "configs/gateway.example.yaml";
 
@@ -50,16 +50,6 @@ pub(crate) fn load_gateway_config(config_path: Option<&Path>) -> Result<GatewayC
         "no config path provided and configs/gateway.example.yaml absent; using default config"
     );
     Ok(GatewayConfig::default())
-}
-
-/// Builds `CredentialBrokerOptions` from `GatewayConfig` (`vault.allow_env_fallback`,
-/// `vault.env_mappings`, and local `.env` fallback).
-pub(crate) fn broker_options_from_config(config: &GatewayConfig) -> CredentialBrokerOptions {
-    CredentialBrokerOptions {
-        allow_env_fallback: config.vault.allow_env_fallback,
-        env_mappings: config.vault.env_mappings.clone(),
-        dotenv_path: Some(PathBuf::from(".env")),
-    }
 }
 
 /// Composes the unified Compute Plane (`gw_proxy`) and Control Plane (`gw_mcp`) Axum router,
@@ -97,22 +87,8 @@ where
         .bind
         .map_or_else(|| config.server.bind_addr.clone(), |addr| addr.to_string());
 
-    let redactor = Arc::new(SecretRedactor::new());
-    let broker_opts = broker_options_from_config(&config);
-    let broker = Arc::new(CredentialBroker::with_keyring(
-        Arc::clone(&redactor),
-        broker_opts,
-    ));
-
     let health_registry = Arc::new(TrackHealthRegistry::from_tracks(&config.tracks));
-    let track_refs: Vec<(&str, &str)> = config
-        .tracks
-        .iter()
-        .map(|track| (track.id.as_str(), track.api_key_ref.as_str()))
-        .collect();
-    for (track_id, outcome) in broker.register_tracks(track_refs) {
-        health_registry.set_configured(&track_id, outcome.is_ok());
-    }
+    let (redactor, broker) = bootstrap_cli_vault(&config, Some(&health_registry));
 
     let pricing_catalog = Arc::new(ModelPricingCatalog::load_or_embedded(
         config.pricing_catalog_path.as_deref(),
@@ -159,11 +135,19 @@ where
         &broker,
         &redactor,
         &http_client,
-        pseudonymizer,
+        Arc::clone(&pseudonymizer),
     )
     .await?;
 
+    let otel_tracer = enterprise_handle.otel_tracer.clone();
     let (bot_shutdown_tx, bot_shutdown_rx) = watch::channel(false);
+    let approval_sync_task = spawn_approved_proposals_sync_loop(
+        proposal_store.clone(),
+        Arc::clone(&health_registry),
+        pseudonymizer,
+        Duration::from_secs(1),
+        bot_shutdown_rx.clone(),
+    );
     let event_bus = Arc::new(BotEventBus::with_capacity(config.bots.event_bus_capacity));
     let activity_tracker = ForegroundActivityTracker::new();
     let scavenger_rt = build_scavenger_runtime(ScavengerWiringDeps {
@@ -247,11 +231,17 @@ where
         .map_err(gw_proxy::ProxyError::Serve)?;
 
     let _ = bot_shutdown_tx.send(true);
+    let _ = approval_sync_task.await;
     if let Some(task) = bot_loop_task {
         let _ = task.await;
     }
     if let Err(err) = sleep_worker.shutdown().await {
         tracing::warn!(error = %err, "failed to shut down sleep cycle worker cleanly");
+    }
+    if let Some(ref tracer) = otel_tracer {
+        if let Err(err) = tracer.shutdown().await {
+            tracing::warn!(error = %err, "failed to shut down otel tracer cleanly");
+        }
     }
 
     if let Err(err) = telemetry.flush().await {
