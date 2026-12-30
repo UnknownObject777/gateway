@@ -30,7 +30,7 @@ Ratatoskr 将 **控制平面（Control Plane）**（本地 MCP Server、极薄�
 - **双平面安全解耦**：官方原版编码 CLI 保持原生订阅登录态，仅挂载本地 MCP 控制平面；后台自动化 Harness 经无状态算力平面路由与熔断。
 - **零明文凭证与流式脱敏**：从操作系统原生钥匙串解析 `vault://` 引用，基于 Aho-Corasick 在 SSE 跨分块边界实时擦除意外泄露的密钥（替换为 `[GATEWAY_REDACTED_SECRET]`）。
 - **Prefix Cache 守护与工具降级**：锁定 `(模型档位 × 工作流阶段)` 静态前缀桶，动态记忆与 SOP 统一以 `<system-reminder>` 追加到尾部；为轻量 Flash 模型提供强 Schema 虚拟工具与安全宏降级（Tool Lowering）。
-- **Agent-Friendly 开源协作**：覆盖 5 大趋势赛道的 21 个结构化垂直切片 Issue，**零付费 API Key**，全部可通过 `bash ./scripts/check.sh` 纯离线验证。
+- **Agent-Friendly 开源协作**：覆盖 5 大趋势赛道的 31 个结构化垂直切片 Issue（含无需写 Rust 的 5 分钟首 PR），**零付费 API Key**，全部可通过 `bash ./scripts/check.sh` 纯离线验证。
 
 ## 架构与 Crate 划分
 
@@ -113,7 +113,7 @@ Windows PowerShell 下请运行 `./scripts/check.ps1`。
 
 ## 开放任务看板（面向自主 Agent 与外部贡献者）
 
-以下每个任务都是**零付费 API Key**、可通过 `bash ./scripts/check.sh` 纯离线验证的独立垂直切片。五大演进赛道调研详见 [`docs/research/2026-12-30-ecosystem-trends-and-agent-roadmap.md`](./docs/research/2026-12-30-ecosystem-trends-and-agent-roadmap.md)，欢迎评论认领后按 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 提交 PR：
+以下每个任务都是**零付费 API Key**、可通过 `bash ./scripts/check.sh` 纯离线验证的独立垂直切片。初次参与可先挑战 **5 分钟非 Rust 首 PR**（[#60](https://github.com/UnknownObject777/ratatoskr/issues/60)、[#61](https://github.com/UnknownObject777/ratatoskr/issues/61)），详见[开源贡献者吸引路线图](./docs/plans/contributor-growth-roadmap.md)与[五大演进赛道调研](./docs/research/2026-12-30-ecosystem-trends-and-agent-roadmap.md)。欢迎评论认领后按 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 提交 PR：
 
 ```bash
 gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-agent"
@@ -127,6 +127,8 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#49](https://github.com/UnknownObject777/ratatoskr/issues/49) | OpenAI Responses API（`POST /v1/responses`）兼容层与 SSE 映射 | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#50](https://github.com/UnknownObject777/ratatoskr/issues/50) | A2A Agent Card 发现端点（`GET /.well-known/agent-card.json`） | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#51](https://github.com/UnknownObject777/ratatoskr/issues/51) | MCP Tasks 异步长耗时任务扩展（`tasks_create` / `tasks_get` / `tasks_cancel`） | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#60](https://github.com/UnknownObject777/ratatoskr/issues/60) | 社区 MCP Server 目录（`community/mcp-library/`）+ 离线 Schema 校验与 Issue 表单（无需 Rust！） | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#64](https://github.com/UnknownObject777/ratatoskr/issues/64) | 跨厂商语义 `FailureClass` 故障分类器与智能熔断切换 | `help wanted`, `ready-for-agent` | 可直接认领 |
 
 ### 赛道 2 — 多宿主 Coding Agent 纳管（`track/adapters`）
 
@@ -137,6 +139,7 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#43](https://github.com/UnknownObject777/ratatoskr/issues/43) | Antigravity（`agy`）MCP 挂载生成器与冒烟测试 | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#52](https://github.com/UnknownObject777/ratatoskr/issues/52) | Gemini CLI MCP 挂载生成器与非破坏性合并测试 | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#53](https://github.com/UnknownObject777/ratatoskr/issues/53) | OpenCode 与 Cursor MCP 挂载生成器及 dry-run 一致性测试 | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#66](https://github.com/UnknownObject777/ratatoskr/issues/66) | 零污染临时启动包装器 `gw launch <host>` 与 `docs/agents/harness-sources.md` | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#47](https://github.com/UnknownObject777/ratatoskr/issues/47) | 跨宿主挂载兼容性矩阵与一致性测试 | `ready-for-agent` | 阻塞于 `#41`、`#42`、`#43` |
 
 ### 赛道 3 — Agent 安全护栏与零信任治理（`track/security`）
@@ -146,6 +149,8 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#54](https://github.com/UnknownObject777/ratatoskr/issues/54) | MCP 工具投毒（Tool-Poisoning）与间接提示词注入检测中间件 | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#55](https://github.com/UnknownObject777/ratatoskr/issues/55) | 零数据留存（ZDR）策略头与 `untrusted_relay` 强拦截 | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#56](https://github.com/UnknownObject777/ratatoskr/issues/56) | 受限网关虚拟密钥（模型白名单、场景锁与日预算上限） | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#68](https://github.com/UnknownObject777/ratatoskr/issues/68) | 入站 HTTP 卫生护栏（重复头拒绝、`trusted_proxies`、体量/并发限制与 `nosniff`） | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#69](https://github.com/UnknownObject777/ratatoskr/issues/69) | Casbin 策略与本地 JWKS 防抖原子 Validate-Before-Swap 热重载 | `help wanted`, `ready-for-agent` | 可直接认领 |
 
 ### 赛道 4 — Prompt Caching 与 System-1 自适应路由（`track/compiler-cache`）
 
@@ -153,6 +158,7 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | :--- | :--- | :--- | :--- |
 | [#57](https://github.com/UnknownObject777/ratatoskr/issues/57) | 显式 Prompt Cache 断点规划器（`cache_control` 与 `X-Prefix-Cache-Key`） | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#58](https://github.com/UnknownObject777/ratatoskr/issues/58) | 可插拔 System-1 Prefill 决策路由钩子与严格 `Fail-Open` 超时降级 | `help wanted`, `ready-for-agent` | 可直接认领 |
+| [#65](https://github.com/UnknownObject777/ratatoskr/issues/65) | 基于 `ModelPricingCatalog` 的能力驱动参数兼容门（`X-Gateway-Dropped-Params`） | `help wanted`, `ready-for-agent` | 可直接认领 |
 
 ### 赛道 5 — 评测、可观测性、工程体验与打包（`track/eval-dx`）
 
@@ -164,6 +170,10 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#59](https://github.com/UnknownObject777/ratatoskr/issues/59) | Prometheus `GET /metrics` 指标出口（延迟、缓存命中、脱敏、轨道健康） | `good first issue`, `ready-for-agent` | 可直接认领 |
 | [#44](https://github.com/UnknownObject777/ratatoskr/issues/44) | 非 root 多阶段 Docker 构建与环回健康冒烟 | `help wanted`, `ready-for-agent` | 可直接认领 |
 | [#45](https://github.com/UnknownObject777/ratatoskr/issues/45) | `systemd --user` 与 `launchd` 服务模板及校验 | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#61](https://github.com/UnknownObject777/ratatoskr/issues/61) | 贡献者上手套件：`.github/labeler.yml`、`docs/contributing/` 指南与最小 Hook 示例 | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#62](https://github.com/UnknownObject777/ratatoskr/issues/62) | 仅限环回的声明式 `MockRule` 离线响应与故障注入（`X-Gateway-Mocked`） | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#63](https://github.com/UnknownObject777/ratatoskr/issues/63) | `gw validate` 离线配置与策略安全 Linter 及负向安全夹具 | `good first issue`, `ready-for-agent` | 可直接认领 |
+| [#67](https://github.com/UnknownObject777/ratatoskr/issues/67) | 可控环回 MCP 混沌测试服务端（`mcpchaos`）与 `rmcp` 自检 | `help wanted`, `ready-for-agent` | 可直接认领 |
 
 浏览全部工单：[GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues)。
 

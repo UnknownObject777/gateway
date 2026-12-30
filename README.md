@@ -30,7 +30,7 @@ Ratatoskr separates the **Control Plane** (local MCP Server, Thin Kanban leases,
 - **Dual-Plane Safety**: Official coding CLIs keep their native subscription logins and only mount Ratatoskr's local MCP Control Plane; background harnesses route through the stateless Compute Plane proxy.
 - **Zero-Plaintext Vault & Streaming Redaction**: Resolves `vault://` references from the OS keychain and scrubs leaked secrets in real time across SSE chunk boundaries (`[GATEWAY_REDACTED_SECRET]`).
 - **Prefix-Cache Protection & Tool Lowering**: Keeps static `(tier × scene)` prefixes locked, appends dynamic memories/SOPs at the tail as `<system-reminder>`, and lowers virtual tools for smaller Flash models.
-- **Agent-Friendly Open Source**: 21 structured vertical-slice issues across 5 tracks — **zero paid API keys required**, all verifiable offline via `bash ./scripts/check.sh`.
+- **Agent-Friendly Open Source**: 31 structured vertical-slice issues across 5 tracks (including 5-minute non-Rust starter PRs!) — **zero paid API keys required**, all verifiable offline via `bash ./scripts/check.sh`.
 
 ## Architecture & Crates
 
@@ -113,7 +113,7 @@ This repo is structured so autonomous coding agents and new contributors can nav
 
 ## Open Tickets (Ready for Autonomous Agents)
 
-Every ticket below is a self-contained vertical slice requiring **zero paid API keys** and verifiable offline via `bash ./scripts/check.sh`. Pick any unblocked ticket from the 5 active roadmap tracks (see [`docs/research/2026-12-30-ecosystem-trends-and-agent-roadmap.md`](./docs/research/2026-12-30-ecosystem-trends-and-agent-roadmap.md)), comment to claim, and open a PR following [`CONTRIBUTING.md`](./CONTRIBUTING.md):
+Every ticket below is a self-contained vertical slice requiring **zero paid API keys** and verifiable offline via `bash ./scripts/check.sh`. New here? Start with a **5-minute non-Rust PR** ([#60](https://github.com/UnknownObject777/ratatoskr/issues/60) or [#61](https://github.com/UnknownObject777/ratatoskr/issues/61)), or see our [contributor growth roadmap](./docs/plans/contributor-growth-roadmap.md) and [ecosystem trends](./docs/research/2026-12-30-ecosystem-trends-and-agent-roadmap.md). Pick any unblocked ticket, comment to claim, and open a PR following [`CONTRIBUTING.md`](./CONTRIBUTING.md):
 
 ```bash
 gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-agent"
@@ -127,6 +127,8 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#49](https://github.com/UnknownObject777/ratatoskr/issues/49) | OpenAI Responses API (`POST /v1/responses`) compatibility shim & SSE mapper | `help wanted`, `ready-for-agent` | Unblocked |
 | [#50](https://github.com/UnknownObject777/ratatoskr/issues/50) | A2A Agent Card discovery endpoint (`GET /.well-known/agent-card.json`) | `good first issue`, `ready-for-agent` | Unblocked |
 | [#51](https://github.com/UnknownObject777/ratatoskr/issues/51) | MCP Tasks async job extension (`tasks_create`, `tasks_get`, `tasks_cancel`) | `help wanted`, `ready-for-agent` | Unblocked |
+| [#60](https://github.com/UnknownObject777/ratatoskr/issues/60) | Community MCP Server Catalog (`community/mcp-library/`) + schema validator & issue form (no Rust needed!) | `good first issue`, `ready-for-agent` | Unblocked |
+| [#64](https://github.com/UnknownObject777/ratatoskr/issues/64) | Semantic cross-provider `FailureClass` classifier for `TrackHealthRegistry` & failover | `help wanted`, `ready-for-agent` | Unblocked |
 
 ### Track 2 — Coding Agent Host Adapters (`track/adapters`)
 
@@ -137,6 +139,7 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#43](https://github.com/UnknownObject777/ratatoskr/issues/43) | Antigravity (`agy`) MCP attach generator & smoke test | `help wanted`, `ready-for-agent` | Unblocked |
 | [#52](https://github.com/UnknownObject777/ratatoskr/issues/52) | Gemini CLI MCP attach generator & non-destructive settings merge test | `good first issue`, `ready-for-agent` | Unblocked |
 | [#53](https://github.com/UnknownObject777/ratatoskr/issues/53) | OpenCode & Cursor MCP attach generators with dry-run parity tests | `help wanted`, `ready-for-agent` | Unblocked |
+| [#66](https://github.com/UnknownObject777/ratatoskr/issues/66) | Ephemeral `gw launch <host>` wrapper (zero dotfile mutation) & `docs/agents/harness-sources.md` | `help wanted`, `ready-for-agent` | Unblocked |
 | [#47](https://github.com/UnknownObject777/ratatoskr/issues/47) | Cross-host attach compatibility matrix & parity test | `ready-for-agent` | Blocked by `#41`, `#42`, `#43` |
 
 ### Track 3 — Agent Security, Guardrails & Zero-Trust Governance (`track/security`)
@@ -146,6 +149,8 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#54](https://github.com/UnknownObject777/ratatoskr/issues/54) | MCP tool-poisoning & indirect prompt-injection scanner middleware | `help wanted`, `ready-for-agent` | Unblocked |
 | [#55](https://github.com/UnknownObject777/ratatoskr/issues/55) | Zero Data Retention (ZDR) policy headers & untrusted-relay egress guard | `good first issue`, `ready-for-agent` | Unblocked |
 | [#56](https://github.com/UnknownObject777/ratatoskr/issues/56) | Scoped Gateway Virtual Keys (model allowlist, scene lock & daily budget cap) | `help wanted`, `ready-for-agent` | Unblocked |
+| [#68](https://github.com/UnknownObject777/ratatoskr/issues/68) | Inbound HTTP hygiene middleware (duplicate headers, `trusted_proxies`, limits & `nosniff`) | `help wanted`, `ready-for-agent` | Unblocked |
+| [#69](https://github.com/UnknownObject777/ratatoskr/issues/69) | Coalescing atomic validate-before-swap hot-reload for Casbin policy & local JWKS | `help wanted`, `ready-for-agent` | Unblocked |
 
 ### Track 4 — Prompt Caching & System-1 Adaptive Routing (`track/compiler-cache`)
 
@@ -153,6 +158,7 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | :--- | :--- | :--- | :--- |
 | [#57](https://github.com/UnknownObject777/ratatoskr/issues/57) | Explicit Prompt Cache breakpoint planner (`cache_control` & `X-Prefix-Cache-Key`) | `good first issue`, `ready-for-agent` | Unblocked |
 | [#58](https://github.com/UnknownObject777/ratatoskr/issues/58) | Pluggable System-1 prefill decision router hook with strict Fail-Open timeout | `help wanted`, `ready-for-agent` | Unblocked |
+| [#65](https://github.com/UnknownObject777/ratatoskr/issues/65) | Capability-driven param compatibility gate (`X-Gateway-Dropped-Params`) backed by `ModelPricingCatalog` | `help wanted`, `ready-for-agent` | Unblocked |
 
 ### Track 5 — Evals, Observability, DX & Packaging (`track/eval-dx`)
 
@@ -164,6 +170,10 @@ gh issue list --repo UnknownObject777/ratatoskr --state open --label "ready-for-
 | [#59](https://github.com/UnknownObject777/ratatoskr/issues/59) | Prometheus `GET /metrics` exporter (latency, cache hits, redactions, track health) | `good first issue`, `ready-for-agent` | Unblocked |
 | [#44](https://github.com/UnknownObject777/ratatoskr/issues/44) | Non-root multi-stage Docker build & loopback health smoke | `help wanted`, `ready-for-agent` | Unblocked |
 | [#45](https://github.com/UnknownObject777/ratatoskr/issues/45) | `systemd --user` & `launchd` service templates with validation | `good first issue`, `ready-for-agent` | Unblocked |
+| [#61](https://github.com/UnknownObject777/ratatoskr/issues/61) | Contributor onboarding kit: `.github/labeler.yml`, `docs/contributing/` guides & hook example | `good first issue`, `ready-for-agent` | Unblocked |
+| [#62](https://github.com/UnknownObject777/ratatoskr/issues/62) | Loopback-only declarative `MockRule` offline responder & fault hook (`X-Gateway-Mocked`) | `good first issue`, `ready-for-agent` | Unblocked |
+| [#63](https://github.com/UnknownObject777/ratatoskr/issues/63) | `gw validate` offline config & policy security linter with negative security fixtures | `good first issue`, `ready-for-agent` | Unblocked |
+| [#67](https://github.com/UnknownObject777/ratatoskr/issues/67) | Controllable loopback MCP chaos server harness (`mcpchaos`) with `rmcp` self-check | `help wanted`, `ready-for-agent` | Unblocked |
 
 Browse all issues at [GitHub Issues](https://github.com/UnknownObject777/ratatoskr/issues).
 

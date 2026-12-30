@@ -19,6 +19,8 @@
 | `.reference/orca` / `.reference/emdash` | 顶层 ADE 多 `git worktree` 并行编排与人类注意力防火墙交互形态 |
 | `.reference/litellm` / `.reference/llm-gateway` / `.reference/sub2api` | 跨厂商流式 SSE 协议互转、`reasoning_content` / `thinking signature` 归一化、配额熔断与防掺水探针 |
 | `.reference/open-webui` | Open WebUI 无彩色 OKLCH / Oklab 视觉 Token 体系、无障碍交互原语与许可证合规边界 |
+| `.reference/bifrost` | 高性能单二进制 LLM+MCP+A2A 网关、严格洋葱插件管线、Starlark Code Mode、跨厂商 `FailureClass`、社区 MCP 目录与开源贡献者增长漏斗（`sparse-checkout`） |
+| `.reference/heimdall` | 云原生 Zero-Trust PEP、隐式阶段化规则流水线、Header 分类学与可信代理校验、域隔离长度前缀缓存键、`fswatch` 防抖合并及离线 `validate` 安全夹具 |
 
 ## 已归档调研列表
 
@@ -28,3 +30,5 @@
 - [`m2-compiler-kanban-and-ui-seams.md`](./m2-compiler-kanban-and-ui-seams.md)：M2 前置接缝调研，锁定 `dsh` `bash`/`pwsh` 跨平台工具契约与 PowerShell 引号/分隔符转义边界、Open WebUI 净室 `@gateway/ui` 与 `build.rs` 双模嵌入、以及 `gw-proxy` / `gw-mcp` / SQLite WAL / `ThrashingTracker` 接缝。
 - [`m3-memory-bots-enterprise-and-bench-seams.md`](./m3-memory-bots-enterprise-and-bench-seams.md)：M3 前置接缝调研，锁定 `unsafe_code = "forbid"` 下内置 SQLite `FTS5` + 纯 Rust 向量余弦混合检索与 `PostgreSQL (pgvector)` + `Redis` 双后端接缝、按候选轨道动态过滤的 `Classification Sluice`、零阻塞 `Scavenger Bot` 事件抽头与提案门禁、以及 `Casbin` / 流式 `Reversible Pseudonymization` 先还原后 `Tool Lowering` 的安全时序。
 - [`2026-12-30-ecosystem-trends-and-agent-roadmap.md`](./2026-12-30-ecosystem-trends-and-agent-roadmap.md)：2026 Agentic AI Gateway 五大生态趋势调研（多协议原生互操作、多宿主 Coding Agent 纳管、零信任安全护栏、Prompt Caching 与 System-1 路由、可观测性与 Agent-Friendly 开源协作路线）。
+- [`2026-12-30-bifrost-architecture-and-takeaways.md`](./2026-12-30-bifrost-architecture-and-takeaways.md)：`maximhq/bifrost`（`74ee83a`）一手源码调研，剖析永不关闭 `ProviderQueue` + CAS 交接、跨厂商语义 `FailureClass`、Starlark Code Mode、`MCPToolAccumulator` 空列表安全不变式及 6 层开源贡献者增长漏斗。
+- [`2026-12-30-heimdall-architecture-and-takeaways.md`](./2026-12-30-heimdall-architecture-and-takeaways.md)：`dadrus/heimdall`（`b2e9ff2`）一手源码调研，剖析隐式阶段化规则流水线、Header 分类学与 `trusted_proxies`、`cachekey.Builder` 长度前缀防碰撞、`fswatch/coalescer`、瞬时错误卸载规则的反面警示及离线 `validate` 负向安全夹具。
