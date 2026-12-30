@@ -1,5 +1,10 @@
 import type { ProjectClassification } from '@gateway/ui';
 import {
+  formatProjectClassification,
+  getCatalog,
+  type ConsoleLocale
+} from './i18n/index.js';
+import {
   isPlainRecord,
   type BenchReportSummary,
   type GatewaySpanDto,
@@ -16,6 +21,24 @@ export const CLASSIFICATION_FILTER_OPTIONS: Array<{ value: string; label: string
   { value: '', label: 'All Classifications' },
   ...CLASSIFICATION_OPTIONS
 ];
+
+export function buildClassificationOptions(
+  locale: ConsoleLocale
+): Array<{ value: ProjectClassification; label: string }> {
+  return (['public_L1', 'internal_L2', 'secret_L3'] as const).map((cls) => ({
+    value: cls,
+    label: formatProjectClassification(locale, cls)
+  }));
+}
+
+export function buildClassificationFilterOptions(
+  locale: ConsoleLocale
+): Array<{ value: string; label: string }> {
+  return [
+    { value: '', label: getCatalog(locale).m3.allClassifications },
+    ...buildClassificationOptions(locale)
+  ];
+}
 
 export function classificationVariant(
   cls: ProjectClassification | string

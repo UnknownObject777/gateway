@@ -11,14 +11,24 @@
     type BotProposalDto,
     type BotsStatusResponse
   } from '../lib/api.js';
+  import {
+    buildProposalApprovalCardLabels,
+    formatMessage,
+    getCatalog,
+    type ConsoleLocale
+  } from '../lib/i18n/index.js';
   import { parseProposalFilterStatus, type ProposalFilterStatus } from '../lib/m3-ui-helpers.js';
 
   interface Props {
     refreshTick?: number;
+    locale?: ConsoleLocale;
     ontoast?: (toast: Omit<ToastMessage, 'id'>) => void;
   }
 
-  let { refreshTick = 0, ontoast }: Props = $props();
+  let { refreshTick = 0, locale = 'en', ontoast }: Props = $props();
+  const catalog = $derived(getCatalog(locale));
+  const t = $derived(catalog.m3.bots);
+  const proposalLabels = $derived(buildProposalApprovalCardLabels(locale));
 
   let status = $state<BotsStatusResponse | null>(null);
   let proposals = $state<BotProposalDto[]>([]);
@@ -28,21 +38,21 @@
   let runningCycle = $state(false);
   let loadError = $state<string | null>(null);
 
-  const botOptions = [
-    { value: '', label: 'All Bots' },
+  const botOptions = $derived([
+    { value: '', label: t.allBots },
     { value: 'flywheel_eval', label: 'flywheel_eval' },
     { value: 'sre_finops', label: 'sre_finops' },
     { value: 'skill_smith', label: 'skill_smith' },
     { value: 'secops_auditor', label: 'secops_auditor' },
     { value: 'memory_gardener', label: 'memory_gardener' }
-  ];
+  ]);
 
-  const statusFilterOptions = [
-    { value: '', label: 'All Proposals' },
-    { value: 'pending', label: 'pending' },
-    { value: 'approved', label: 'approved' },
-    { value: 'rejected', label: 'rejected' }
-  ];
+  const statusFilterOptions = $derived([
+    { value: '', label: t.allProposals },
+    { value: 'pending', label: catalog.enums.proposalStatus.pending },
+    { value: 'approved', label: catalog.enums.proposalStatus.approved },
+    { value: 'rejected', label: catalog.enums.proposalStatus.rejected }
+  ]);
 
   async function loadProposals(): Promise<void> {
     const res = await fetchBotProposals(statusFilter);
@@ -77,7 +87,7 @@
       await loadProposals();
     } catch (err) {
       ontoast?.({
-        title: 'Failed to filter proposals',
+        title: t.filterFailedToast,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -91,14 +101,14 @@
       const report = await runScavengerCycle(payload);
       ontoast?.({
         title: report.deferred_by_load
-          ? 'Scavenger cycle deferred by active load'
-          : `Scavenger cycle completed (${report.runs.length} run(s))`,
+          ? t.cycleDeferredToast
+          : formatMessage(t.cycleCompletedTemplate, { count: report.runs.length }),
         variant: report.deferred_by_load ? 'warning' : 'success'
       });
       await loadBotsTab();
     } catch (err) {
       ontoast?.({
-        title: 'Scavenger cycle failed',
+        title: t.cycleFailedToast,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -111,11 +121,11 @@
     try {
       const updated = await approveBotProposal(id);
       proposals = proposals.map((p) => (p.id === id ? updated : p));
-      ontoast?.({ title: `Proposal ${id} approved`, variant: 'success' });
+      ontoast?.({ title: formatMessage(t.approvedToastTemplate, { id }), variant: 'success' });
       await loadBotsTab();
     } catch (err) {
       ontoast?.({
-        title: 'Proposal approval failed',
+        title: t.approveFailedToast,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -126,11 +136,11 @@
     try {
       const updated = await rejectBotProposal(id, { reason: 'Rejected in Gateway Console' });
       proposals = proposals.map((p) => (p.id === id ? updated : p));
-      ontoast?.({ title: `Proposal ${id} rejected`, variant: 'warning' });
+      ontoast?.({ title: formatMessage(t.rejectedToastTemplate, { id }), variant: 'warning' });
       await loadBotsTab();
     } catch (err) {
       ontoast?.({
-        title: 'Proposal rejection failed',
+        title: t.rejectFailedToast,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -138,20 +148,20 @@
   }
 </script>
 
-<section class="space-y-4" aria-label="Scavenger Bots">
+<section class="space-y-4" aria-label={t.sectionAriaLabel}>
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 space-y-3 dark:border-base-850 dark:bg-base-900">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="space-y-1">
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-            Scavenger Policy &amp; Event Bus
+            {t.policyHeading}
           </h2>
           {#if status}
             <Badge variant={status.can_scavenge ? 'success' : 'warning'}>
-              {status.can_scavenge ? 'can_scavenge: ready' : 'can_scavenge: deferred'}
+              {status.can_scavenge ? t.canScavengeReady : t.canScavengeDeferred}
             </Badge>
             {#if status.enabled === false}
-              <Badge variant="neutral">disabled</Badge>
+              <Badge variant="neutral">{t.disabledBadge}</Badge>
             {/if}
           {/if}
         </div>
@@ -170,12 +180,12 @@
       <div class="flex flex-wrap items-center gap-2">
         <Select
           compact
-          ariaLabel="Select Scavenger Bot"
+          ariaLabel={t.selectBotAriaLabel}
           bind:value={selectedBot}
           options={botOptions}
         />
         <Button size="sm" variant="primary" loading={runningCycle} onclick={handleRunCycle}>
-          Run Scavenger Cycle
+          {t.runCycleButton}
         </Button>
       </div>
     </div>
@@ -186,7 +196,7 @@
           <span class="text-[0.8125rem] font-medium text-base-950 dark:text-base-0">
             {status.latest_morning_brief.headline}
           </span>
-          <Badge variant="info" pill={false}>Morning Brief</Badge>
+          <Badge variant="info" pill={false}>{t.morningBriefBadge}</Badge>
         </div>
         <div class="flex flex-wrap items-center gap-4 font-mono text-[0.75rem] text-base-700 dark:text-base-200">
           <span>pruned_blackboard: {status.latest_morning_brief.pruned_blackboard_entries}</span>
@@ -216,12 +226,12 @@
   <div class="space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-        Proposal Ack Queue ({proposals.length})
+        {formatMessage(t.queueHeadingTemplate, { count: proposals.length })}
       </h2>
       <div class="flex items-center gap-2">
         <Select
           compact
-          ariaLabel="Filter proposal status"
+          ariaLabel={t.filterStatusAriaLabel}
           value={statusFilter}
           onchange={(val) => void handleStatusFilterChange(val)}
           options={statusFilterOptions}
@@ -231,13 +241,14 @@
 
     {#if proposals.length === 0}
       <div class="rounded-2xl border border-base-100 bg-base-0 p-4 text-[0.8125rem] text-base-500 dark:border-base-850 dark:bg-base-900">
-        {loading ? 'Loading Scavenger Bot proposals…' : 'No proposals match the selected filter.'}
+        {loading ? t.loadingProposals : t.emptyProposals}
       </div>
     {:else}
       <div class="space-y-3">
         {#each proposals as proposal (proposal.id)}
           <ProposalApprovalCard
             {proposal}
+            labels={proposalLabels}
             onapprove={(id) => void handleApprove(id)}
             onreject={(id) => void handleReject(id)}
           />
@@ -248,22 +259,22 @@
 
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 dark:border-base-850 dark:bg-base-900">
     <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0 mb-3">
-      Recent Bot Runs
+      {t.recentRunsHeading}
     </h2>
     <div class="overflow-x-auto">
       <table class="w-full border-collapse text-[0.8125rem]">
         <thead>
           <tr class="border-b border-base-100 text-left text-[0.75rem] text-base-500 dark:border-base-850">
-            <th class="py-2 pr-3 font-medium">Bot</th>
-            <th class="py-2 pr-3 font-medium">State</th>
-            <th class="py-2 pr-3 font-medium">Events / Proposals / Alerts</th>
-            <th class="py-2 font-medium">Summary</th>
+            <th class="py-2 pr-3 font-medium">{t.colBot}</th>
+            <th class="py-2 pr-3 font-medium">{t.colState}</th>
+            <th class="py-2 pr-3 font-medium">{t.colCounts}</th>
+            <th class="py-2 font-medium">{t.colSummary}</th>
           </tr>
         </thead>
         <tbody>
           {#if !status || status.recent_runs.length === 0}
             <tr>
-              <td colspan="4" class="py-3 text-base-500">No Scavenger Bot runs recorded yet.</td>
+              <td colspan="4" class="py-3 text-base-500">{t.emptyRuns}</td>
             </tr>
           {:else}
             {#each status.recent_runs as run (run.id)}
@@ -271,7 +282,7 @@
                 <td class="py-2 pr-3 font-mono text-[0.75rem]">{run.bot_kind}</td>
                 <td class="py-2 pr-3">
                   <Badge variant={run.deferred_by_load ? 'warning' : 'success'}>
-                    {run.deferred_by_load ? 'deferred' : 'completed'}
+                    {run.deferred_by_load ? t.stateDeferred : t.stateCompleted}
                   </Badge>
                 </td>
                 <td class="py-2 pr-3 font-mono text-[0.75rem]">

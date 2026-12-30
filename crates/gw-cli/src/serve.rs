@@ -23,7 +23,7 @@ use crate::m3_wiring::{
     build_enterprise_handle, build_memory_backend, build_pseudonymizer_and_proposal_store,
     build_scavenger_runtime, ScavengerWiringDeps,
 };
-use crate::report::{format_terminal_report, redact_report};
+use crate::report::{format_terminal_report_with_lang, redact_report, resolve_cli_lang};
 
 const DEFAULT_EXAMPLE_CONFIG: &str = "configs/gateway.example.yaml";
 
@@ -90,6 +90,8 @@ pub(crate) async fn run_serve_with_shutdown<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let env_lang = std::env::var("GW_LANG").ok();
+    let lang = resolve_cli_lang(args.lang.as_deref(), env_lang.as_deref())?;
     let config = Arc::new(load_gateway_config(args.config.as_deref())?);
     let requested_bind = args
         .bind
@@ -256,7 +258,10 @@ where
         tracing::warn!(error = %err, "failed to flush telemetry on shutdown");
     }
     let snapshot = telemetry.snapshot();
-    let report = redact_report(&format_terminal_report(&snapshot), &redactor);
+    let report = redact_report(
+        &format_terminal_report_with_lang(&snapshot, lang),
+        &redactor,
+    );
     println!("{report}");
     Ok(())
 }

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import App from '../src/App.svelte';
+import { en } from '../src/lib/i18n/en.js';
+import { zhCN } from '../src/lib/i18n/zh-CN.js';
 import { createM3FetchMock, type M3MockController } from './m3-fixtures.js';
 
 describe('@gateway/console M3 Governance Tabs', () => {
@@ -9,11 +11,16 @@ describe('@gateway/console M3 Governance Tabs', () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.className = 'light';
+    document.documentElement.lang = 'en';
+    document.title = '';
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['en-US']);
     controller = createM3FetchMock();
     vi.stubGlobal('fetch', controller.fetchMock);
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -237,6 +244,78 @@ describe('@gateway/console M3 Governance Tabs', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(/Bench runner unavailable \(HTTP 503\)/);
       expect(screen.getByText('Bench runner unavailable (503)')).toBeInTheDocument();
+    });
+  });
+
+  it('switches M3 Memory, Scavenger Bots (ProposalApprovalCard), and Governance & Bench tabs live between en and zh-CN while preserving canonical wire values', async () => {
+    render(App);
+    await waitFor(() => expect(screen.getByText('status: ok')).toBeInTheDocument());
+
+    const localeSelect = screen.getByRole('combobox', {
+      name: en.shell.languageAriaLabel
+    }) as HTMLSelectElement;
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+
+    // 1. Memory & Blackboard in zh-CN
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.nav.memory }));
+    await waitFor(() => {
+      expect(screen.getByText('SQLite WAL busy_timeout ordering')).toBeInTheDocument();
+    });
+    expect(screen.getByText(zhCN.m3.memory.activeMemories)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.m3.memory.entriesHeading)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.m3.blackboard.activeHeading)).toBeInTheDocument();
+
+    await fireEvent.change(screen.getByLabelText(zhCN.m3.memory.filterClassificationAriaLabel), {
+      target: { value: 'internal_L2' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.m3.memory.searchButton }));
+    await waitFor(() => {
+      expect(controller.fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('classification=internal_L2')
+      );
+    });
+
+    // 2. Scavenger Bots + ProposalApprovalCard labels in zh-CN
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.nav.bots }));
+    await waitFor(() => {
+      expect(screen.getByText('Add internal billing token pattern')).toBeInTheDocument();
+    });
+    expect(screen.getByText(zhCN.m3.bots.policyHeading)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.m3.bots.approveButton })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: zhCN.m3.bots.rejectButton })).toBeInTheDocument();
+
+    // 3. Governance & Bench + BenchTriageSamplesTable in zh-CN
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.nav.governance }));
+    await waitFor(() => {
+      expect(screen.getByText('24500 / 100000')).toBeInTheDocument();
+    });
+    expect(screen.getByText(zhCN.m3.governance.switchesHeading)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.m3.governance.switchEnterprise)).toBeInTheDocument();
+    expect(screen.getByText(zhCN.m3.governance.quotasHeading)).toBeInTheDocument();
+    const zhTable = screen.getByRole('table', { name: zhCN.m3.triageSamples.tableAriaLabel });
+    expect(zhTable).toHaveTextContent('signal_type');
+    expect(zhTable).toHaveTextContent('guard_signals');
+
+    // Switch back to English live while triage samples are displayed, then back to zh-CN for POST /api/bench/run
+    await fireEvent.change(localeSelect, { target: { value: 'en' } });
+    expect(screen.getByText(en.m3.governance.switchesHeading)).toBeInTheDocument();
+    expect(
+      screen.getByRole('table', { name: en.m3.triageSamples.tableAriaLabel })
+    ).toBeInTheDocument();
+
+    await fireEvent.change(localeSelect, { target: { value: 'zh-CN' } });
+    await fireEvent.change(screen.getByLabelText(zhCN.m3.governance.selectSuiteAriaLabel), {
+      target: { value: 'exp-c' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: zhCN.m3.governance.runBenchButton }));
+    await waitFor(() => {
+      expect(controller.fetchMock).toHaveBeenCalledWith(
+        '/api/bench/run',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ suite: 'exp-c' })
+        })
+      );
     });
   });
 });

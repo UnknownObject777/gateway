@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { attachFocusTrap } from '../internal/focus-trap.js';
+  import { mergeLabels } from '../internal/merge-labels.js';
   import { flyAndScale } from '../internal/transitions.js';
+  import { DEFAULT_MODAL_LABELS, type ModalLabels } from '../labels.js';
 
   export interface ModalProps {
     open?: boolean;
@@ -9,6 +11,7 @@
     description?: string;
     size?: 'sm' | 'md' | 'lg' | 'xl';
     closeOnBackdrop?: boolean;
+    labels?: Partial<ModalLabels>;
     onclose?: () => void;
     children?: Snippet;
     footer?: Snippet;
@@ -20,10 +23,13 @@
     description,
     size = 'md',
     closeOnBackdrop = true,
+    labels,
     onclose,
     children,
     footer
   }: ModalProps = $props();
+
+  const mergedLabels = $derived(mergeLabels(DEFAULT_MODAL_LABELS, labels));
 
   const titleId = `gw-modal-title-${Math.random().toString(36).slice(2, 9)}`;
   const descId = `gw-modal-desc-${Math.random().toString(36).slice(2, 9)}`;
@@ -79,7 +85,7 @@
           </div>
           <button
             type="button"
-            aria-label="Close modal"
+            aria-label={mergedLabels.closeAriaLabel}
             onclick={close}
             class="size-7 inline-flex items-center justify-center rounded-lg text-base-500 hover:bg-base-100 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850 dark:hover:text-base-0 cursor-pointer"
           >

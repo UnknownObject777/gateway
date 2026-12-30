@@ -490,3 +490,244 @@ fn gw_mcp_stdio_exits_nonzero_with_jsonrpc_error_when_unreachable() {
     assert_eq!(frame["id"], 99);
     assert_eq!(frame["error"]["code"], -32000);
 }
+
+async fn seed_report_db(db_path: &std::path::Path, track_id: &str) {
+    let registry = std::sync::Arc::new(TrackHealthRegistry::new([track_id.to_string()]));
+    let sink = TelemetrySink::open(db_path, registry).expect("open sink");
+    sink.record_non_blocking(TelemetryEvent {
+        created_at_ms: 1_700_000_000_000,
+        workflow_run_id: Some("wf_i18n_report_1".to_string()),
+        workflow_scene: WorkflowScene::Refactor,
+        project_classification: ProjectClassification::InternalL2,
+        track_id: track_id.to_string(),
+        route_trust_level: RouteTrustLevel::Verified3rd,
+        active_tier: ActiveTier::FlagshipMinimal,
+        model: "deepseek-ai/deepseek-v3.2".to_string(),
+        status_code: 200,
+        prompt_tokens: 1000,
+        completion_tokens: 250,
+        cached_tokens: 400,
+        reasoning_tokens: 0,
+        usage_estimated: false,
+        estimated_cost_usd: 0.0012,
+        estimated_savings_usd: 0.0004,
+        redactions_count: 2,
+        latency_ms: 150,
+        error_code: None,
+    });
+    sink.flush().await.expect("flush");
+}
+
+fn assert_zh_report_output(stdout: &str, context: &str) {
+    assert!(
+        stdout.contains("=== Agentic AI Gateway 遥测战报 ==="),
+        "{context}: missing zh header: {stdout}"
+    );
+    assert!(
+        stdout.contains("总请求数             : 1"),
+        "{context}: missing total requests: {stdout}"
+    );
+    assert!(
+        stdout.contains("Token（输入/输出/缓存）: 1000 / 250 / 400"),
+        "{context}: missing token breakdown: {stdout}"
+    );
+    assert!(
+        stdout.contains("估算成本（USD）      : $0.001200"),
+        "{context}: missing USD cost: {stdout}"
+    );
+    assert!(
+        stdout.contains("估算节省（USD）      : $0.000400"),
+        "{context}: missing USD savings: {stdout}"
+    );
+    assert!(
+        stdout.contains("密钥脱敏次数         : 2"),
+        "{context}: missing redactions count: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "  - nvidia_nim | 状态=健康 | 已配置=是 | 请求=1 | 失败=0 | 连续失败=0 | 最近错误=-"
+        ),
+        "{context}: missing localized track line: {stdout}"
+    );
+}
+
+#[tokio::test]
+async fn gw_report_supports_bilingual_output_precedence_and_json_invariance() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_path = tmp.path().join("gateway.db");
+    seed_report_db(&db_path, "nvidia_nim").await;
+    let db_str = db_path.display().to_string();
+
+    // 1. Default `gw report` (with GW_LANG removed) emits English terminal report.
+    let default_out = Command::new(gw_bin())
+        .args(["report", "--db", &db_str])
+        .env_remove("GW_LANG")
+        .output()
+        .expect("run default gw report");
+    assert!(default_out.status.success());
+    let default_text = String::from_utf8(default_out.stdout).expect("utf8");
+    assert!(default_text.contains("=== Agentic AI Gateway Telemetry Report ==="));
+    assert!(default_text.contains("Estimated Cost (USD) : $0.001200"));
+    assert!(default_text.contains("Estimated Savings    : $0.000400"));
+    assert!(default_text.contains(
+        "  - nvidia_nim | state=healthy | configured=true | reqs=1 | failed=0 | streak=0 | last_err=-"
+    ));
+
+    // 2. `--lang zh`, `GW_LANG=zh-CN`, and `GW_LANG=zh_CN` emit Chinese terminal report.
+    let flag_zh = Command::new(gw_bin())
+        .args(["report", "--db", &db_str, "--lang", "zh"])
+        .env_remove("GW_LANG")
+        .output()
+        .expect("run gw report --lang zh");
+    assert!(flag_zh.status.success());
+    assert_zh_report_output(
+        &String::from_utf8(flag_zh.stdout).expect("utf8"),
+        "--lang zh",
+    );
+
+    for env_val in ["zh-CN", "zh_CN"] {
+        let env_zh = Command::new(gw_bin())
+            .args(["report", "--db", &db_str])
+            .env("GW_LANG", env_val)
+            .output()
+            .expect("run GW_LANG gw report");
+        assert!(env_zh.status.success(), "GW_LANG={env_val} failed");
+        assert_zh_report_output(
+            &String::from_utf8(env_zh.stdout).expect("utf8"),
+            &format!("GW_LANG={env_val}"),
+        );
+    }
+
+    // 3. `--lang en` overrides `GW_LANG=zh-CN`.
+    let override_en = Command::new(gw_bin())
+        .args(["report", "--db", &db_str, "--lang", "en"])
+        .env("GW_LANG", "zh-CN")
+        .output()
+        .expect("run gw report --lang en overriding GW_LANG");
+    assert!(override_en.status.success());
+    let override_text = String::from_utf8(override_en.stdout).expect("utf8");
+    assert!(override_text.contains("=== Agentic AI Gateway Telemetry Report ==="));
+    assert!(!override_text.contains("遥测战报"));
+
+    // 4. `--json` stdout is byte-identical across `--lang en`, `--lang zh`, and `GW_LANG=zh-CN`.
+    let json_en = Command::new(gw_bin())
+        .args(["report", "--db", &db_str, "--json", "--lang", "en"])
+        .env_remove("GW_LANG")
+        .output()
+        .expect("run gw report --json --lang en");
+    let json_zh = Command::new(gw_bin())
+        .args(["report", "--db", &db_str, "--json", "--lang", "zh"])
+        .env_remove("GW_LANG")
+        .output()
+        .expect("run gw report --json --lang zh");
+    let json_env_zh = Command::new(gw_bin())
+        .args(["report", "--db", &db_str, "--json"])
+        .env("GW_LANG", "zh-CN")
+        .output()
+        .expect("run GW_LANG=zh-CN gw report --json");
+
+    assert!(json_en.status.success());
+    assert!(json_zh.status.success());
+    assert!(json_env_zh.status.success());
+    assert_eq!(json_zh.stdout, json_en.stdout);
+    assert_eq!(json_env_zh.stdout, json_en.stdout);
+
+    let parsed: Value = serde_json::from_slice(&json_en.stdout).expect("valid json");
+    assert_eq!(parsed["total_requests"], 1);
+    assert_eq!(parsed["tracks"][0]["track_id"], "nvidia_nim");
+}
+
+#[test]
+fn gw_cli_rejects_invalid_lang_fail_closed() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_str = tmp.path().join("absent.db").display().to_string();
+    let dead_bind = free_addr().to_string();
+
+    let report_flag_err = Command::new(gw_bin())
+        .args(["report", "--db", &db_str, "--lang", "fr"])
+        .env_remove("GW_LANG")
+        .output()
+        .expect("run gw report --lang fr");
+    assert!(!report_flag_err.status.success());
+    assert!(String::from_utf8_lossy(&report_flag_err.stderr).contains("unsupported --lang"));
+
+    let report_env_err = Command::new(gw_bin())
+        .args(["report", "--db", &db_str])
+        .env("GW_LANG", "fr")
+        .output()
+        .expect("run GW_LANG=fr gw report");
+    assert!(!report_env_err.status.success());
+    assert!(String::from_utf8_lossy(&report_env_err.stderr).contains("GW_LANG"));
+
+    let serve_flag_err = Command::new(gw_bin())
+        .current_dir(tmp.path())
+        .args(["serve", "--bind", &dead_bind, "--lang", "fr"])
+        .env_remove("GW_LANG")
+        .output()
+        .expect("run gw serve --lang fr");
+    assert!(!serve_flag_err.status.success());
+    assert!(String::from_utf8_lossy(&serve_flag_err.stderr).contains("unsupported --lang"));
+
+    let serve_env_err = Command::new(gw_bin())
+        .current_dir(tmp.path())
+        .args(["serve", "--bind", &dead_bind])
+        .env("GW_LANG", "fr")
+        .output()
+        .expect("run GW_LANG=fr gw serve");
+    assert!(!serve_env_err.status.success());
+    assert!(String::from_utf8_lossy(&serve_env_err.stderr).contains("GW_LANG"));
+}
+
+#[tokio::test]
+async fn gw_report_redacts_env_mapped_secret_identically_in_en_and_zh() {
+    let tmp = TempDir::new().expect("tempdir");
+    let configs_dir = tmp.path().join("configs");
+    std::fs::create_dir_all(&configs_dir).expect("create configs dir");
+    std::fs::write(
+        configs_dir.join("gateway.example.yaml"),
+        r#"vault:
+  allow_env_fallback: true
+  env_mappings:
+    e2e_report_secret: "GW_E2E_REPORT_SECRET"
+"#,
+    )
+    .expect("write gateway.example.yaml");
+
+    let dummy_secret = "dummy-cli-report-e2e-secret-9988";
+    let db_path = tmp.path().join("gateway.db");
+    seed_report_db(&db_path, &format!("track_{dummy_secret}")).await;
+    let db_str = db_path.display().to_string();
+
+    for (lang, expected_header) in [
+        ("en", "=== Agentic AI Gateway Telemetry Report ==="),
+        ("zh", "=== Agentic AI Gateway 遥测战报 ==="),
+    ] {
+        let out = Command::new(gw_bin())
+            .current_dir(tmp.path())
+            .args(["report", "--db", &db_str, "--lang", lang])
+            .env_remove("GW_LANG")
+            .env("GW_E2E_REPORT_SECRET", dummy_secret)
+            .output()
+            .expect("run gw report with env secret");
+        assert!(
+            out.status.success(),
+            "gw report --lang {lang} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).expect("utf8");
+        let stderr = String::from_utf8(out.stderr).expect("utf8");
+        assert!(stdout.contains(expected_header), "lang={lang}: {stdout}");
+        assert!(
+            stdout.contains("track_[GATEWAY_REDACTED_SECRET]"),
+            "lang={lang} expected redaction marker: {stdout}"
+        );
+        assert!(
+            !stdout.contains(dummy_secret),
+            "lang={lang} leaked secret to stdout"
+        );
+        assert!(
+            !stderr.contains(dummy_secret),
+            "lang={lang} leaked secret to stderr"
+        );
+    }
+}

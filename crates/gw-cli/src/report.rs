@@ -6,23 +6,96 @@ use gw_core::{
     CoreError, TelemetrySink, TelemetrySnapshot, TrackCircuitState, TrackHealth,
     TELEMETRY_SCHEMA_SQL,
 };
-use gw_vault::SecretRedactor;
+use gw_vault::{CredentialBroker, SecretRedactor, VaultUri};
 use rusqlite::Connection;
 
 use crate::cli::ReportArgs;
 use crate::error::CliError;
+use crate::serve::{broker_options_from_config, load_gateway_config};
+
+/// Supported human-readable terminal report languages for `gw-cli`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CliLang {
+    #[default]
+    En,
+    ZhCn,
+}
+
+/// Resolves terminal report language from CLI `--lang` flag and `GW_LANG` environment variable.
+///
+/// Precedence: `--lang` overrides `GW_LANG`. When both are unset (or `GW_LANG` is empty/whitespace),
+/// defaults to `CliLang::En`. Fails closed (`CliError::InvalidArgument`) on explicit empty/invalid
+/// `--lang` or non-empty invalid `GW_LANG`.
+pub(crate) fn resolve_cli_lang(
+    flag: Option<&str>,
+    env_val: Option<&str>,
+) -> Result<CliLang, CliError> {
+    if let Some(raw_flag) = flag {
+        return parse_cli_lang_token(raw_flag, "--lang");
+    }
+
+    if let Some(raw_env) = env_val {
+        if raw_env.trim().is_empty() {
+            return Ok(CliLang::En);
+        }
+        return parse_cli_lang_token(raw_env, "GW_LANG");
+    }
+
+    Ok(CliLang::En)
+}
+
+fn parse_cli_lang_token(raw: &str, source: &str) -> Result<CliLang, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "en" | "en-us" | "en_us" => Ok(CliLang::En),
+        "zh" | "zh-cn" | "zh_cn" => Ok(CliLang::ZhCn),
+        _ => Err(CliError::InvalidArgument(format!(
+            "unsupported {source} value '{raw}'; expected one of: en, en-US, zh, zh-CN"
+        ))),
+    }
+}
 
 /// Runs `gw report` writing either JSON or human-readable terminal report to `out`.
 pub(crate) fn run_report<W: Write>(args: &ReportArgs, out: &mut W) -> Result<(), CliError> {
+    let env_lang = std::env::var("GW_LANG").ok();
+    let lang = resolve_cli_lang(args.lang.as_deref(), env_lang.as_deref())?;
     let snapshot = load_report_snapshot(&args.db)?;
     let rendered = if args.json {
         format_json_report(&snapshot)?
     } else {
-        format_terminal_report(&snapshot)
+        let redactor = build_report_redactor(&snapshot);
+        redact_report(
+            &format_terminal_report_with_lang(&snapshot, lang),
+            &redactor,
+        )
     };
     writeln!(out, "{rendered}")?;
     out.flush()?;
     Ok(())
+}
+
+fn build_report_redactor(snapshot: &TelemetrySnapshot) -> std::sync::Arc<SecretRedactor> {
+    let redactor = std::sync::Arc::new(SecretRedactor::new());
+    let config = load_gateway_config(None).unwrap_or_default();
+    let broker = CredentialBroker::with_keyring(
+        std::sync::Arc::clone(&redactor),
+        broker_options_from_config(&config),
+    );
+
+    for track in &config.tracks {
+        let _ = broker.resolve_with_source(&track.api_key_ref);
+    }
+    for key_name in config.vault.env_mappings.keys() {
+        if let Ok(uri) = VaultUri::parse(&format!("vault://{key_name}")) {
+            let _ = broker.resolve_with_source(&uri.to_string());
+        }
+    }
+    for track in &snapshot.tracks {
+        if let Ok(uri) = VaultUri::parse(&format!("vault://{}", track.track_id)) {
+            let _ = broker.resolve_with_source(&uri.to_string());
+        }
+    }
+
+    redactor
 }
 
 /// Loads `TelemetrySnapshot` from `db_path`, enriching per-track request/failure aggregates from
@@ -99,9 +172,27 @@ pub(crate) fn format_json_report(snapshot: &TelemetrySnapshot) -> Result<String,
     Ok(serde_json::to_string_pretty(snapshot)?)
 }
 
-/// Formats a `TelemetrySnapshot` as a human-readable terminal cost-savings & track health report.
+/// Formats a `TelemetrySnapshot` as a human-readable terminal cost-savings & track health report
+/// in English (`CliLang::En`).
 #[must_use]
 pub(crate) fn format_terminal_report(snapshot: &TelemetrySnapshot) -> String {
+    format_terminal_report_with_lang(snapshot, CliLang::En)
+}
+
+/// Formats a `TelemetrySnapshot` as a human-readable terminal cost-savings & track health report
+/// in the requested [`CliLang`].
+#[must_use]
+pub(crate) fn format_terminal_report_with_lang(
+    snapshot: &TelemetrySnapshot,
+    lang: CliLang,
+) -> String {
+    match lang {
+        CliLang::En => format_terminal_report_en(snapshot),
+        CliLang::ZhCn => format_terminal_report_zh(snapshot),
+    }
+}
+
+fn format_terminal_report_en(snapshot: &TelemetrySnapshot) -> String {
     let mut buf = String::new();
     let _ = writeln!(buf, "=== Agentic AI Gateway Telemetry Report ===");
     let _ = writeln!(buf, "Total Requests       : {}", snapshot.total_requests);
@@ -155,6 +246,61 @@ pub(crate) fn format_terminal_report(snapshot: &TelemetrySnapshot) -> String {
     buf.trim_end().to_string()
 }
 
+fn format_terminal_report_zh(snapshot: &TelemetrySnapshot) -> String {
+    let mut buf = String::new();
+    let _ = writeln!(buf, "=== Agentic AI Gateway 遥测战报 ===");
+    let _ = writeln!(buf, "总请求数             : {}", snapshot.total_requests);
+    let _ = writeln!(
+        buf,
+        "Token（输入/输出/缓存）: {} / {} / {}",
+        snapshot.prompt_tokens, snapshot.completion_tokens, snapshot.cached_tokens
+    );
+    let _ = writeln!(
+        buf,
+        "估算成本（USD）      : ${:.6}",
+        snapshot.estimated_cost_usd
+    );
+    let _ = writeln!(
+        buf,
+        "估算节省（USD）      : ${:.6}",
+        snapshot.estimated_savings_usd
+    );
+    let _ = writeln!(buf, "密钥脱敏次数         : {}", snapshot.redactions_count);
+    let _ = writeln!(
+        buf,
+        "丢弃遥测事件         : {}",
+        snapshot.dropped_telemetry_events
+    );
+    if snapshot.tracks.is_empty() {
+        let _ = writeln!(buf, "算力轨道             : （无记录）");
+    } else {
+        let _ = writeln!(buf, "算力轨道:");
+        for track in &snapshot.tracks {
+            let state = match track.state {
+                TrackCircuitState::Healthy => "健康",
+                TrackCircuitState::Degraded => "降级",
+                TrackCircuitState::Open => "熔断",
+            };
+            let configured = if track.configured { "是" } else { "否" };
+            let last_err = track
+                .last_error_code
+                .map_or_else(|| "-".to_string(), |code| code.to_string());
+            let _ = writeln!(
+                buf,
+                "  - {} | 状态={} | 已配置={} | 请求={} | 失败={} | 连续失败={} | 最近错误={}",
+                track.track_id,
+                state,
+                configured,
+                track.total_requests,
+                track.failed_requests,
+                track.consecutive_failures,
+                last_err
+            );
+        }
+    }
+    buf.trim_end().to_string()
+}
+
 /// Scrubs any registered secrets from a rendered report string as defense-in-depth.
 #[must_use]
 pub(crate) fn redact_report(text: &str, redactor: &SecretRedactor) -> String {
@@ -162,70 +308,5 @@ pub(crate) fn redact_report(text: &str, redactor: &SecretRedactor) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use gw_core::{
-        ActiveTier, ProjectClassification, RouteTrustLevel, TelemetryEvent, TrackHealthRegistry,
-        WorkflowScene,
-    };
-    use tempfile::TempDir;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn report_loads_seeded_sqlite_snapshot_and_formats_json_and_terminal() {
-        let tmp = TempDir::new().expect("tempdir");
-        let db_path = tmp.path().join("gateway.db");
-        let registry = Arc::new(TrackHealthRegistry::new(["nvidia_nim".to_string()]));
-        let sink = TelemetrySink::open(&db_path, registry).expect("open sink");
-        sink.record_non_blocking(TelemetryEvent {
-            created_at_ms: 1_700_000_000_000,
-            workflow_run_id: Some("wf_1".to_string()),
-            workflow_scene: WorkflowScene::Ask,
-            project_classification: ProjectClassification::InternalL2,
-            track_id: "nvidia_nim".to_string(),
-            route_trust_level: RouteTrustLevel::Verified3rd,
-            active_tier: ActiveTier::FlagshipMinimal,
-            model: "deepseek-ai/deepseek-v3.2".to_string(),
-            status_code: 200,
-            prompt_tokens: 500,
-            completion_tokens: 150,
-            cached_tokens: 100,
-            reasoning_tokens: 20,
-            usage_estimated: false,
-            estimated_cost_usd: 0.0005,
-            estimated_savings_usd: 0.0002,
-            redactions_count: 1,
-            latency_ms: 42,
-            error_code: None,
-        });
-        sink.flush().await.expect("flush");
-        drop(sink);
-
-        let snap = load_report_snapshot(&db_path).expect("load snapshot");
-        assert_eq!(snap.total_requests, 1);
-        assert_eq!(snap.tracks.len(), 1);
-        assert_eq!(snap.tracks[0].track_id, "nvidia_nim");
-        assert_eq!(snap.tracks[0].total_requests, 1);
-
-        let json_str = format_json_report(&snap).expect("json report");
-        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("parse json");
-        assert_eq!(parsed["total_requests"], 1);
-        assert_eq!(parsed["estimated_savings_usd"], 0.0002);
-
-        let terminal = format_terminal_report(&snap);
-        assert!(terminal.contains("nvidia_nim"));
-        assert!(terminal.contains("$0.000200"));
-        assert!(terminal.contains("Secret Redactions    : 1"));
-    }
-
-    #[test]
-    fn report_handles_missing_sqlite_db_gracefully() {
-        let tmp = TempDir::new().expect("tempdir");
-        let missing = tmp.path().join("absent.db");
-        let snap = load_report_snapshot(&missing).expect("missing db ok");
-        assert_eq!(snap.total_requests, 0);
-        assert_eq!(snap.tracks, Vec::<TrackHealth>::new());
-    }
-}
+#[path = "report_tests.rs"]
+mod tests;

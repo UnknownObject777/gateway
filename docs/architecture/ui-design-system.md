@@ -12,7 +12,7 @@
 1. **净室零拷贝边界（Clean-Room Isolation）**：
    - `@gateway/ui` 仅依据本契约定义的 CSS 变量数学模型、几何尺寸与无障碍状态机自行实现，**严禁复制** `.reference/open-webui` 中的源码文件、图标商标、Splash 静态资源或任何受 Open WebUI 自定义许可证品牌条款约束的标识符。
 2. **零业务逻辑耦合（Zero Business Logic Seam）**：
-   - `web/packages/ui`（包名 `@gateway/ui`）是纯展示与交互原语深模块（Deep Module），**严禁直接依赖**网关 HTTP/SSE 客户端、MCP RPC 状态库、路由上下文或全局业务 Store；所有业务数据与动作一律通过显式类型化 `props` 与回调事件传入。
+   - `web/packages/ui`（包名 `@gateway/ui`）是纯展示与交互原语深模块（Deep Module），**严禁直接依赖**网关 HTTP/SSE 客户端、MCP RPC 状态库、路由上下文或全局业务 Store（含全局 i18n Store、`localStorage`、`navigator` 或 `document.documentElement.lang`）；所有业务数据、动作与本地化文案一律通过显式类型化 `props`（含可选 `labels?: Partial<...Labels>` 接缝）与回调事件传入。
 3. **单一视觉出口（Single UI Source of Truth）**：
    - 上层前端应用（如 `web/apps/console`）仅允许通过 `@gateway/ui` 公开入口导入组件与主题样式；**严禁**在应用层引入异构视觉组件库（Ant Design、Material UI、Chakra UI 或未按本契约覆写 Token 的默认 Shadcn 样式），**严禁**在业务页面硬编码 Hex/RGB 色值或使用带蓝偏色的 Tailwind `slate-*` / `zinc-*` 替代 `base-*` 语义阶梯。
 
@@ -78,6 +78,7 @@ web/
 │       └── src/
 │           ├── tokens.css            # Layer 0: base-0..1000、双种子混色、shimmer、scrollbar-hidden、prose
 │           ├── index.ts              # 统一公开导出入口
+│           ├── labels.ts             # 可选 *Labels 本地化接缝类型与 DEFAULT_*_LABELS 英文默认常量
 │           ├── primitives/           # Layer 1: 原子表单与反馈控件
 │           ├── layout/               # Layer 2: 浮层、抽屉、侧栏壳层与焦点管理
 │           ├── agentic/              # Layer 3: AI 网关与 Thin Kanban 专属纯展示原语
@@ -95,12 +96,18 @@ web/
 | **Layer 2 (`@gateway/ui/layout`)** | `Modal`、`ConfirmDialog`、`Drawer`、`DropdownMenu`、`Collapsible`、`ResizableSidePanel`、`AppSidebarShell`、`FloatingShell`、`Toaster` | `Modal` 与 `Drawer` 内置栈顶感知 `Escape` 关闭、焦点陷阱（Focus Trap，兼容内部 Portaled Menu）与关闭后焦点归还 |
 | **Layer 3 (`@gateway/ui/agentic`)** | `ReasoningCollapsible`、`ToolCallTrace`、`ArchivedLogViewer`、`DiffBlock`、`KanbanBoard` / `KanbanCard`、`TrackStatusBadge`、`ProposalApprovalCard` | 纯数据 Props 驱动：承载网关流式 `reasoning_content` 流光折叠、`Tool Lowering` 宏展开对照、`Tool Output Folding` (`blob_id`) 分页查阅、五列 **Thin Kanban**（含 **Card Lease** 倒计时与结构化 `Ask` 表单）、四轨 **Compute Track** 健康度与 **Scavenger Bot** 提案 Diff 审批 |
 
+### 3.2 `*Labels` 本地化 Props 接缝（无全局 Store）
+
+- `@gateway/ui` 通过 `src/labels.ts` 导出 16 个 `*Labels` 接口及 15 个 `DEFAULT_*_LABELS` 英文默认常量（详见 [`i18n-localization.md`](./i18n-localization.md) §1）。
+- 所有内置可读文案与 ARIA 标签组件均接受 `labels?: Partial<...Labels>`，通过 Svelte 5 `$derived({ ...DEFAULT_*_LABELS, ...labels })` 实现无刷新切换；同时保留显式顶层字符串 Props 的最高优先级（`explicitTopLevelProp ?? mergedLabels.field`），而 `vault://` 等协议字面量保持非本地化。
+
 <!-- code-anchor: web/package.json -->
 <!-- code-anchor: web/pnpm-workspace.yaml -->
 <!-- code-anchor: web/packages/ui/package.json -->
 <!-- code-anchor: web/packages/ui/src/tokens.css -->
 <!-- code-anchor: web/packages/ui/src/index.ts -->
 <!-- code-anchor: web/packages/ui/src/theme.ts -->
+<!-- code-anchor: web/packages/ui/src/labels.ts -->
 <!-- code-anchor: web/packages/ui/src/primitives/index.ts -->
 <!-- code-anchor: web/packages/ui/src/layout/index.ts -->
 <!-- code-anchor: web/packages/ui/src/agentic/index.ts -->

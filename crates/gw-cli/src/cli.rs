@@ -36,6 +36,9 @@ pub(crate) struct ServeArgs {
     /// Override `server.bind_addr` from config (e.g. `127.0.0.1:8787`).
     #[arg(long)]
     pub(crate) bind: Option<SocketAddr>,
+    /// Terminal report language (`en` or `zh`, overrides `GW_LANG`).
+    #[arg(long, value_name = "en|zh")]
+    pub(crate) lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -112,6 +115,9 @@ pub(crate) struct ReportArgs {
     /// Emit machine-readable JSON matching `TelemetrySnapshot`.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Terminal report language (`en` or `zh`, overrides `GW_LANG`).
+    #[arg(long, value_name = "en|zh")]
+    pub(crate) lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]

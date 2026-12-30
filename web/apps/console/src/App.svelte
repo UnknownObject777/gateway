@@ -28,6 +28,18 @@
     selectThemePreference,
     toggleHighContrast
   } from './lib/theme-state.js';
+  import {
+    buildSidebarShellLabels,
+    buildToasterLabels,
+    detectInitialLocale,
+    formatActiveTier,
+    formatKanbanColumn,
+    formatMessage,
+    getCatalog,
+    selectLocale,
+    syncLocaleToDom,
+    type ConsoleLocale
+  } from './lib/i18n/index.js';
   import CardDialogs from './components/CardDialogs.svelte';
   import GovernanceBenchTab from './components/GovernanceBenchTab.svelte';
   import KanbanTab from './components/KanbanTab.svelte';
@@ -38,21 +50,26 @@
   import TracksTab from './components/TracksTab.svelte';
 
   type ConsoleTab = 'kanban' | 'tracks' | 'models' | 'memory' | 'bots' | 'governance';
-
-  const navItems: ReadonlyArray<{ id: ConsoleTab; label: string; icon: string }> = [
-    { id: 'kanban', label: 'Thin Kanban', icon: '▤' },
-    { id: 'tracks', label: 'Compute Tracks', icon: '◎' },
-    { id: 'models', label: 'Models & MCP', icon: '⌘' },
-    { id: 'memory', label: 'Memory & Blackboard', icon: '◈' },
-    { id: 'bots', label: 'Scavenger Bots', icon: '⚙' },
-    { id: 'governance', label: 'Governance & Bench', icon: '⛨' }
-  ];
+  type McpProbeResult =
+    | { kind: 'ok'; method: 'initialize' | 'tools/list'; status: number; body: string }
+    | { kind: 'error'; error: string };
 
   const toastController = createToastController();
   let toasts = $state<ToastMessage[]>([]);
   $effect(() => toastController.subscribe((items) => (toasts = items)));
 
   let activeTab = $state<ConsoleTab>('kanban');
+  let locale = $state<ConsoleLocale>(detectInitialLocale());
+  const catalog = $derived(getCatalog(locale));
+  const navItems = $derived<ReadonlyArray<{ id: ConsoleTab; label: string; icon: string }>>([
+    { id: 'kanban', label: catalog.nav.kanban, icon: '▤' },
+    { id: 'tracks', label: catalog.nav.tracks, icon: '◎' },
+    { id: 'models', label: catalog.nav.models, icon: '⌘' },
+    { id: 'memory', label: catalog.nav.memory, icon: '◈' },
+    { id: 'bots', label: catalog.nav.bots, icon: '⚙' },
+    { id: 'governance', label: catalog.nav.governance, icon: '⛨' }
+  ]);
+
   let themePreference = $state<ThemePreference>('light');
   let highContrast = $state(false);
   let showDone = $state(false);
@@ -60,7 +77,19 @@
   let healthz = $state<HealthzResponse | null>(null);
   let healthError = $state<string | null>(null);
   let models = $state<ModelCatalogEntry[]>([]);
-  let mcpOutput = $state('Click "Probe initialize" or "Probe tools/list" to inspect /mcp JSON-RPC.');
+  let mcpProbeResult = $state<McpProbeResult | null>(null);
+  const mcpOutput = $derived.by(() => {
+    if (!mcpProbeResult) return catalog.models.mcpInitialOutput;
+    if (mcpProbeResult.kind === 'error') {
+      return formatMessage(catalog.models.mcpErrorTemplate, { error: mcpProbeResult.error });
+    }
+    const header = formatMessage(catalog.models.mcpResponseHeaderTemplate, {
+      method: mcpProbeResult.method,
+      status: mcpProbeResult.status
+    });
+    return `${header}\n${mcpProbeResult.body}`;
+  });
+
   let cards = $state<KanbanCardData[]>([]);
   let counts = $state<Partial<Record<KanbanColumnId, number>>>({});
   let kanbanError = $state<string | null>(null);
@@ -80,6 +109,10 @@
   const tracks = $derived(
     healthz?.tracks && healthz.tracks.length > 0 ? healthz.tracks : (telemetry.tracks ?? [])
   );
+
+  function handleLocaleChange(next: string): void {
+    locale = selectLocale(next);
+  }
 
   function handleThemeChange(next: string): void {
     const state = selectThemePreference(next);
@@ -151,14 +184,20 @@
   }
 
   function handleCreateCard(payload: CreateKanbanCardPayload): Promise<boolean> {
-    return runKanbanMutation(() => createKanbanCard(payload), 'Card created', 'Failed to create card');
+    return runKanbanMutation(
+      () => createKanbanCard(payload),
+      catalog.toasts.cardCreated,
+      catalog.toasts.createCardFailed
+    );
   }
 
   async function handleMoveCard(cardId: string, target: KanbanColumnId): Promise<void> {
     await runKanbanMutation(
       () => transitionKanbanCard(cardId, { target_column: target }),
-      `Moved card to ${target}`,
-      'Transition failed',
+      formatMessage(catalog.toasts.movedCardTemplate, {
+        target: formatKanbanColumn(locale, target)
+      }),
+      catalog.toasts.transitionFailed,
       'info'
     );
   }
@@ -166,16 +205,20 @@
   async function handleApproveGate(cardId: string): Promise<void> {
     await runKanbanMutation(
       () => transitionKanbanCard(cardId, { target_column: 'done', reason: 'Approved at Human Gate' }),
-      'Card approved -> Done (lease revoked)',
-      'Approval failed'
+      catalog.toasts.approvedDone,
+      catalog.toasts.approvalFailed
     );
   }
 
   async function handleRejectGate(cardId: string): Promise<void> {
     await runKanbanMutation(
-      () => transitionKanbanCard(cardId, { target_column: 'in_progress', reason: 'Returned from Human Gate' }),
-      'Card returned to In Progress',
-      'Return failed',
+      () =>
+        transitionKanbanCard(cardId, {
+          target_column: 'in_progress',
+          reason: 'Returned from Human Gate'
+        }),
+      catalog.toasts.returnedInProgress,
+      catalog.toasts.returnFailed,
       'warning'
     );
   }
@@ -188,8 +231,8 @@
   function handleResolveAskSubmit(cardId: string, payload: ResolveBlockPayload): Promise<boolean> {
     return runKanbanMutation(
       () => resolveKanbanBlock(cardId, payload),
-      'Ask blocker resolved',
-      'Failed to resolve Ask blocker'
+      catalog.toasts.askResolved,
+      catalog.toasts.askResolveFailed
     );
   }
 
@@ -216,13 +259,17 @@
   async function runMcpProbe(method: 'initialize' | 'tools/list'): Promise<void> {
     try {
       const res = await probeMcp(method);
-      mcpOutput = `POST /mcp (${method}) -> HTTP ${res.status}\n${res.body}`;
+      mcpProbeResult = { kind: 'ok', method, status: res.status, body: res.body };
     } catch (err) {
-      mcpOutput = `POST /mcp error: ${err instanceof Error ? err.message : String(err)}`;
+      mcpProbeResult = {
+        kind: 'error',
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
   }
 
   onMount(() => {
+    syncLocaleToDom(locale, false);
     const initial = loadSavedThemeState();
     themePreference = initial.preference;
     highContrast = initial.highContrast;
@@ -230,9 +277,9 @@
   });
 </script>
 
-<AppSidebarShell title="Agentic AI Gateway">
+<AppSidebarShell title={catalog.shell.appTitle} labels={buildSidebarShellLabels(locale)}>
   {#snippet sidebar({ collapsed })}
-    <nav class="space-y-1" aria-label="Console sections">
+    <nav class="space-y-1" aria-label={catalog.nav.sectionAriaLabel}>
       {#each navItems as item (item.id)}
         <button
           type="button"
@@ -256,49 +303,67 @@
   {#snippet topbar()}
     <div class="flex items-center gap-2 min-w-0">
       <h1 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0 truncate">
-        Gateway Console
+        {catalog.shell.consoleTitle}
       </h1>
       {#if healthz}
-        <Badge variant="success">status: {healthz.status}</Badge>
+        <Badge variant="success">{catalog.shell.statusPrefix}: {healthz.status}</Badge>
       {:else if healthError}
-        <Badge variant="error">offline</Badge>
+        <Badge variant="error">{catalog.shell.offline}</Badge>
       {:else}
-        <Badge variant="neutral">probing…</Badge>
+        <Badge variant="neutral">{catalog.shell.probing}</Badge>
       {/if}
       {#if healthz?.active_tier}
-        <Badge variant="info" pill={false}>{healthz.active_tier}</Badge>
+        <Badge variant="info" pill={false}>{formatActiveTier(locale, healthz.active_tier)}</Badge>
       {/if}
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
       <Button size="sm" variant="secondary" onclick={() => (logDrawerOpen = true)}>
-        Archived Logs
+        {catalog.shell.archivedLogs}
       </Button>
 
       <Select
+        id="locale-select"
         compact
-        ariaLabel="Theme"
+        ariaLabel={catalog.shell.languageAriaLabel}
+        value={locale}
+        onchange={handleLocaleChange}
+        options={[
+          { value: 'en', label: 'EN' },
+          { value: 'zh-CN', label: '中文' }
+        ]}
+      />
+
+      <Select
+        compact
+        ariaLabel={catalog.shell.themeAriaLabel}
         value={themePreference}
         onchange={handleThemeChange}
         options={[
-          { value: 'light', label: 'Light' },
-          { value: 'dark', label: 'Dark' },
-          { value: 'oled-dark', label: 'OLED Dark' },
-          { value: 'high-contrast', label: 'High Contrast' }
+          { value: 'light', label: catalog.themes.light },
+          { value: 'dark', label: catalog.themes.dark },
+          { value: 'oled-dark', label: catalog.themes.oledDark },
+          { value: 'high-contrast', label: catalog.themes.highContrast }
         ]}
       />
 
       <div class="flex items-center gap-1.5 text-[0.75rem] text-base-600 dark:text-base-300">
-        <span>HC</span>
-        <Switch label="High Contrast Mode" checked={highContrast} onchange={handleHighContrastChange} />
+        <span>{catalog.shell.highContrastShort}</span>
+        <Switch
+          label={catalog.shell.highContrastAriaLabel}
+          checked={highContrast}
+          onchange={handleHighContrastChange}
+        />
       </div>
 
-      <Button size="sm" variant="secondary" loading={refreshing} onclick={refreshAll}>Refresh</Button>
+      <Button size="sm" variant="secondary" loading={refreshing} onclick={refreshAll}>
+        {catalog.shell.refresh}
+      </Button>
     </div>
   {/snippet}
 
   <div class="space-y-4">
-    <TelemetryGrid {telemetry} activeTier={healthz?.active_tier} />
+    <TelemetryGrid {telemetry} activeTier={healthz?.active_tier} {locale} />
 
     {#if activeTab === 'kanban'}
       <KanbanTab
@@ -306,6 +371,7 @@
         {counts}
         bind:showDone
         {kanbanError}
+        {locale}
         oncreatecard={() => (createModalOpen = true)}
         onmove={handleMoveCard}
         onresolveask={openResolveAsk}
@@ -314,15 +380,33 @@
         oninspectblob={(blobId) => void openBlobDrawer(blobId)}
       />
     {:else if activeTab === 'tracks'}
-      <TracksTab {tracks} {healthz} {healthError} />
+      <TracksTab {tracks} {healthz} {healthError} {locale} />
     {:else if activeTab === 'models'}
-      <ModelsMcpTab {models} {mcpOutput} onreloadmodels={loadModels} onprobemcp={runMcpProbe} />
+      <ModelsMcpTab
+        {models}
+        {mcpOutput}
+        {locale}
+        onreloadmodels={loadModels}
+        onprobemcp={runMcpProbe}
+      />
     {:else if activeTab === 'memory'}
-      <MemoryBlackboardTab {refreshTick} ontoast={(msg) => toastController.push(msg)} />
+      <MemoryBlackboardTab
+        {refreshTick}
+        {locale}
+        ontoast={(msg) => toastController.push(msg)}
+      />
     {:else if activeTab === 'bots'}
-      <ScavengerBotsTab {refreshTick} ontoast={(msg) => toastController.push(msg)} />
+      <ScavengerBotsTab
+        {refreshTick}
+        {locale}
+        ontoast={(msg) => toastController.push(msg)}
+      />
     {:else if activeTab === 'governance'}
-      <GovernanceBenchTab {refreshTick} ontoast={(msg) => toastController.push(msg)} />
+      <GovernanceBenchTab
+        {refreshTick}
+        {locale}
+        ontoast={(msg) => toastController.push(msg)}
+      />
     {/if}
   </div>
 </AppSidebarShell>
@@ -336,10 +420,15 @@
   {logSlice}
   {logLoading}
   {logError}
+  {locale}
   oncreatecard={handleCreateCard}
   onresolveask={handleResolveAskSubmit}
   onopenblob={openBlobDrawer}
   onfetchblobslice={loadBlobSlice}
 />
 
-<Toaster {toasts} ondismiss={(id) => toastController.dismiss(id)} />
+<Toaster
+  {toasts}
+  labels={buildToasterLabels(locale)}
+  ondismiss={(id) => toastController.dismiss(id)}
+/>

@@ -1,0 +1,386 @@
+export const en = {
+  meta: {
+    pageTitle: 'Agentic AI Gateway — Console'
+  },
+  shell: {
+    appTitle: 'Agentic AI Gateway',
+    consoleTitle: 'Gateway Console',
+    statusPrefix: 'status',
+    offline: 'offline',
+    probing: 'probing…',
+    archivedLogs: 'Archived Logs',
+    themeAriaLabel: 'Theme',
+    highContrastShort: 'HC',
+    highContrastAriaLabel: 'High Contrast Mode',
+    refresh: 'Refresh',
+    languageAriaLabel: 'Language'
+  },
+  nav: {
+    sectionAriaLabel: 'Console sections',
+    kanban: 'Thin Kanban',
+    tracks: 'Compute Tracks',
+    models: 'Models & MCP',
+    memory: 'Memory & Blackboard',
+    bots: 'Scavenger Bots',
+    governance: 'Governance & Bench'
+  },
+  themes: {
+    light: 'Light',
+    dark: 'Dark',
+    oledDark: 'OLED Dark',
+    highContrast: 'High Contrast'
+  },
+  telemetry: {
+    sectionAriaLabel: 'Telemetry Metrics',
+    totalRequests: 'Total Requests',
+    droppedTemplate: 'dropped: {count}',
+    tokensHeading: 'Tokens (Prompt / Completion)',
+    cachedTemplate: 'cached: {count}',
+    costHeading: 'Estimated Cost / Savings',
+    savedTemplate: 'saved: ${amount}',
+    secretRedactions: 'Secret Redactions',
+    tierTemplate: 'tier: {tier}'
+  },
+  toasts: {
+    cardCreated: 'Card created',
+    createCardFailed: 'Failed to create card',
+    movedCardTemplate: 'Moved card to {target}',
+    transitionFailed: 'Transition failed',
+    approvedDone: 'Card approved -> Done (lease revoked)',
+    approvalFailed: 'Approval failed',
+    returnedInProgress: 'Card returned to In Progress',
+    returnFailed: 'Return failed',
+    askResolved: 'Ask blocker resolved',
+    askResolveFailed: 'Failed to resolve Ask blocker'
+  },
+  kanban: {
+    sectionAriaLabel: 'Thin Kanban Board',
+    workspaceTitle: 'Thin Kanban Workspace',
+    workspaceSubtitle: '5-column active execution state machine with Card Lease & Ask blockers',
+    showDone: 'Show Done',
+    showDoneAriaLabel: 'Show Done Column',
+    endpointUnavailableTemplate: 'Kanban endpoint unavailable: {error}',
+    summaryTemplate: 'Showing {cols} columns ({total} total cards)',
+    newCardButton: '+ New Card',
+    emptyColumn: 'Empty',
+    columns: {
+      backlog_ask: {
+        label: 'Backlog / Ask',
+        subtitle: 'Blocked or queued'
+      },
+      ready: {
+        label: 'Ready',
+        subtitle: 'Unblocked work'
+      },
+      in_progress: {
+        label: 'In Progress',
+        subtitle: 'Active Card Lease'
+      },
+      ai_review: {
+        label: 'AI Review',
+        subtitle: 'Heterogeneous review'
+      },
+      human_gate: {
+        label: 'Human Gate',
+        subtitle: 'Awaiting sign-off'
+      },
+      done: {
+        label: 'Done',
+        subtitle: 'Terminal & lease revoked'
+      }
+    },
+    card: {
+      leasePrefix: 'Lease',
+      worktreeFallback: 'worktree',
+      leaseActive: 'active',
+      leaseRemainingMinSecTemplate: '{minutes}m {seconds}s',
+      leaseRemainingSecTemplate: '{seconds}s',
+      originPrefix: 'origin',
+      rejectsTemplate: 'rejects {count}/{max}',
+      blockedByDeps: 'blocked by deps',
+      depsPrefix: 'deps:',
+      askBlockerTitle: 'Ask Blocker',
+      resolveAsk: 'Resolve Ask',
+      logButtonTemplate: 'Log {id}',
+      approveDone: 'Approve -> Done',
+      returnCard: 'Return',
+      moveToReady: 'Move to Ready',
+      startCard: 'Start',
+      sendToAiReview: 'Send to AI Review',
+      sendToHumanGate: 'Send to Human Gate'
+    }
+  },
+  dialogs: {
+    createModalTitle: 'Create Thin Kanban Card',
+    titleLabel: 'Title',
+    titlePlaceholder: 'Implement cross-platform tool lowering',
+    descriptionLabel: 'Description',
+    descriptionPlaceholder: 'Scope, invariants, and acceptance notes',
+    sceneLabel: 'Workflow Scene',
+    classificationLabel: 'Classification',
+    dependsOnLabel: 'Depends On (comma IDs)',
+    dependsOnPlaceholder: 'card-1, card-2',
+    originFamilyLabel: 'Origin Model Family',
+    originFamilyPlaceholder: 'deepseek / qwen',
+    cancel: 'Cancel',
+    createSubmit: 'Create Card',
+    resolveAskTitleTemplate: 'Resolve Ask: {title}',
+    resolveAskFallbackTitle: 'Resolve Ask Blocker',
+    selectDecision: 'Select Decision',
+    freeformLabel: 'Freeform Guidance',
+    freeformPlaceholder: 'Optional operator guidance or override notes',
+    targetColumnLabel: 'Target Column',
+    submitResolution: 'Submit Resolution',
+    logDrawerTitle: 'Archived Log Viewer',
+    logDrawerDefaultSubtitle: 'Tool Output Folding inspection',
+    blobIdLabel: 'Blob ID',
+    blobIdPlaceholder: 'blob_12345678',
+    fetchBlob: 'Fetch Blob',
+    closeModalAriaLabel: 'Close modal',
+    closeDrawerAriaLabel: 'Close drawer',
+    logViewer: {
+      rangeTemplate: 'lines {start}–{end} / {total}',
+      bytesTemplate: '({bytes} bytes)',
+      prevTemplate: 'Prev {count}',
+      nextTemplate: 'Next {count}',
+      startLineLabel: 'Start line',
+      endLineLabel: 'End line',
+      loadRangeButton: 'Load Range',
+      loadingText: 'Loading archived log slice…',
+      emptyHintBeforeBlobId: 'Select or enter a ',
+      emptyHintAfterBlobId: ' to inspect archived tool output.'
+    }
+  },
+  tracks: {
+    heading: 'Compute Tracks & Circuit Breakers',
+    colTrackId: 'Track ID',
+    colCircuit: 'Circuit',
+    colConfigured: 'Configured',
+    colRequests: 'Requests (Total / Failed)',
+    colLastError: 'Last Error',
+    empty: 'No compute tracks registered.',
+    yes: 'yes',
+    no: 'no',
+    healthzHeading: 'Live /healthz Payload',
+    loading: 'Loading…',
+    failsTemplate: '({count} fails)'
+  },
+  models: {
+    catalogHeading: 'Model Catalog & Pricing (/v1/models)',
+    reloadModels: 'Reload Models',
+    colModelId: 'Model ID',
+    colTrackOwner: 'Track / Owner',
+    colContextMaxOut: 'Context / Max Out',
+    colPricing: 'Input / Output ($/tok)',
+    colCapabilities: 'Capabilities',
+    empty: 'No models loaded.',
+    capReasoning: 'reasoning',
+    capTools: 'tools',
+    capCache: 'cache',
+    mcpHeading: 'Control Plane MCP Probe (/mcp)',
+    probeInitialize: 'Probe MCP initialize',
+    probeToolsList: 'Probe tools/list',
+    mcpInitialOutput: 'Click "Probe initialize" or "Probe tools/list" to inspect /mcp JSON-RPC.',
+    mcpResponseHeaderTemplate: 'POST /mcp ({method}) -> HTTP {status}',
+    mcpErrorTemplate: 'POST /mcp error: {error}'
+  },
+  enums: {
+    workflowScene: {
+      ask: 'ask',
+      tutor: 'tutor',
+      refactor: 'refactor',
+      review: 'review',
+      migration: 'migration'
+    },
+    workflowSceneOption: {
+      ask: 'ask (read-only)',
+      tutor: 'tutor (Socratic)',
+      refactor: 'refactor (scoped write)',
+      review: 'review (heterogeneous)',
+      migration: 'migration (scoped write)'
+    },
+    projectClassification: {
+      public_L1: 'public_L1',
+      internal_L2: 'internal_L2',
+      secret_L3: 'secret_L3'
+    },
+    kanbanColumn: {
+      backlog_ask: 'backlog_ask',
+      ready: 'ready',
+      in_progress: 'in_progress',
+      ai_review: 'ai_review',
+      human_gate: 'human_gate',
+      done: 'done'
+    },
+    routeTrustLevel: {
+      untrusted_relay: 'untrusted_relay',
+      verified_3rd: 'verified_3rd',
+      intranet_private: 'intranet_private'
+    },
+    trackCircuitState: {
+      healthy: 'healthy',
+      degraded: 'degraded',
+      open: 'open',
+      unconfigured: 'unconfigured'
+    },
+    activeTier: {
+      flagship_minimal: 'flagship_minimal',
+      flash_guided: 'flash_guided'
+    },
+    harnessPolicy: {
+      lock_file_edit: 'lock_file_edit',
+      allow_scoped_write: 'allow_scoped_write',
+      suspend_thrashing: 'suspend_thrashing'
+    },
+    proposalStatus: {
+      pending: 'pending',
+      approved: 'approved',
+      rejected: 'rejected'
+    }
+  },
+  m3: {
+    allClassifications: 'All Classifications',
+    memory: {
+      sectionAriaLabel: 'Memory and Blackboard',
+      activeMemories: 'Active Memories',
+      totalTemplate: 'total: {count}',
+      staleMemories: 'Stale Memories',
+      staleSubtitle: 'anchor drift candidates',
+      activeBlackboard: 'Active Blackboard',
+      activeBlackboardSubtitle: 'cross-worktree broadcasts',
+      archivedBlackboard: 'Archived Blackboard',
+      archivedBlackboardSubtitle: 'pruned by TTL / branch merge',
+      recordCollapsibleTitle: 'Record Cognitive Memory',
+      titleAriaLabel: 'Memory Title',
+      titlePlaceholder: 'Memory title (e.g., SQLite WAL busy_timeout ordering)',
+      triggerAriaLabel: 'Trigger Condition',
+      triggerPlaceholder: 'Trigger condition',
+      fixAriaLabel: 'Recommended Fix',
+      fixPlaceholder: 'Recommended fix or DICL exemplar guidance',
+      kindAriaLabel: 'Memory Kind',
+      classificationAriaLabel: 'Memory Classification',
+      recordButton: 'Record Memory',
+      entriesHeading: 'Classification Sluice Memory Entries',
+      searchAriaLabel: 'Search memories',
+      searchPlaceholder: 'Search keyword…',
+      filterClassificationAriaLabel: 'Filter classification',
+      filterKindAriaLabel: 'Filter memory kind',
+      allKinds: 'All Kinds',
+      searchButton: 'Search',
+      resetButton: 'Reset',
+      emptyEntries: 'No memory entries match the active Classification Sluice filter.',
+      scoreTemplate: 'score: {score}',
+      staleBadge: 'stale',
+      triggerPrefix: 'Trigger:',
+      fixPrefix: 'Fix:',
+      recordedToast: 'Memory recorded under Classification Sluice',
+      recordFailedToast: 'Failed to record memory',
+      broadcastPostedToast: 'Blackboard broadcast posted',
+      broadcastFailedToast: 'Failed to post Blackboard broadcast'
+    },
+    blackboard: {
+      postCollapsibleTitle: 'Post Blackboard Broadcast',
+      worktreeAriaLabel: 'Worktree ID',
+      worktreePlaceholder: 'Worktree ID (e.g., wt-m3-t4)',
+      classificationAriaLabel: 'Broadcast Classification',
+      summaryAriaLabel: 'Broadcast Summary',
+      summaryPlaceholder: 'Interface change summary for sibling worktrees',
+      pathsAriaLabel: 'Affected Paths',
+      pathsPlaceholder: 'Affected paths (comma-separated)',
+      postButton: 'Post Broadcast',
+      activeHeading: 'Active Blackboard Broadcasts',
+      emptyEntries: 'No active Blackboard broadcasts.',
+      batchTemplate: 'batch: {id}',
+      pathsTemplate: 'paths: {paths}'
+    },
+    bots: {
+      sectionAriaLabel: 'Scavenger Bots',
+      policyHeading: 'Scavenger Policy & Event Bus',
+      canScavengeReady: 'can_scavenge: ready',
+      canScavengeDeferred: 'can_scavenge: deferred',
+      disabledBadge: 'disabled',
+      allBots: 'All Bots',
+      selectBotAriaLabel: 'Select Scavenger Bot',
+      runCycleButton: 'Run Scavenger Cycle',
+      morningBriefBadge: 'Morning Brief',
+      queueHeadingTemplate: 'Proposal Ack Queue ({count})',
+      filterStatusAriaLabel: 'Filter proposal status',
+      allProposals: 'All Proposals',
+      loadingProposals: 'Loading Scavenger Bot proposals…',
+      emptyProposals: 'No proposals match the selected filter.',
+      approveButton: 'Approve',
+      rejectButton: 'Reject',
+      recentRunsHeading: 'Recent Bot Runs',
+      colBot: 'Bot',
+      colState: 'State',
+      colCounts: 'Events / Proposals / Alerts',
+      colSummary: 'Summary',
+      emptyRuns: 'No Scavenger Bot runs recorded yet.',
+      stateDeferred: 'deferred',
+      stateCompleted: 'completed',
+      filterFailedToast: 'Failed to filter proposals',
+      cycleDeferredToast: 'Scavenger cycle deferred by active load',
+      cycleCompletedTemplate: 'Scavenger cycle completed ({count} run(s))',
+      cycleFailedToast: 'Scavenger cycle failed',
+      approvedToastTemplate: 'Proposal {id} approved',
+      approveFailedToast: 'Proposal approval failed',
+      rejectedToastTemplate: 'Proposal {id} rejected',
+      rejectFailedToast: 'Proposal rejection failed'
+    },
+    governance: {
+      sectionAriaLabel: 'Enterprise Governance and Benchmark',
+      switchesHeading: 'Enterprise Governance & DLP Switches',
+      defaultRoleTemplate: 'default_role: {role}',
+      switchEnterprise: 'Enterprise Master Switch',
+      switchOidc: 'OIDC',
+      switchCasbin: 'Casbin 5-Tuple',
+      switchPseudonymization: 'Reversible Pseudonymization',
+      switchOtel: 'OTLP Tracer',
+      badgeEnabled: 'enabled',
+      badgeDisabled: 'disabled',
+      badgeEnforcing: 'enforcing',
+      badgeActive: 'active',
+      badgeExporting: 'exporting',
+      badgeRingOnly: 'ring-only',
+      patternsMetaTemplate: 'patterns: {base} (+{dynamic})',
+      quotasHeading: '3D QuotaLedger Budgets (role × classification × scene)',
+      emptyQuotas: 'No 3D quota rules configured.',
+      quotaProgressAriaTemplate: 'Token quota usage for {role} {classification} {scene}',
+      benchHeading: 'Agentic-Gateway-Bench',
+      benchUnavailableBadge: 'Bench runner unavailable',
+      benchPassed: 'passed',
+      benchFailed: 'failed',
+      selectSuiteAriaLabel: 'Select benchmark suite',
+      suiteAll: 'All Suites (all)',
+      suiteTriage: 'L3 Shadow Replay (triage)',
+      suiteExpA: 'Experiment A — Exoskeleton (exp-a)',
+      suiteExpB: 'Experiment B — Chaos HIR (exp-b)',
+      suiteExpC: 'Experiment C — 64x SSE DLP (exp-c)',
+      runBenchButton: 'Run Benchmark',
+      emptyBench: 'No benchmark report loaded yet. Select a suite and click "Run Benchmark".',
+      benchCompletedToastTemplate: "Benchmark suite '{suite}' completed",
+      benchUnavailableAlertTemplate:
+        'Bench runner unavailable (HTTP {status}): start gateway with bench runner attached or run gw bench.',
+      benchUnavailableToastTemplate: 'Bench runner unavailable ({status})',
+      benchUnavailableToastDesc: 'Run `gw bench` via CLI or attach an in-process benchmark runner.',
+      benchFailedToast: 'Benchmark execution failed',
+      otelHeading: 'Scrubbed OpenTelemetry Audit Spans',
+      otelCountersTemplate: 'exported: {exported} · dropped: {dropped}',
+      emptySpans: 'No recent OpenTelemetry audit spans.',
+      spanOk: 'ok',
+      spanError: 'error',
+      traceIdTemplate: 'trace: {id}'
+    },
+    triageSamples: {
+      heading: 'L3 TriageRecordOutput Samples (6-Field Schema)',
+      countTemplate: 'showing {count} sample(s)',
+      tableAriaLabel: 'L3 TriageRecordOutput samples'
+    }
+  },
+  uiShell: {
+    primaryNavAriaLabel: 'Primary navigation',
+    expandSidebarAriaLabel: 'Expand sidebar',
+    collapseSidebarAriaLabel: 'Collapse sidebar',
+    dismissNotificationAriaLabel: 'Dismiss notification'
+  }
+} as const;

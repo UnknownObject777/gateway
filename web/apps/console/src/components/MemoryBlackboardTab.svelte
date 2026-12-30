@@ -14,18 +14,34 @@
     type ScoredMemoryEntry
   } from '../lib/api.js';
   import {
-    CLASSIFICATION_FILTER_OPTIONS,
-    CLASSIFICATION_OPTIONS,
+    formatMessage,
+    formatProjectClassification,
+    getCatalog,
+    type ConsoleLocale
+  } from '../lib/i18n/index.js';
+  import {
+    buildClassificationFilterOptions,
+    buildClassificationOptions,
     classificationVariant
   } from '../lib/m3-ui-helpers.js';
   import BlackboardBroadcastPanel from './BlackboardBroadcastPanel.svelte';
 
   interface Props {
     refreshTick?: number;
+    locale?: ConsoleLocale;
     ontoast?: (toast: Omit<ToastMessage, 'id'>) => void;
   }
 
-  let { refreshTick = 0, ontoast }: Props = $props();
+  let { refreshTick = 0, locale = 'en', ontoast }: Props = $props();
+  const t = $derived(getCatalog(locale).m3.memory);
+  const classificationOptions = $derived(buildClassificationOptions(locale));
+  const classificationFilterOptions = $derived(buildClassificationFilterOptions(locale));
+  const kindOptions = $derived([
+    { value: '', label: t.allKinds },
+    { value: 'pitfall', label: 'pitfall' },
+    { value: 'dicl_exemplar', label: 'dicl_exemplar' },
+    { value: 'tutor_profile', label: 'tutor_profile' }
+  ]);
 
   let entries = $state<ScoredMemoryEntry[]>([]);
   let stats = $state<MemoryStats>({
@@ -50,13 +66,6 @@
   let memKind = $state<MemoryKind>('pitfall');
   let memClassification = $state<ProjectClassification>('internal_L2');
   let memSubmitting = $state(false);
-
-  const kindOptions = [
-    { value: '', label: 'All Kinds' },
-    { value: 'pitfall', label: 'pitfall' },
-    { value: 'dicl_exemplar', label: 'dicl_exemplar' },
-    { value: 'tutor_profile', label: 'tutor_profile' }
-  ];
 
   async function loadMemoryAndBlackboard(): Promise<void> {
     loading = true;
@@ -116,11 +125,11 @@
       memTitle = '';
       memTrigger = '';
       memFix = '';
-      ontoast?.({ title: 'Memory recorded under Classification Sluice', variant: 'success' });
+      ontoast?.({ title: t.recordedToast, variant: 'success' });
       await loadMemoryAndBlackboard();
     } catch (err) {
       ontoast?.({
-        title: 'Failed to record memory',
+        title: t.recordFailedToast,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -132,12 +141,12 @@
   async function handlePostBlackboard(payload: CreateBlackboardPayload): Promise<boolean> {
     try {
       await postBlackboardEntry(payload);
-      ontoast?.({ title: 'Blackboard broadcast posted', variant: 'success' });
+      ontoast?.({ title: t.broadcastPostedToast, variant: 'success' });
       await loadMemoryAndBlackboard();
       return true;
     } catch (err) {
       ontoast?.({
-        title: 'Failed to post Blackboard broadcast',
+        title: t.broadcastFailedToast,
         description: err instanceof Error ? err.message : String(err),
         variant: 'error'
       });
@@ -146,30 +155,32 @@
   }
 </script>
 
-<section class="space-y-4" aria-label="Memory and Blackboard">
+<section class="space-y-4" aria-label={t.sectionAriaLabel}>
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
     <div class="rounded-2xl border border-base-100 bg-base-50/70 p-3.5 dark:border-base-850 dark:bg-base-950">
-      <div class="text-[0.75rem] text-base-500">Active Memories</div>
+      <div class="text-[0.75rem] text-base-500">{t.activeMemories}</div>
       <div class="mt-1 font-mono text-xl font-medium text-base-950 dark:text-base-0">{stats.active_memories}</div>
-      <div class="mt-0.5 text-[0.75rem] text-base-500">total: {stats.total_memories}</div>
+      <div class="mt-0.5 text-[0.75rem] text-base-500">
+        {formatMessage(t.totalTemplate, { count: stats.total_memories })}
+      </div>
     </div>
 
     <div class="rounded-2xl border border-base-100 bg-base-50/70 p-3.5 dark:border-base-850 dark:bg-base-950">
-      <div class="text-[0.75rem] text-base-500">Stale Memories</div>
+      <div class="text-[0.75rem] text-base-500">{t.staleMemories}</div>
       <div class="mt-1 font-mono text-xl font-medium text-base-950 dark:text-base-0">{stats.stale_memories}</div>
-      <div class="mt-0.5 text-[0.75rem] text-base-500">anchor drift candidates</div>
+      <div class="mt-0.5 text-[0.75rem] text-base-500">{t.staleSubtitle}</div>
     </div>
 
     <div class="rounded-2xl border border-base-100 bg-base-50/70 p-3.5 dark:border-base-850 dark:bg-base-950">
-      <div class="text-[0.75rem] text-base-500">Active Blackboard</div>
+      <div class="text-[0.75rem] text-base-500">{t.activeBlackboard}</div>
       <div class="mt-1 font-mono text-xl font-medium text-base-950 dark:text-base-0">{stats.active_blackboard_entries}</div>
-      <div class="mt-0.5 text-[0.75rem] text-base-500">cross-worktree broadcasts</div>
+      <div class="mt-0.5 text-[0.75rem] text-base-500">{t.activeBlackboardSubtitle}</div>
     </div>
 
     <div class="rounded-2xl border border-base-100 bg-base-50/70 p-3.5 dark:border-base-850 dark:bg-base-950">
-      <div class="text-[0.75rem] text-base-500">Archived Blackboard</div>
+      <div class="text-[0.75rem] text-base-500">{t.archivedBlackboard}</div>
       <div class="mt-1 font-mono text-xl font-medium text-base-950 dark:text-base-0">{stats.archived_blackboard_entries}</div>
-      <div class="mt-0.5 text-[0.75rem] text-base-500">pruned by TTL / branch merge</div>
+      <div class="mt-0.5 text-[0.75rem] text-base-500">{t.archivedBlackboardSubtitle}</div>
     </div>
   </div>
 
@@ -184,33 +195,33 @@
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
     <div class="space-y-4">
-      <Collapsible bind:open={recordOpen} title="Record Cognitive Memory">
+      <Collapsible bind:open={recordOpen} title={t.recordCollapsibleTitle}>
         <form class="space-y-2.5" onsubmit={handleRecordMemory}>
           <Input
             compact
-            aria-label="Memory Title"
+            aria-label={t.titleAriaLabel}
             bind:value={memTitle}
-            placeholder="Memory title (e.g., SQLite WAL busy_timeout ordering)"
+            placeholder={t.titlePlaceholder}
             required
           />
           <Input
             compact
-            aria-label="Trigger Condition"
+            aria-label={t.triggerAriaLabel}
             bind:value={memTrigger}
-            placeholder="Trigger condition"
+            placeholder={t.triggerPlaceholder}
           />
           <Textarea
             rows={2}
-            aria-label="Recommended Fix"
+            aria-label={t.fixAriaLabel}
             bind:value={memFix}
-            placeholder="Recommended fix or DICL exemplar guidance"
+            placeholder={t.fixPlaceholder}
             required
           />
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <Select
                 compact
-                ariaLabel="Memory Kind"
+                ariaLabel={t.kindAriaLabel}
                 bind:value={memKind}
                 options={[
                   { value: 'pitfall', label: 'pitfall' },
@@ -220,13 +231,13 @@
               />
               <Select
                 compact
-                ariaLabel="Memory Classification"
+                ariaLabel={t.classificationAriaLabel}
                 bind:value={memClassification}
-                options={CLASSIFICATION_OPTIONS}
+                options={classificationOptions}
               />
             </div>
             <Button size="sm" type="submit" variant="primary" loading={memSubmitting}>
-              Record Memory
+              {t.recordButton}
             </Button>
           </div>
         </form>
@@ -235,38 +246,40 @@
       <div class="rounded-2xl border border-base-100 bg-base-0 p-4 space-y-3 dark:border-base-850 dark:bg-base-900">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-            Classification Sluice Memory Entries
+            {t.entriesHeading}
           </h2>
           <form class="flex flex-wrap items-center gap-2" onsubmit={handleSearchSubmit}>
             <div class="w-40">
               <Input
                 compact
-                aria-label="Search memories"
+                aria-label={t.searchAriaLabel}
                 bind:value={searchQuery}
-                placeholder="Search keyword…"
+                placeholder={t.searchPlaceholder}
               />
             </div>
             <Select
               compact
-              ariaLabel="Filter classification"
+              ariaLabel={t.filterClassificationAriaLabel}
               bind:value={filterClassification}
-              options={CLASSIFICATION_FILTER_OPTIONS}
+              options={classificationFilterOptions}
             />
             <Select
               compact
-              ariaLabel="Filter memory kind"
+              ariaLabel={t.filterKindAriaLabel}
               bind:value={filterKind}
               options={kindOptions}
             />
-            <Button size="sm" type="submit" variant="secondary" loading={loading}>Search</Button>
-            <Button size="sm" type="button" variant="ghost" onclick={handleResetFilters}>Reset</Button>
+            <Button size="sm" type="submit" variant="secondary" loading={loading}>
+              {t.searchButton}
+            </Button>
+            <Button size="sm" type="button" variant="ghost" onclick={handleResetFilters}>
+              {t.resetButton}
+            </Button>
           </form>
         </div>
 
         {#if entries.length === 0}
-          <p class="text-[0.8125rem] text-base-500 m-0 py-2">
-            No memory entries match the active Classification Sluice filter.
-          </p>
+          <p class="text-[0.8125rem] text-base-500 m-0 py-2">{t.emptyEntries}</p>
         {:else}
           <div class="space-y-2.5">
             {#each entries as item (item.record.id)}
@@ -277,23 +290,25 @@
                   </h3>
                   <div class="flex flex-wrap items-center gap-1.5">
                     <Badge variant={classificationVariant(item.record.classification)} pill={false}>
-                      {item.record.classification}
+                      {formatProjectClassification(locale, item.record.classification)}
                     </Badge>
                     <Badge variant="neutral" pill={false}>{item.record.kind}</Badge>
-                    <Badge variant="info">score: {item.score.toFixed(2)}</Badge>
+                    <Badge variant="info">
+                      {formatMessage(t.scoreTemplate, { score: item.score.toFixed(2) })}
+                    </Badge>
                     {#if item.record.stale}
-                      <Badge variant="warning">stale</Badge>
+                      <Badge variant="warning">{t.staleBadge}</Badge>
                     {/if}
                   </div>
                 </div>
                 {#if item.record.trigger_condition}
                   <p class="text-[0.8125rem] text-base-600 dark:text-base-300 m-0">
-                    <span class="font-medium text-base-800 dark:text-base-200">Trigger:</span>
+                    <span class="font-medium text-base-800 dark:text-base-200">{t.triggerPrefix}</span>
                     {item.record.trigger_condition}
                   </p>
                 {/if}
                 <p class="text-[0.8125rem] text-base-700 dark:text-base-200 m-0">
-                  <span class="font-medium text-base-900 dark:text-base-0">Fix:</span>
+                  <span class="font-medium text-base-900 dark:text-base-0">{t.fixPrefix}</span>
                   {item.record.recommended_fix}
                 </p>
               </article>
@@ -303,6 +318,6 @@
       </div>
     </div>
 
-    <BlackboardBroadcastPanel entries={blackboard} onpost={handlePostBlackboard} />
+    <BlackboardBroadcastPanel entries={blackboard} {locale} onpost={handlePostBlackboard} />
   </div>
 </section>

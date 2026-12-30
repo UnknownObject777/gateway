@@ -14,6 +14,12 @@
     type GovernanceTracesResponse
   } from '../lib/api.js';
   import {
+    formatMessage,
+    formatProjectClassification,
+    getCatalog,
+    type ConsoleLocale
+  } from '../lib/i18n/index.js';
+  import {
     extractBenchMetricGroups,
     extractTriageSamples,
     isSpanOk,
@@ -23,10 +29,12 @@
 
   interface Props {
     refreshTick?: number;
+    locale?: ConsoleLocale;
     ontoast?: (toast: Omit<ToastMessage, 'id'>) => void;
   }
 
-  let { refreshTick = 0, ontoast }: Props = $props();
+  let { refreshTick = 0, locale = 'en', ontoast }: Props = $props();
+  const t = $derived(getCatalog(locale).m3.governance);
 
   let govStatus = $state<GovernanceStatusResponse | null>(null);
   let traces = $state<GovernanceTracesResponse>({
@@ -36,48 +44,64 @@
   });
   let benchReport = $state<BenchReportSummary | null>(null);
   let benchAvailable = $state(true);
-  let benchErrorNote = $state<string | null>(null);
+  let benchErrorStatus = $state<number | null>(null);
+  let benchErrorRaw = $state<string | null>(null);
   let selectedSuite = $state<BenchSuiteId>('all');
   let runningBench = $state(false);
   let loadError = $state<string | null>(null);
 
-  const suiteOptions: Array<{ value: BenchSuiteId; label: string }> = [
-    { value: 'all', label: 'All Suites (all)' },
-    { value: 'triage', label: 'L3 Shadow Replay (triage)' },
-    { value: 'exp-a', label: 'Experiment A — Exoskeleton (exp-a)' },
-    { value: 'exp-b', label: 'Experiment B — Chaos HIR (exp-b)' },
-    { value: 'exp-c', label: 'Experiment C — 64x SSE DLP (exp-c)' }
-  ];
+  const benchErrorNote = $derived.by(() => {
+    if (benchErrorStatus !== null) {
+      return formatMessage(t.benchUnavailableAlertTemplate, { status: benchErrorStatus });
+    }
+    return benchErrorRaw;
+  });
+
+  const suiteOptions = $derived<Array<{ value: BenchSuiteId; label: string }>>([
+    { value: 'all', label: t.suiteAll },
+    { value: 'triage', label: t.suiteTriage },
+    { value: 'exp-a', label: t.suiteExpA },
+    { value: 'exp-b', label: t.suiteExpB },
+    { value: 'exp-c', label: t.suiteExpC }
+  ]);
 
   const governanceSwitches = $derived([
     {
-      label: 'Enterprise Master Switch',
+      id: 'enterprise',
+      label: t.switchEnterprise,
       active: Boolean(govStatus?.enterprise_enabled),
-      badge: govStatus?.enterprise_enabled ? 'enabled' : 'disabled',
+      badge: govStatus?.enterprise_enabled ? t.badgeEnabled : t.badgeDisabled,
       meta: null
     },
     {
-      label: 'OIDC',
+      id: 'oidc',
+      label: t.switchOidc,
       active: Boolean(govStatus?.oidc_enabled),
-      badge: govStatus?.oidc_enabled ? 'enabled' : 'disabled',
+      badge: govStatus?.oidc_enabled ? t.badgeEnabled : t.badgeDisabled,
       meta: null
     },
     {
-      label: 'Casbin 5-Tuple',
+      id: 'casbin',
+      label: t.switchCasbin,
       active: Boolean(govStatus?.casbin_enabled),
-      badge: govStatus?.casbin_enabled ? 'enforcing' : 'disabled',
+      badge: govStatus?.casbin_enabled ? t.badgeEnforcing : t.badgeDisabled,
       meta: null
     },
     {
-      label: 'Reversible Pseudonymization',
+      id: 'pseudonymization',
+      label: t.switchPseudonymization,
       active: Boolean(govStatus?.pseudonymization_enabled),
-      badge: govStatus?.pseudonymization_enabled ? 'active' : 'disabled',
-      meta: `patterns: ${govStatus?.pseudonym_pattern_count ?? 0} (+${govStatus?.approved_dynamic_rules_count ?? 0})`
+      badge: govStatus?.pseudonymization_enabled ? t.badgeActive : t.badgeDisabled,
+      meta: formatMessage(t.patternsMetaTemplate, {
+        base: govStatus?.pseudonym_pattern_count ?? 0,
+        dynamic: govStatus?.approved_dynamic_rules_count ?? 0
+      })
     },
     {
-      label: 'OTLP Tracer',
+      id: 'otel',
+      label: t.switchOtel,
       active: Boolean(govStatus?.otel_enabled),
-      badge: govStatus?.otel_enabled ? 'exporting' : 'ring-only',
+      badge: govStatus?.otel_enabled ? t.badgeExporting : t.badgeRingOnly,
       meta: `${traces.exported_spans} / ${traces.dropped_spans}`
     }
   ]);
@@ -112,7 +136,7 @@
       benchAvailable = false;
       benchReport = null;
       if (!(err instanceof ApiHttpError && (err.status === 503 || err.status === 404))) {
-        benchErrorNote = err instanceof Error ? err.message : String(err);
+        benchErrorRaw = err instanceof Error ? err.message : String(err);
       }
     }
   }
@@ -150,29 +174,30 @@
 
   async function handleRunBenchmark(): Promise<void> {
     runningBench = true;
-    benchErrorNote = null;
+    benchErrorStatus = null;
+    benchErrorRaw = null;
     try {
       const res = await triggerBenchRun(selectedSuite);
       benchAvailable = true;
       benchReport = res.report;
       ontoast?.({
-        title: `Benchmark suite '${selectedSuite}' completed`,
+        title: formatMessage(t.benchCompletedToastTemplate, { suite: selectedSuite }),
         variant: res.report.passed === false ? 'warning' : 'success'
       });
     } catch (err) {
       if (err instanceof ApiHttpError && (err.status === 503 || err.status === 404)) {
         benchAvailable = false;
-        benchErrorNote = `Bench runner unavailable (HTTP ${err.status}): start gateway with bench runner attached or run gw bench.`;
+        benchErrorStatus = err.status;
         ontoast?.({
-          title: `Bench runner unavailable (${err.status})`,
-          description: 'Run `gw bench` via CLI or attach an in-process benchmark runner.',
+          title: formatMessage(t.benchUnavailableToastTemplate, { status: err.status }),
+          description: t.benchUnavailableToastDesc,
           variant: 'warning'
         });
       } else {
-        benchErrorNote = err instanceof Error ? err.message : String(err);
+        benchErrorRaw = err instanceof Error ? err.message : String(err);
         ontoast?.({
-          title: 'Benchmark execution failed',
-          description: benchErrorNote,
+          title: t.benchFailedToast,
+          description: benchErrorRaw,
           variant: 'error'
         });
       }
@@ -182,19 +207,21 @@
   }
 </script>
 
-<section class="space-y-4" aria-label="Enterprise Governance and Benchmark">
+<section class="space-y-4" aria-label={t.sectionAriaLabel}>
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 space-y-3 dark:border-base-850 dark:bg-base-900">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-        Enterprise Governance &amp; DLP Switches
+        {t.switchesHeading}
       </h2>
       {#if govStatus?.default_role}
-        <Badge variant="neutral" pill={false}>default_role: {govStatus.default_role}</Badge>
+        <Badge variant="neutral" pill={false}>
+          {formatMessage(t.defaultRoleTemplate, { role: govStatus.default_role })}
+        </Badge>
       {/if}
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-[0.8125rem]">
-      {#each governanceSwitches as sw (sw.label)}
+      {#each governanceSwitches as sw (sw.id)}
         <div class="rounded-xl border border-base-100 bg-base-50/60 p-3 space-y-1 dark:border-base-850 dark:bg-base-950/60">
           <div class="text-base-600 dark:text-base-300">{sw.label}</div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -219,10 +246,10 @@
 
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 dark:border-base-850 dark:bg-base-900">
     <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0 mb-3">
-      3D QuotaLedger Budgets (role × classification × scene)
+      {t.quotasHeading}
     </h2>
     {#if normalizedQuotas.length === 0}
-      <p class="text-[0.8125rem] text-base-500 m-0">No 3D quota rules configured.</p>
+      <p class="text-[0.8125rem] text-base-500 m-0">{t.emptyQuotas}</p>
     {:else}
       <div class="space-y-2.5">
         {#each normalizedQuotas as item (item.key)}
@@ -231,7 +258,9 @@
               <div class="flex flex-wrap items-center gap-1.5 font-mono">
                 <span class="font-medium text-base-950 dark:text-base-0">{item.q.role}</span>
                 <span class="text-base-400">×</span>
-                <Badge variant="info" pill={false}>{item.q.classification}</Badge>
+                <Badge variant="info" pill={false}>
+                  {formatProjectClassification(locale, item.q.classification)}
+                </Badge>
                 <span class="text-base-400">×</span>
                 <Badge variant="neutral" pill={false}>{item.sceneLabel}</Badge>
                 <span class="text-[0.75rem] text-base-500">({item.q.window_seconds}s)</span>
@@ -245,7 +274,11 @@
             </div>
             <div
               role="progressbar"
-              aria-label={`Token quota usage for ${item.q.role} ${item.q.classification} ${item.sceneLabel}`}
+              aria-label={formatMessage(t.quotaProgressAriaTemplate, {
+                role: item.q.role,
+                classification: item.q.classification,
+                scene: item.sceneLabel
+              })}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={item.pct}
@@ -266,13 +299,13 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
         <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-          Agentic-Gateway-Bench
+          {t.benchHeading}
         </h2>
         {#if !benchAvailable}
-          <Badge variant="warning">Bench runner unavailable</Badge>
+          <Badge variant="warning">{t.benchUnavailableBadge}</Badge>
         {:else if benchReport}
           <Badge variant={benchReport.passed === false ? 'error' : 'success'}>
-            {benchReport.passed === false ? 'failed' : 'passed'}
+            {benchReport.passed === false ? t.benchFailed : t.benchPassed}
           </Badge>
         {/if}
       </div>
@@ -280,12 +313,12 @@
       <div class="flex flex-wrap items-center gap-2">
         <Select
           compact
-          ariaLabel="Select benchmark suite"
+          ariaLabel={t.selectSuiteAriaLabel}
           bind:value={selectedSuite}
           options={suiteOptions}
         />
         <Button size="sm" variant="primary" loading={runningBench} onclick={handleRunBenchmark}>
-          Run Benchmark
+          {t.runBenchButton}
         </Button>
       </div>
     </div>
@@ -317,26 +350,27 @@
           </div>
         {/each}
       </div>
-      <BenchTriageSamplesTable samples={triageSamples} />
+      <BenchTriageSamplesTable samples={triageSamples} {locale} />
     {:else if !benchErrorNote}
-      <p class="text-[0.8125rem] text-base-500 m-0">
-        No benchmark report loaded yet. Select a suite and click "Run Benchmark".
-      </p>
+      <p class="text-[0.8125rem] text-base-500 m-0">{t.emptyBench}</p>
     {/if}
   </div>
 
   <div class="rounded-2xl border border-base-100 bg-base-0 p-4 space-y-3 dark:border-base-850 dark:bg-base-900">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-[0.9375rem] font-medium text-base-950 dark:text-base-0 m-0">
-        Scrubbed OpenTelemetry Audit Spans
+        {t.otelHeading}
       </h2>
       <span class="font-mono text-[0.75rem] text-base-500">
-        exported: {traces.exported_spans} · dropped: {traces.dropped_spans}
+        {formatMessage(t.otelCountersTemplate, {
+          exported: traces.exported_spans,
+          dropped: traces.dropped_spans
+        })}
       </span>
     </div>
 
     {#if normalizedSpans.length === 0}
-      <p class="text-[0.8125rem] text-base-500 m-0">No recent OpenTelemetry audit spans.</p>
+      <p class="text-[0.8125rem] text-base-500 m-0">{t.emptySpans}</p>
     {:else}
       <div class="space-y-2">
         {#each normalizedSpans as item (`${item.span.trace_id}:${item.span.span_id}`)}
@@ -347,10 +381,12 @@
                   {item.span.name}
                 </span>
                 <Badge variant={item.ok ? 'success' : 'error'}>
-                  {item.ok ? 'ok' : 'error'}
+                  {item.ok ? t.spanOk : t.spanError}
                 </Badge>
               </div>
-              <span class="font-mono text-[0.75rem] text-base-500">trace: {item.span.trace_id}</span>
+              <span class="font-mono text-[0.75rem] text-base-500">
+                {formatMessage(t.traceIdTemplate, { id: item.span.trace_id })}
+              </span>
             </div>
             {#if item.attrs.length > 0}
               <div class="flex flex-wrap gap-1.5">

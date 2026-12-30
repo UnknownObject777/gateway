@@ -1,15 +1,21 @@
 <script lang="ts">
   import type { KanbanCardData, KanbanColumnId } from '../types.js';
+  import { mergeLabels } from '../internal/merge-labels.js';
+  import {
+    DEFAULT_KANBAN_BOARD_LABELS,
+    type KanbanBoardLabels
+  } from '../labels.js';
   import Badge from '../primitives/Badge.svelte';
   import Button from '../primitives/Button.svelte';
   import KanbanCard from './KanbanCard.svelte';
-  import { ACTIVE_KANBAN_COLUMNS, DONE_KANBAN_COLUMN } from './kanban-columns.js';
+  import { resolveKanbanColumns } from './kanban-columns.js';
 
   export interface KanbanBoardProps {
     cards: KanbanCardData[];
     counts?: Partial<Record<KanbanColumnId, number>>;
     showDone?: boolean;
     nowMs?: number;
+    labels?: Partial<KanbanBoardLabels>;
     class?: string;
     oncreatecard?: () => void;
     onmove?: (cardId: string, target: KanbanColumnId) => void;
@@ -24,6 +30,7 @@
     counts,
     showDone = false,
     nowMs = Date.now(),
+    labels,
     class: className = '',
     oncreatecard,
     onmove,
@@ -33,9 +40,8 @@
     oninspectblob
   }: KanbanBoardProps = $props();
 
-  const columns = $derived(
-    showDone ? [...ACTIVE_KANBAN_COLUMNS, DONE_KANBAN_COLUMN] : ACTIVE_KANBAN_COLUMNS
-  );
+  const mergedLabels = $derived(mergeLabels(DEFAULT_KANBAN_BOARD_LABELS, labels));
+  const columns = $derived(resolveKanbanColumns(showDone, mergedLabels.columns));
 
   function cardsForColumn(colId: KanbanColumnId): KanbanCardData[] {
     return cards.filter((c) => c.column_state === colId);
@@ -45,10 +51,12 @@
 <div class={`space-y-3 ${className}`}>
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="text-[0.8125rem] text-base-500 dark:text-base-400">
-      Showing {columns.length} columns ({cards.length} total cards)
+      {mergedLabels.formatSummary(columns.length, cards.length)}
     </div>
     {#if oncreatecard}
-      <Button size="sm" variant="primary" onclick={oncreatecard}>+ New Card</Button>
+      <Button size="sm" variant="primary" onclick={oncreatecard}>
+        {mergedLabels.newCardButton}
+      </Button>
     {/if}
   </div>
 
@@ -80,13 +88,14 @@
         <div class="flex flex-1 flex-col gap-2.5">
           {#if cardsForColumn(col.id).length === 0}
             <div class="flex flex-1 items-center justify-center rounded-xl border border-dashed border-base-200/80 p-4 text-center text-[0.75rem] text-base-400 dark:border-base-850 dark:text-base-500">
-              Empty
+              {mergedLabels.emptyColumn}
             </div>
           {:else}
             {#each cardsForColumn(col.id) as card (card.id)}
               <KanbanCard
                 {card}
                 {nowMs}
+                labels={mergedLabels.card}
                 {onmove}
                 {onresolveask}
                 {onapprove}

@@ -1,29 +1,32 @@
 <script lang="ts">
   import { Badge } from '@gateway/ui/primitives';
   import type { TriageSampleRecord } from '../lib/api.js';
+  import { formatMessage, getCatalog, type ConsoleLocale } from '../lib/i18n/index.js';
   import { classificationVariant } from '../lib/m3-ui-helpers.js';
 
   interface Props {
     samples: TriageSampleRecord[];
+    locale?: ConsoleLocale;
   }
 
-  let { samples }: Props = $props();
+  let { samples, locale = 'en' }: Props = $props();
+  const t = $derived(getCatalog(locale).m3.triageSamples);
 </script>
 
 {#if samples.length > 0}
   <div class="rounded-xl border border-base-100 bg-base-50/50 p-3 space-y-2 dark:border-base-850 dark:bg-base-950/60">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="font-mono text-[0.75rem] font-medium uppercase text-base-600 dark:text-base-300">
-        L3 TriageRecordOutput Samples (6-Field Schema)
+        {t.heading}
       </div>
       <span class="font-mono text-[0.75rem] text-base-500">
-        showing {samples.length} sample(s)
+        {formatMessage(t.countTemplate, { count: samples.length })}
       </span>
     </div>
 
     <div class="overflow-x-auto">
       <table
-        aria-label="L3 TriageRecordOutput samples"
+        aria-label={t.tableAriaLabel}
         class="w-full border-collapse text-left font-mono text-[0.75rem]"
       >
         <thead>
