@@ -863,7 +863,7 @@ def run_self_test() -> int:
         assert secret_val not in redacted_s and "[GATEWAY_REDACTED_SECRET]" in redacted_s, f"Secret format {label} leaked!"
         assert hit_count >= 1, f"Expected secret hit for {label}, got {hit_count}"
 
-    fake_ip = "172.31.226.24"
+    fake_ip = "192.168.10.42"
     ip_redacted, _ = redact_text(f"ssh root@{fake_ip}")
     assert fake_ip not in ip_redacted and "<PRIVATE_IP>" in ip_redacted, "Private IP leaked!"
 
