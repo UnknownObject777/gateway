@@ -11,6 +11,7 @@ pub const HEADER_WORKTREE_ID: &str = "X-Worktree-Id";
 pub const HEADER_LOCAL_DIAGNOSTICS: &str = "X-Local-Diagnostics";
 pub const HEADER_ORIGIN_MODEL: &str = "X-Origin-Model";
 pub const HEADER_CARD_LEASE: &str = "X-Card-Lease";
+pub const HEADER_DROPPED_PARAMS: HeaderName = HeaderName::from_static("x-gateway-dropped-params");
 pub const HEADER_TARGET_SHELL: &str = "X-Target-Shell";
 
 /// Validated inbound `X-Workflow-*`, `X-Project-Classification`, `X-Card-Lease`, `X-Origin-Model`,

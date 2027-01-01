@@ -1,5 +1,6 @@
 //! `Capability-Adaptive Compiler` and cross-platform `Tool Lowering` (`bash` / `pwsh`).
 
+mod compat;
 mod compiler;
 mod error;
 mod prompt;
@@ -7,6 +8,7 @@ mod shell;
 mod skills;
 mod virtual_tools;
 
+pub use compat::drop_unsupported_params;
 pub use compiler::{AdaptiveCompiler, CompileInput, CompiledRequest};
 pub use error::{CompilerError, ToolLoweringError};
 pub use prompt::static_system_prompt;

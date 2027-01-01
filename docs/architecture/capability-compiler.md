@@ -36,6 +36,19 @@
 | `VirtualToolAccumulator`（`MAX_VIRTUAL_TOOL_ARGS_BYTES = 65_536`） | 按 `(choice_index, tool_index)` 有界缓冲流式 SSE 虚拟工具分片（硬上限 `64 KiB`），原生工具透传，槽位轮换或结束时统一校验降维或失败关闭。 |
 | `normalize_historical_virtual_tool_calls(messages, target_shell, bind_addr) -> usize` | 跨档位切换（如 Stage 2 `Spot Escalation` 切至 `FlagshipMinimal`）时，将历史 `assistant.tool_calls` 中的虚拟工具调用重写为原生 `"bash"`/`"pwsh"` 调用或安全注释无效旧参。 |
 
+### 出站可选参数兼容性
+
+每次尝试一条 **Compute Track** 时，代理在该次请求的独立副本上调用 `drop_unsupported_params`。只有 `ModelPricingCatalog` 解析出的能力为 `Some(false)` 才移除下表中实际存在的顶层字段。`None` 和 `Some(true)` 均保留原值。
+
+| 能力 | 可移除字段 |
+| :--- | :--- |
+| `supports_logprobs` | `logprobs`、`top_logprobs` |
+| `supports_reasoning` | `reasoning_effort` |
+| `supports_function_calling` | `parallel_tool_calls` |
+| `supports_prompt_caching` | `prompt_cache_key`、`prompt_cache_retention` |
+
+此步骤不修改消息、工具定义、工具选择或安全控制字段，也不按模型名称推测 `temperature` 或 `stream_options` 的兼容性。既有的流式重试独立处理。返回的字段名按字典序排列，在普通和 SSE 响应中以逗号连接，例如 `X-Gateway-Dropped-Params: logprobs,top_logprobs`。没有移除字段时省略该响应头。故障切换时不继承前一次尝试的移除记录。
+
 ---
 
 ## 3. 档位编译与 `Workflow Scene` 策略矩阵
@@ -82,3 +95,4 @@
 | `inspect_archived_log` | `curl -fsS 'http://<bind_addr>/api/blobs/<blob_id>?start_line=<s_>&end_line=<e_>'` | `Invoke-RestMethod -Uri 'http://<bind_addr>/api/blobs/<blob_id>?start_line=<s_>&end_line=<e_>'` |
 
 <!-- code-anchor: crates/gw-compiler/src/lib.rs -->
+<!-- code-anchor: crates/gw-compiler/src/compat.rs -->

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use gw_bots::ForegroundLoadGuard;
 use gw_compiler::{TargetShell, VirtualToolKind};
@@ -16,6 +16,7 @@ use super::non_streaming::{build_scrubbed_upstream_error, handle_non_streaming_s
 use super::routing::resolve_baseline_pricing;
 use super::{attach_gateway_headers, OtelSpanMeta, SpotRecoveryHint};
 use crate::error::ApiError;
+use crate::headers::HEADER_DROPPED_PARAMS;
 use crate::nim::{is_stream_options_rejection, normalize_upstream_payload};
 use crate::sse::{spawn_sse_normalizer, SseProxyContext};
 use crate::ProxyState;
@@ -80,8 +81,13 @@ pub(super) async fn execute_track_attempt(
         &ctx.upstream_model,
         stream,
         ctx.track.stream_options_mode,
-        resolved_pricing.supports_logprobs,
+        &resolved_pricing,
     );
+    if !normalized.dropped_params.is_empty() {
+        if let Ok(value) = HeaderValue::from_str(&normalized.dropped_params.join(",")) {
+            ctx.gw_headers.insert(HEADER_DROPPED_PARAMS, value);
+        }
+    }
 
     let upstream_url = format!(
         "{}/chat/completions",
