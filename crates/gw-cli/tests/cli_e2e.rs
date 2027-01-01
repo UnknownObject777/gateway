@@ -64,7 +64,7 @@ async fn verify_gateway_http_endpoints(client: &reqwest::Client, base_url: &str)
         .post(format!("{base_url}/v1/chat/completions"))
         .json(&json!({
             "model": "flagship-default",
-            "messages": [{ "role": "user", "content": "ping" }],
+            "messages": [{ "role": "user", "content": "private-prompt-marker dummy-cli-e2e-upstream-secret-01" }],
             "stream": false
         }))
         .send()
@@ -135,6 +135,32 @@ fn verify_mcp_stdio_roundtrip(base_url: &str) {
 
 #[tokio::test]
 async fn gw_serve_hosts_proxy_mcp_console_and_mcp_stdio_forwards_calls() {
+    let (_, stderr) = serve_roundtrip(&[]).await;
+    assert!(!stderr.contains("trace status="));
+    assert!(!stderr.contains("trace requests="));
+    assert!(!stderr.contains("\"latency_ms\""));
+}
+
+#[tokio::test]
+async fn gw_serve_trace_printer_json_emits_only_request_metadata() {
+    let (stdout, stderr) = serve_roundtrip(&["--trace-printer", "json"]).await;
+    assert!(!stderr.contains("dummy-cli-e2e-upstream-secret-01"));
+    assert!(!stderr.contains("private-prompt-marker"));
+    assert!(!stderr.contains("ok-from-mock"));
+    assert!(!stdout.contains("\"latency_ms\""));
+    let events: Vec<Value> = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event.get("latency_ms").is_some())
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].as_object().expect("object").len(), 6);
+    assert_eq!(events[0]["status"], 200);
+    assert_eq!(events[0]["track"], "mock_track");
+    assert_eq!(events[0]["tokens"], 16);
+}
+
+async fn serve_roundtrip(extra_args: &[&str]) -> (String, String) {
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
@@ -191,6 +217,9 @@ model_aliases:
     std::fs::write(&config_path, config_yaml).expect("write config");
 
     let addr = free_addr();
+    // An unread pipe can block the child before the health endpoint is ready.
+    let stdout = tmp.path().join("stdout.log");
+    let stderr = tmp.path().join("stderr.log");
     let mut child = Command::new(gw_bin())
         .args([
             "serve",
@@ -199,34 +228,56 @@ model_aliases:
             "--bind",
             &addr.to_string(),
         ])
+        .args(extra_args)
         .env(
             "GW_CLI_TEST_UPSTREAM_KEY",
             "dummy-cli-e2e-upstream-secret-01",
         )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(std::fs::File::create(&stdout).expect("stdout"))
+        .stderr(std::fs::File::create(&stderr).expect("stderr"))
         .spawn()
         .expect("spawn gw serve");
 
     let client = reqwest::Client::new();
     let base_url = format!("http://{addr}");
-    let mut ready = false;
-    for _ in 0..40 {
-        if let Ok(resp) = client.get(format!("{base_url}/healthz")).send().await {
-            if resp.status().is_success() {
-                ready = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let ready = wait_until_ready(&client, &base_url).await;
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
     }
     assert!(ready, "gw serve did not become ready on {base_url}");
 
     verify_gateway_http_endpoints(&client, &base_url).await;
     verify_mcp_stdio_roundtrip(&base_url);
 
+    // The printer runs on the SQLite worker before the batch commits.
+    for _ in 0..50 {
+        if TelemetrySink::read_snapshot_from_db(&db_path).is_ok_and(|s| s.total_requests > 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().expect("wait for gw");
+    (
+        std::fs::read_to_string(stdout).expect("stdout"),
+        std::fs::read_to_string(stderr).expect("stderr"),
+    )
+}
+
+async fn wait_until_ready(client: &reqwest::Client, base_url: &str) -> bool {
+    for _ in 0..40 {
+        if client
+            .get(format!("{base_url}/healthz"))
+            .send()
+            .await
+            .is_ok_and(|resp| resp.status().is_success())
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 #[test]

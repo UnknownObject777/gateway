@@ -38,6 +38,7 @@ async fn run_serve_with_shutdown_fails_closed_on_invalid_lang_before_binding() {
         config: Some(PathBuf::from("nonexistent-should-not-even-be-read.yaml")),
         bind: Some("127.0.0.1:0".parse().expect("socket addr")),
         lang: Some("invalid-locale".to_string()),
+        trace_printer: crate::cli::TraceMode::Disabled,
     };
     let err = run_serve_with_shutdown(&args, std::future::ready(()))
         .await

@@ -439,6 +439,41 @@ async fn telemetry_sink_persists_sqlite_and_reads_snapshot() {
 }
 
 #[test]
+fn storage_retention_rejects_zero_limits() {
+    for key in ["retention_days", "max_rows"] {
+        assert!(serde_yaml::from_str::<StorageConfig>(&format!("{key}: 0")).is_err());
+    }
+}
+
+#[tokio::test]
+async fn telemetry_retention_respects_age_row_limits_and_timestamp_ties() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("retention.db");
+    let sink = TelemetrySink::open(&path, Arc::new(TrackHealthRegistry::default())).expect("sink");
+    let db = rusqlite::Connection::open(&path).expect("reader");
+    db.execute_batch(
+        "INSERT INTO telemetry_events
+        (created_at_ms,workflow_scene,project_classification,track_id,route_trust_level,active_tier,model,status_code)
+        SELECT unixepoch()*1000 - age, 'ask', 'internal_l2', label, 'verified_3rd', 'flagship_minimal', 'demo', 200
+        FROM (SELECT 'expired' label, 172800000 age UNION ALL SELECT 'first', 0
+              UNION ALL SELECT 'older', 10000 UNION ALL SELECT 'second', 0);"
+    ).expect("seed");
+    let mut storage = StorageConfig::default();
+    assert_eq!(sink.prune_old_events(&storage).await.expect("no limits"), 0);
+    storage.retention_days = std::num::NonZeroU32::new(1);
+    assert_eq!(sink.prune_old_events(&storage).await.expect("age"), 1);
+    storage.max_rows = std::num::NonZeroU32::new(1);
+    assert_eq!(sink.prune_old_events(&storage).await.expect("count"), 2);
+    assert_eq!(sink.prune_old_events(&storage).await.expect("repeat"), 0);
+    let track: String = db
+        .query_row("SELECT track_id FROM telemetry_events", [], |row| {
+            row.get(0)
+        })
+        .expect("track");
+    assert_eq!(track, "second");
+}
+
+#[test]
 fn noop_middleware_hook_preserves_ir() {
     let hook = NoopMiddlewareHook;
     assert_eq!(InboundRequestHook::name(&hook), "noop");

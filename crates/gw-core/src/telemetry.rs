@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -7,6 +8,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::config::StorageConfig;
 use crate::domain::{ActiveTier, ProjectClassification, RouteTrustLevel, WorkflowScene};
 use crate::error::CoreError;
 use crate::health::{TrackHealth, TrackHealthRegistry};
@@ -95,8 +97,16 @@ struct RunningTotals {
     estimated_savings_usd: f64,
 }
 
+type EventObserver = Box<dyn FnMut(&TelemetryEvent) + Send>;
+
 enum TelemetryCommand {
     Event(TelemetryEvent),
+    Observe(EventObserver),
+    Prune {
+        days: Option<NonZeroU32>,
+        max_rows: Option<NonZeroU32>,
+        reply: oneshot::Sender<Result<usize, CoreError>>,
+    },
     Flush(oneshot::Sender<()>),
     Shutdown,
 }
@@ -320,17 +330,47 @@ impl TelemetrySink {
         }
     }
 
-    /// Flushes all currently queued events to SQLite (used on graceful shutdown and tests).
-    pub async fn flush(&self) -> Result<(), CoreError> {
-        let (tx, rx) = oneshot::channel();
+    async fn send_control(&self, command: TelemetryCommand) -> Result<(), CoreError> {
         let sender =
             self.inner.sender.as_ref().ok_or_else(|| {
                 CoreError::Telemetry("telemetry writer channel closed".to_string())
             })?;
         sender
-            .send(TelemetryCommand::Flush(tx))
+            .send(command)
             .await
-            .map_err(|_| CoreError::Telemetry("telemetry writer channel closed".to_string()))?;
+            .map_err(|_| CoreError::Telemetry("telemetry writer channel closed".to_string()))
+    }
+
+    /// Observe subsequent events on the writer thread, never on a proxy task.
+    pub async fn set_observer(
+        &self,
+        observer: impl FnMut(&TelemetryEvent) + Send + 'static,
+    ) -> Result<(), CoreError> {
+        self.send_control(TelemetryCommand::Observe(Box::new(observer)))
+            .await
+    }
+
+    /// Prune previously queued events on the writer thread. Live counters are cumulative.
+    pub async fn prune_old_events(&self, storage: &StorageConfig) -> Result<usize, CoreError> {
+        if storage.retention_days.is_none() && storage.max_rows.is_none() {
+            return Ok(0);
+        }
+        let (reply, result) = oneshot::channel();
+        self.send_control(TelemetryCommand::Prune {
+            days: storage.retention_days,
+            max_rows: storage.max_rows,
+            reply,
+        })
+        .await?;
+        result
+            .await
+            .map_err(|_| CoreError::Telemetry("telemetry prune interrupted".to_string()))?
+    }
+
+    /// Flushes all currently queued events to SQLite (used on graceful shutdown and tests).
+    pub async fn flush(&self) -> Result<(), CoreError> {
+        let (tx, rx) = oneshot::channel();
+        self.send_control(TelemetryCommand::Flush(tx)).await?;
         rx.await
             .map_err(|_| CoreError::Telemetry("telemetry flush interrupted".to_string()))
     }
@@ -384,39 +424,74 @@ fn query_snapshot_from_conn(
 
 fn run_writer_loop(mut conn: Connection, mut receiver: mpsc::Receiver<TelemetryCommand>) {
     let mut batch = Vec::with_capacity(64);
-    while let Some(cmd) = receiver.blocking_recv() {
-        let mut flush_waiters = Vec::new();
-        let mut should_exit = false;
-
-        match cmd {
-            TelemetryCommand::Event(ev) => batch.push(ev),
-            TelemetryCommand::Flush(tx) => flush_waiters.push(tx),
-            TelemetryCommand::Shutdown => should_exit = true,
-        }
-
-        while let Ok(next_cmd) = receiver.try_recv() {
-            match next_cmd {
-                TelemetryCommand::Event(ev) => batch.push(ev),
-                TelemetryCommand::Flush(tx) => flush_waiters.push(tx),
-                TelemetryCommand::Shutdown => should_exit = true,
-            }
+    let mut observer: Option<EventObserver> = None;
+    while let Some(first) = receiver.blocking_recv() {
+        // Control commands are barriers: persist only the events preceding them.
+        let mut next = Some(first);
+        while let Some(TelemetryCommand::Event(event)) = next {
+            batch.push(event);
+            next = if batch.len() < 64 {
+                receiver.try_recv().ok()
+            } else {
+                None
+            };
         }
 
         if !batch.is_empty() {
+            if let Some(ref mut observe) = observer {
+                for event in &batch {
+                    observe(event);
+                }
+            }
             if let Err(err) = persist_batch(&mut conn, &batch) {
                 tracing::error!(error = %err, count = batch.len(), "failed to persist telemetry batch");
             }
             batch.clear();
         }
 
-        for waiter in flush_waiters {
-            let _ = waiter.send(());
-        }
-
-        if should_exit {
-            break;
+        match next {
+            Some(TelemetryCommand::Observe(callback)) => observer = Some(callback),
+            Some(TelemetryCommand::Prune {
+                days,
+                max_rows,
+                reply,
+            }) => {
+                let result = prune(&mut conn, days, max_rows)
+                    .map_err(|err| CoreError::Telemetry(format!("telemetry prune failed: {err}")));
+                let _ = reply.send(result);
+            }
+            Some(TelemetryCommand::Flush(waiter)) => {
+                let _ = waiter.send(());
+            }
+            Some(TelemetryCommand::Shutdown) => break,
+            _ => {}
         }
     }
+}
+
+fn prune(
+    conn: &mut Connection,
+    days: Option<NonZeroU32>,
+    max_rows: Option<NonZeroU32>,
+) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let mut removed = 0;
+    if let Some(days) = days {
+        removed += tx.execute(
+            "DELETE FROM telemetry_events WHERE created_at_ms < unixepoch() * 1000 - ?1 * 86400000",
+            [days.get()],
+        )?;
+    }
+    if let Some(rows) = max_rows {
+        removed += tx.execute(
+            "DELETE FROM telemetry_events WHERE id IN (
+                SELECT id FROM telemetry_events ORDER BY created_at_ms DESC, id DESC LIMIT -1 OFFSET ?1
+             )",
+            [rows.get()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(removed)
 }
 
 fn persist_batch(conn: &mut Connection, events: &[TelemetryEvent]) -> Result<(), rusqlite::Error> {

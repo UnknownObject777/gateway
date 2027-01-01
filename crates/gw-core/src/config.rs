@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use gw_vault::VaultUri;
@@ -273,12 +274,20 @@ impl Default for ServerConfig {
 pub struct StorageConfig {
     #[serde(default = "default_sqlite_path")]
     pub sqlite_path: PathBuf,
+    /// Keep telemetry from the last N days. Omit for no age limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<NonZeroU32>,
+    /// Keep at most N telemetry rows. Omit for no count limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<NonZeroU32>,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             sqlite_path: default_sqlite_path(),
+            retention_days: None,
+            max_rows: None,
         }
     }
 }
