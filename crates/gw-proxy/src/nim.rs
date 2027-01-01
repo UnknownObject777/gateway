@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
-use gw_core::{ChatMessageIr, ChatRequestIr, StreamOptionsMode, UsageIr};
+use gw_core::{ChatMessageIr, ChatRequestIr, ResolvedModelPricing, StreamOptionsMode, UsageIr};
 use serde_json::{json, Map, Value};
 
 use crate::error::ApiError;
@@ -212,6 +212,7 @@ fn count_value_chars(val: &Value) -> usize {
 pub(crate) struct NormalizedUpstreamRequest {
     pub payload: Map<String, Value>,
     pub can_strip_retry_stream_options: bool,
+    pub dropped_params: Vec<&'static str>,
 }
 
 /// Normalizes a Chat Completions JSON object for the selected upstream `Compute Track`.
@@ -221,7 +222,7 @@ pub(crate) fn normalize_upstream_payload(
     upstream_model: &str,
     stream: bool,
     stream_options_mode: StreamOptionsMode,
-    supports_logprobs: Option<bool>,
+    model: &ResolvedModelPricing,
 ) -> NormalizedUpstreamRequest {
     let mut payload = source.clone();
     payload.insert(
@@ -242,10 +243,7 @@ pub(crate) fn normalize_upstream_payload(
         payload.remove("tool_choice");
     }
 
-    if supports_logprobs == Some(false) {
-        payload.remove("logprobs");
-        payload.remove("top_logprobs");
-    }
+    let dropped_params = gw_compiler::drop_unsupported_params(&mut payload, model);
 
     if provider == "nvidia_nim" {
         if let Some(mct) = payload.remove("max_completion_tokens") {
@@ -291,6 +289,7 @@ pub(crate) fn normalize_upstream_payload(
     NormalizedUpstreamRequest {
         payload,
         can_strip_retry_stream_options: can_strip_retry,
+        dropped_params,
     }
 }
 
@@ -564,14 +563,20 @@ mod tests {
         req.insert("logprobs".into(), json!(true));
         req.insert("top_logprobs".into(), json!(2));
 
+        let model = gw_core::ModelPricingCatalog::from_json_str(
+            r#"{"example":{"supports_logprobs":false}}"#,
+        )
+        .expect("catalog")
+        .resolve("example", None, &BTreeMap::new(), &BTreeMap::new());
         let normalized = normalize_upstream_payload(
             &req,
             "nvidia_nim",
             "deepseek-ai/deepseek-v3.2",
             true,
             StreamOptionsMode::Auto,
-            Some(false),
+            &model,
         );
+        assert_eq!(normalized.dropped_params, ["logprobs", "top_logprobs"]);
         assert!(normalized.can_strip_retry_stream_options);
         let p = &normalized.payload;
         assert_eq!(p["model"], "deepseek-ai/deepseek-v3.2");

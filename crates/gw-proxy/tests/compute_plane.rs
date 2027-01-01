@@ -26,6 +26,25 @@ fn make_test_runtime(
     Arc<TrackHealthRegistry>,
     TelemetrySink,
 ) {
+    make_test_runtime_with_catalog(
+        tracks,
+        aliases,
+        secrets,
+        gw_core::ModelPricingCatalog::from_embedded().expect("embedded pricing"),
+    )
+}
+
+fn make_test_runtime_with_catalog(
+    tracks: Vec<TrackConfig>,
+    aliases: BTreeMap<String, ModelAliasConfig>,
+    secrets: Vec<(&str, &str)>,
+    catalog: gw_core::ModelPricingCatalog,
+) -> (
+    ProxyState,
+    Arc<SecretRedactor>,
+    Arc<TrackHealthRegistry>,
+    TelemetrySink,
+) {
     let redactor = Arc::new(SecretRedactor::new());
     let provider = Arc::new(InMemorySecretProvider::new());
     for (k, v) in secrets {
@@ -51,8 +70,6 @@ fn make_test_runtime(
 
     let telemetry = TelemetrySink::open_in_memory(Arc::clone(&health_registry))
         .expect("in-memory telemetry sink");
-    let pricing_catalog =
-        Arc::new(gw_core::ModelPricingCatalog::from_embedded().expect("embedded pricing"));
 
     let config = GatewayConfig {
         tracks,
@@ -65,7 +82,7 @@ fn make_test_runtime(
         broker,
         Arc::clone(&redactor),
         Arc::clone(&health_registry),
-        pricing_catalog,
+        Arc::new(catalog),
         Some(telemetry.clone()),
         reqwest::Client::new(),
     );
@@ -125,6 +142,95 @@ fn parse_sse_frames(raw: &str) -> Vec<String> {
             }
         })
         .collect()
+}
+
+#[tokio::test]
+async fn dropped_params_reflect_only_the_serving_track() {
+    let primary = MockServer::start().await;
+    let fallback = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(3)
+        .mount(&primary)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let payload: Value = serde_json::from_slice(&req.body).expect("request");
+            if payload["stream"] == true {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: [DONE]\n\n")
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "compat", "object": "chat.completion",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop"}]
+                }))
+            }
+        })
+        .expect(3)
+        .mount(&fallback)
+        .await;
+    let catalog = gw_core::ModelPricingCatalog::from_json_str(
+        r#"{
+        "nvidia_nim/example": {"supports_reasoning": false},
+        "openrouter/example": {"supports_logprobs": false}
+    }"#,
+    )
+    .expect("catalog");
+    let (state, _, _, _) = make_test_runtime_with_catalog(
+        vec![
+            nim_track("nvidia_nim", primary.uri(), 1, StreamOptionsMode::Never),
+            openrouter_track("openrouter", fallback.uri(), 2),
+        ],
+        BTreeMap::new(),
+        vec![
+            ("nvidia_nim", "fixture-primary"),
+            ("openrouter", "fixture-fallback"),
+        ],
+        catalog,
+    );
+    let addr = spawn_proxy(state).await;
+    let client = reqwest::Client::new();
+    for (stream, with_logprobs) in [(false, true), (true, true), (false, false)] {
+        let mut body = json!({
+            "model": "example", "stream": stream, "reasoning_effort": "low",
+            "messages": [{"role": "user", "content": "hello"}]
+        });
+        if with_logprobs {
+            body["logprobs"] = json!(true);
+            body["top_logprobs"] = json!(2);
+        }
+        let response = client
+            .post(format!("http://{addr}/v1/chat/completions"))
+            .json(&body)
+            .send()
+            .await
+            .expect("proxy response");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response
+                .headers()
+                .get("X-Gateway-Dropped-Params")
+                .map(|h| h.to_str().expect("ASCII")),
+            with_logprobs.then_some("logprobs,top_logprobs")
+        );
+        response.bytes().await.expect("read response");
+    }
+    for req in primary.received_requests().await.expect("primary requests") {
+        let payload: Value = serde_json::from_slice(&req.body).expect("primary payload");
+        assert!(payload.get("reasoning_effort").is_none());
+    }
+    for req in fallback
+        .received_requests()
+        .await
+        .expect("fallback requests")
+    {
+        let payload: Value = serde_json::from_slice(&req.body).expect("fallback payload");
+        assert_eq!(payload["reasoning_effort"], "low");
+        assert!(payload.get("logprobs").is_none());
+        assert!(payload.get("top_logprobs").is_none());
+    }
 }
 
 #[tokio::test]

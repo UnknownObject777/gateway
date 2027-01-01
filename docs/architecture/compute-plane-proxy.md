@@ -59,6 +59,7 @@
 | **出站响应** | `X-Workflow-Scene` | `ask \| tutor \| refactor \| review \| migration` | 回显最终生效的 `WorkflowScene`（含卡片绑定场景） |
 | **出站响应** | `X-Active-Tier` | `flagship_minimal \| flash_guided` | 反映实际命中的编译/轨道档位（Stage 2 `Spot Escalation` 覆盖为 `flagship_minimal`） |
 | **出站响应** | `X-Route-Trust-Level` | `verified_3rd \| untrusted_relay \| intranet_private` | 反映实际命中的 **Compute Track** 信任等级 |
+| **出站响应** | `X-Gateway-Dropped-Params` | 逗号分隔的字段名，按字典序排列 | 仅列出本次 **Compute Track** 按[模型能力](./capability-compiler.md#出站可选参数兼容性)实际剥离的可选参数。未剥离时省略 |
 
 ---
 
