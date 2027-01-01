@@ -36,9 +36,20 @@ pub(crate) struct ServeArgs {
     /// Override `server.bind_addr` from config (e.g. `127.0.0.1:8787`).
     #[arg(long)]
     pub(crate) bind: Option<SocketAddr>,
+    /// Print redacted request summaries to stderr.
+    #[arg(long, value_enum, default_value = "disabled")]
+    pub(crate) trace_printer: TraceMode,
     /// Terminal report language (`en` or `zh`, overrides `GW_LANG`).
     #[arg(long, value_name = "en|zh")]
     pub(crate) lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum TraceMode {
+    Disabled,
+    Text,
+    Json,
+    Counter,
 }
 
 #[derive(Debug, Clone, Args)]

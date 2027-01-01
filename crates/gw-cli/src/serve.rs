@@ -23,6 +23,7 @@ use crate::m3_wiring::{
     build_scavenger_runtime, spawn_approved_proposals_sync_loop, ScavengerWiringDeps,
 };
 use crate::report::{format_terminal_report_with_lang, redact_report, resolve_cli_lang};
+use crate::trace_printer::TracePrinter;
 use crate::vault_bootstrap::bootstrap_cli_vault;
 
 const DEFAULT_EXAMPLE_CONFIG: &str = "configs/gateway.example.yaml";
@@ -94,6 +95,13 @@ where
         config.pricing_catalog_path.as_deref(),
     )?);
     let telemetry = TelemetrySink::open(&config.storage.sqlite_path, Arc::clone(&health_registry))?;
+    if let Some(mut printer) =
+        TracePrinter::new(args.trace_printer, Arc::clone(&redactor), std::io::stderr())
+    {
+        telemetry
+            .set_observer(move |event| printer.record(event))
+            .await?;
+    }
     let kanban = Arc::new(KanbanStore::open(&config.storage.sqlite_path)?);
     let log_archive = Arc::new(LogArchiveStore::open_with_policy(
         &config.storage.sqlite_path,
@@ -225,10 +233,20 @@ where
     }
 
     let app = build_unified_router(proxy_state, &control_plane);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(gw_proxy::ProxyError::Serve)?;
+    let storage = &config.storage;
+    let retention = storage.retention_days.is_some() || storage.max_rows.is_some();
+    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown);
+    tokio::select! {
+        result = server => result.map_err(gw_proxy::ProxyError::Serve)?,
+        () = async {
+            loop {
+                if let Err(err) = telemetry.prune_old_events(storage).await {
+                    tracing::warn!(error = %err, "failed to prune telemetry");
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        }, if retention => {}
+    }
 
     let _ = bot_shutdown_tx.send(true);
     let _ = approval_sync_task.await;
@@ -246,6 +264,9 @@ where
 
     if let Err(err) = telemetry.flush().await {
         tracing::warn!(error = %err, "failed to flush telemetry on shutdown");
+    }
+    if retention {
+        telemetry.prune_old_events(storage).await?;
     }
     let snapshot = telemetry.snapshot();
     let report = redact_report(

@@ -10,6 +10,7 @@ mod m3_wiring;
 mod report;
 mod secret;
 mod serve;
+mod trace_printer;
 mod vault_bootstrap;
 
 use std::process::ExitCode;

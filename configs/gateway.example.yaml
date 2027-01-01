@@ -6,6 +6,9 @@ server:
 
 storage:
   sqlite_path: "./data/gateway.db"
+  # Optional positive limits for telemetry_events only. Omit to keep all history.
+  # retention_days: 30
+  # max_rows: 100000
 
 vault:
   allow_env_fallback: true

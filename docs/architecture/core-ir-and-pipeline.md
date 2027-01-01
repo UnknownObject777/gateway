@@ -88,6 +88,8 @@
 3. **遥测管道与快照（`TelemetrySink`、`TelemetrySnapshot`、`TelemetryEvent`）**：
    - `TelemetrySink`：暴露 `record_non_blocking(&self, event: TelemetryEvent)`（内部调用有界 `mpsc::Sender::try_send`，默认容量 `1024`）及 `snapshot(&self) -> TelemetrySnapshot`、`increment_redactions(&self, delta: u64)`。
    - 后台异步消费者以事务批量/顺序写入内嵌 `rusqlite`（`bundled` + WAL 模式），优雅停机时刷新（drain）有界队列并落盘。
+   - [`gw serve --trace-printer`](../../crates/gw-cli/src/trace_printer.rs) 默认为 `disabled`。`text` 和 `json` 通过 `TelemetrySink::set_observer` 在写入线程向 stderr 逐行输出 `status`、`scene`、`track`、`tokens`（输入与输出之和）、`latency_ms`、`redactions`。字符串先经 `SecretRedactor` 脱敏，再转义。禁止输出请求正文、响应正文和工具参数。`counter` 每 100 条事件及正常退出时输出本次运行的累计条数。
+   - `storage.retention_days` 和 `storage.max_rows` 为可选正整数，省略时对应维度不限。`gw serve` 在启动时、每 60 秒及正常退出时调用 `TelemetrySink::prune_old_events`。写入线程先清理过期记录，再按 `created_at_ms` 和 `id` 降序保留最新记录，仅影响 `telemetry_events`。两次清理之间可能暂时超出上限。在线快照沿用启动时的累计值并累加新事件，`gw report` 统计磁盘上保留的记录。
    - `TelemetrySnapshot` 公开字段（供 `/healthz`、`/console`、`gateway_health` 与 `gw report` 共用）：
      - `total_requests: u64`
      - `prompt_tokens: u64`
